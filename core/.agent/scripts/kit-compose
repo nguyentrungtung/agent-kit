@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# kit-compose [--env <dev|staging|prod>] <config|up|down|ps|logs|profiles|files> [args...]
+# Spring-style Docker Compose profile runner: merges base compose file(s) + environment overlay + .env.<env>.
+# Reads layout from .agent/project.yaml (compose_dir, compose_base, compose_env_dir, compose_default_env,
+# compose_override_<env>). Supports both single-file app compose and multi-base DE compose directories.
+source "$(dirname "$0")/lib.sh"
+cd "$KIT_ROOT"
+
+usage() {
+  sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+env_name="${KIT_ENV:-$(cfg compose_default_env dev)}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --env)
+      [ $# -ge 2 ] || die "--env requires a value (e.g. dev, staging, prod)"
+      env_name="$2"; shift 2 ;;
+    --env=*)
+      env_name="${1#*=}"; shift ;;
+    -h|--help)
+      [ $# -eq 1 ] && usage 0 || break ;;
+    *)
+      break ;;
+  esac
+done
+[ $# -ge 1 ] || usage 1
+case "$env_name" in
+  ''|*[!a-z0-9_-]*) die "invalid compose environment '$env_name' (use lowercase a-z, 0-9, -, _)" ;;
+esac
+
+sub="$1"; shift
+
+cdir="$(cfg compose_dir "")"
+if [ -z "$cdir" ]; then
+  if [ -d platform/compose ]; then cdir="platform/compose"
+  elif [ -d infra/compose ]; then cdir="infra/compose"
+  else cdir="."
+  fi
+fi
+cdir="${cdir%/}"
+[ -n "$cdir" ] || cdir="."
+
+resolve_path() { # resolve_path <rel_or_root_path> — checks as-is from KIT_ROOT, then under $cdir
+  local p="$1"
+  [ -n "$p" ] || return 1
+  if [ -f "$p" ]; then printf '%s\n' "$p"
+  elif [ "$cdir" != "." ] && [ -f "$cdir/$p" ]; then printf '%s\n' "$cdir/$p"
+  else return 1
+  fi
+}
+
+base_cfg="$(cfg compose_base "")"
+base_files=()
+if [ -n "$base_cfg" ]; then
+  for b in $base_cfg; do
+    if f="$(resolve_path "$b")"; then
+      base_files+=("$f")
+    else
+      die "compose_base file not found: '$b' (compose_dir='$cdir')"
+    fi
+  done
+else
+  for cand in "$cdir/compose.yaml" "$cdir/compose.yml" "$cdir/docker-compose.yml" "$cdir/docker-compose.yaml" compose.yaml compose.yml docker-compose.yml; do
+    cand="${cand#./}"
+    if [ -f "$cand" ]; then
+      base_files+=("$cand")
+      break
+    fi
+  done
+fi
+
+ovr_cfg="$(cfg "compose_override_${env_name}" "")"
+ovr_file=""
+if [ -n "$ovr_cfg" ]; then
+  ovr_file="$(resolve_path "$ovr_cfg")" || die "compose_override_${env_name} file not found: '$ovr_cfg'"
+else
+  for cand in \
+    "$cdir/compose/compose.${env_name}.yaml" "$cdir/compose/compose.${env_name}.yml" \
+    "$cdir/compose.${env_name}.yaml" "$cdir/compose.${env_name}.yml" \
+    "$cdir/env/${env_name}.yaml" "$cdir/env/${env_name}.yml"; do
+    cand="${cand#./}"
+    if [ -f "$cand" ]; then ovr_file="$cand"; break; fi
+  done
+fi
+
+edir="$(cfg compose_env_dir "")"
+if [ -z "$edir" ]; then
+  if [ -f "compose/.env.${env_name}" ] || [ -f "compose/.env.${env_name}.example" ]; then edir="compose"
+  elif [ "$cdir" = "platform/compose" ] && { [ -f "platform/.env.${env_name}" ] || [ -f "platform/.env.${env_name}.example" ] || [ -f "platform/.env" ] || [ -f "platform/.env.example" ]; }; then edir="platform"
+  elif [ "$cdir" != "." ] && { [ -f "$cdir/.env.${env_name}" ] || [ -f "$cdir/.env.${env_name}.example" ]; }; then edir="$cdir"
+  else edir="."
+  fi
+fi
+edir="${edir%/}"
+[ -n "$edir" ] || edir="."
+
+find_env_file() { # find_env_file <env_name> <allow_example: 0|1>
+  local en="$1" allow_ex="$2" f has_per_env=0
+  [ -f "$edir/.env.${en}.example" ] || [ -f ".env.${en}.example" ] && has_per_env=1
+  for f in "$edir/.env.${en}" ".env.${en}"; do
+    f="${f#./}"
+    [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
+  done
+  if [ "$has_per_env" -eq 0 ]; then
+    for f in "$edir/.env" ".env"; do
+      f="${f#./}"
+      [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
+    done
+  fi
+  if [ "$allow_ex" = 1 ]; then
+    for f in "$edir/.env.${en}.example" "$edir/.env.example" ".env.${en}.example" ".env.example"; do
+      f="${f#./}"
+      [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
+    done
+  fi
+  return 1
+}
+
+if [ "$sub" = profiles ]; then
+  [ ${#base_files[@]} -gt 0 ] || { echo "no compose_base found"; exit 0; }
+  printf 'compose_dir: %s\nbase: %s\nenv_dir: %s\ndefault_env: %s\n' "$cdir" "${base_files[*]}" "$edir" "$(cfg compose_default_env dev)"
+  for p in dev staging prod; do
+    oc="$(cfg "compose_override_$p" "")"
+    of=""
+    if [ -n "$oc" ]; then of="$(resolve_path "$oc" 2>/dev/null || true)"
+    else
+      for cand in "$cdir/compose/compose.${p}.yaml" "$cdir/compose/compose.${p}.yml" "$cdir/compose.${p}.yaml" "$cdir/compose.${p}.yml" "$cdir/env/${p}.yaml" "$cdir/env/${p}.yml"; do
+        cand="${cand#./}"; [ -f "$cand" ] && { of="$cand"; break; }
+      done
+    fi
+    ef="$(find_env_file "$p" 1 || true)"
+    printf '  %-8s overlay=%-32s env=%s\n' "$p" "${of:-(none)}" "${ef:-(none)}"
+  done
+  exit 0
+fi
+
+[ ${#base_files[@]} -gt 0 ] || die "no compose base files found (set compose_base in .agent/project.yaml)"
+
+allow_ex=0
+case "$sub" in
+  config|files|ps|logs) allow_ex=1 ;;
+esac
+env_file="$(find_env_file "$env_name" "$allow_ex" || true)"
+
+if [ -z "$env_file" ]; then
+  if [ -f "$edir/.env.${env_name}.example" ] || [ -f ".env.${env_name}.example" ] || [ -f "$edir/.env.example" ] || [ -f ".env.example" ]; then
+    die "missing env file for '$env_name' — ask a human to create '${edir}/.env.${env_name}' from its .example template"
+  fi
+fi
+
+compose_args=()
+for f in "${base_files[@]}"; do compose_args+=(-f "$f"); done
+[ -z "$ovr_file" ] || compose_args+=(-f "$ovr_file")
+[ -z "$env_file" ] || compose_args+=(--env-file "$env_file")
+
+if [ "$sub" = files ]; then
+  printf '%s\n' "${compose_args[@]}"
+  exit 0
+fi
+
+command -v docker >/dev/null 2>&1 || die "docker is required for kit-compose"
+exec docker compose "${compose_args[@]}" "$sub" "$@"

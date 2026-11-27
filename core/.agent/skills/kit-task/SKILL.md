@@ -58,10 +58,10 @@ Fill **Result**: what changed, how verified (commands/tests), docs updated, foll
 ```
 Update `STATE.md`, run `kit-daily`. After merge: `kit-task merged TASK-NNN`; worktree: `kit-task cleanup TASK-NNN`.
 
-## Stop gate (Claude Code)
-Ending a turn with failing `stop_checks` on uncommitted code is blocked once — fix, or explain exactly what fails.
+## Fast checks & Stop gate
+Run `.agent/scripts/kit-run format_check lint test_fast` (or `.agent/scripts/kit-run check`) before every checkpoint across all harnesses.
+On Claude Code, the `PostToolUse` hook also checks each edited file immediately (`check_file_<ext>`) and the `Stop` hook blocks ending a turn once while `stop_checks` fail on uncommitted code.
 The same failure `stop_repeat_max` turns in a row means you are patching in circles: roll back to the last green checkpoint or ask, and write `LESSONS.md`.
-Each edited file is also checked at once (`check_file_<ext>`, PostToolUse hook): fix what it reports before moving to the next file.
 
 ## Never
 Commit on protected branches · skip/disable/weaken tests or lint · touch secrets · change unrelated code · merge your own PR ·

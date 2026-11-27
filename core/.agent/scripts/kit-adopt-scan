@@ -6,7 +6,7 @@
 #   3 docs/ folders: kit slots vs your own, heavy/binary files                    4 before sharing: secret-looking content, personal-data files
 #   5 .gitignore lines that hide kit or old files                                  6 *.kit-new / *.bak-kit left to merge
 #   7 CI: two pipelines side by side                                               8 checks your CI / hooks run that no cmd_* covers
-#   9 gates left empty in .agent/project.yaml
+#   9 gates left empty in .agent/project.yaml                                       10 overlap & doc freshness audit
 # Values are never printed: a secret-looking line shows file:line and the key name only.
 source "$(dirname "$0")/lib.sh"
 cd "$KIT_ROOT"
@@ -182,6 +182,42 @@ echo; echo "## 9. Gates left empty"; echo
 empty=""; for s in format_check lint typecheck arch test build audit; do [ -n "$(cfg "cmd_$s")" ] || empty="$empty cmd_$s"; done
 if [ -n "$empty" ]; then echo "-$empty — each one: the repo does not use that tool yet (kit init said why). Decide: adopt it (add the tool, then set the command) or record it as baseline debt."
 else echo "Every gate has a command."; fi
+
+# ---------------------------------------------------------------- 10. overlap & doc freshness audit
+echo; echo "## 10. Overlap & doc freshness audit (check before migrating)"; echo
+ov=""
+for p in docs/conventions docs/architecture/ARCHITECTURE.md docs/architecture/SOLUTION.md docs/data/DATA-ARCHITECTURE.md docs/STYLEGUIDE.md docs/README.md; do
+  [ -e "$p" ] || continue
+  [ -f "$p" ] && kit_unchanged "$p" && continue   # the kit's own untouched file
+  ov="$ov
+- \`$p\` — overlaps kit rules/context/docs slots (ask human: **Overwrite/Keep · Merge all · Kit-only**)"
+done
+if [ -n "$ov" ]; then printf '%s\n' "$ov" | awk 'NF'; else echo "No overlapping convention/architecture paths detected."; fi
+if [ -d docs ] && git rev-parse --git-dir >/dev/null 2>&1; then
+  code_ts="$(git log -1 --format=%ct -- . ':!docs' ':!.agent' ':!.agents' ':!.claude' ':!.gemini' 2>/dev/null || true)"
+  stale=""
+  for d in docs/*/; do
+    [ -d "$d" ] || continue; d="${d%/}"
+    dts="$(git log -1 --format=%ct -- "$d" 2>/dev/null || true)"
+    ddt="$(git log -1 --format=%cd --date=short -- "$d" 2>/dev/null || true)"
+    if [ -n "$dts" ] && [ -n "$code_ts" ] && [ $((code_ts - dts)) -gt 604800 ]; then
+      stale="$stale
+- \`$d/\` (last doc commit: $ddt — codebase changed more recently; audit against current code)"
+    fi
+  done
+  if [ -n "$stale" ]; then echo; echo "Docs older than latest codebase changes (audit freshness first):"; printf '%s\n' "$stale" | awk 'NF'; fi
+fi
+# Detect compose files lacking dev/staging/prod profile overlays
+c_has=0
+for f in compose.yaml compose.yml docker-compose.yml docker-compose.yaml platform/compose/core.yml; do [ -f "$f" ] && c_has=1; done
+[ -n "$(cfg compose_base)" ] && c_has=1
+if [ $c_has -eq 1 ]; then
+  c_miss=""
+  for env in dev staging prod; do
+    [ -n "$(cfg "compose_override_$env")" ] || [ -f "compose/compose.${env}.yaml" ] || [ -f "compose/compose.${env}.yml" ] || [ -f "platform/compose/env/${env}.yml" ] || [ -f "platform/compose/env/${env}.yaml" ] || [ -f "infra/compose/compose.${env}.yaml" ] || [ -f "infra/compose/compose.${env}.yml" ] || c_miss="$c_miss $env"
+  done
+  [ -z "$c_miss" ] || printf '\nCompose profile overlays missing for:%s — consider splitting env differences from base via kit-compose / kit-docker.\n' "$c_miss"
+fi
 }
 
 mkdir -p "$(dirname "$out")"

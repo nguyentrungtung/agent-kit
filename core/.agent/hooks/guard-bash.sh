@@ -35,6 +35,8 @@ is_trusted_kit_cmd() {
     $u =~ s/^\s+//;
     my ($first) = ($u =~ m{^(\S+)});
     exit 1 unless defined $first && $first =~ m{^((?:.*/)?\.agent/scripts)/kit-[a-z-]+$};
+    exit 1 if $first =~ m{/kit-compose$};
+    exit 1 if $first =~ m{/kit-run$} && $u =~ /\b(up|down|restart|ops)\b/;
     my $dir = $1;
     if ($dir ne ".agent/scripts") {
       my $pdir = realpath($ENV{PDIR}) // $ENV{PDIR};
@@ -362,7 +364,7 @@ while IFS=$'\x1f' read -r gsub gdir gitdir gargs; do
 done <<< "$git_info"
 
 # 3) Secrets: never read, print, copy or stage env/key files
-envfile='(^|[\s/"'"'"'=])\.env(\.(?!example|sample|template|dist)[A-Za-z0-9_-]+)?(?=$|[\s"'"'"';|&)])'
+envfile='(^|[\s/"'"'"'=])\.env(\.(?!([A-Za-z0-9_-]+\.)?(example|sample|template|dist)(?=$|[\s"'"'"';|&)]))[A-Za-z0-9_.-]+)?(?=$|[\s"'"'"';|&)])'
 keyfile='\.(pem|key|p12|pfx|jks|keystore)\b|\bid_(rsa|ed25519|ecdsa|dsa)\b|\.aws/credentials|\.ssh/|\.kube/config|\.npmrc|\.pypirc|\.netrc|\.docker/config\.json'
 if re "$envfile" "$c" || re "$keyfile" "$c"; then
   re '\bgit\s+(rm\s+--cached|check-ignore)\b' "$c" || \
@@ -385,8 +387,21 @@ deploy='\b(terraform\s+(apply|destroy|import|state\s+rm)|kubectl\s+(apply|delete
 re '(--target[= ]+(prod|production)\b|\b(dbt|sqlmesh)\b.*\bprod(uction)?\b|airflow\s+(dags\s+(trigger|backfill|delete)|tasks\s+clear))' "$c" \
   && ask "data command against production / scheduler state: $cmd"
 
-# 7) Local docker is fine via kit-run up/down; destroying data or images needs a human
-re '\bdocker(-compose|\s+compose)?\s+.*\bdown\b.*\s(-v|--volumes)\b|\bdocker\s+(volume\s+(rm|prune)|system\s+prune|image\s+prune|rmi)\b' "$c" \
+# 7) Local docker is fine via kit-run/kit-compose (dev); staging/prod mutations or destroying data/images need a human
+norm_c="$(printf '%s' "$c" | tr -d "\"'")"
+def_cenv="$(cfg_hook compose_default_env)"; def_cenv="${def_cenv:-dev}"
+if re '\b(kit-compose|docker(-compose|\s+compose))\b.*\b(up|down|restart|stop|rm|exec|pull|create|start|kill|build|run)\b' "$norm_c"; then
+  if re '((--env|--profile)([= ]|\s+)+(staging|prod|production)\b|KIT_ENV=(staging|prod|production)\b|(-f|--file|--env-file)([= ]|\s+)*[^ ]*(staging|prod|production)[^ ]*)' "$norm_c"; then
+    ask "docker compose mutation targeting staging/production: $cmd"
+  elif ! re '((--env|--profile)([= ]|\s+)+dev\b|KIT_ENV=dev\b)' "$norm_c" && re '^(staging|prod|production)$' "$def_cenv"; then
+    ask "docker compose mutation with compose_default_env='$def_cenv': $cmd"
+  fi
+elif re '\bkit-run\b.*\b(up|down|restart)\b' "$norm_c"; then
+  if re 'KIT_ENV=(staging|prod|production)\b' "$norm_c" || re '^(staging|prod|production)$' "$def_cenv"; then
+    ask "kit-run docker mutation targeting staging/production: $cmd"
+  fi
+fi
+re '\b(kit-compose|docker(-compose|\s+compose)?)\b.*\bdown\b.*\s(-v|--volumes)\b|\bdocker\s+(volume\s+(rm|prune)|system\s+prune|image\s+prune|rmi)\b' "$norm_c" \
   && ask "destroys local Docker data/images: $cmd"
 extra="$(cfg_hook ask_commands_extra)"
 re "(?i)$deploy" "$c" && ask "deploy/publish/infra/destructive-data command: $cmd"

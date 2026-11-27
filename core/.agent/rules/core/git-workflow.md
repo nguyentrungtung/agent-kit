@@ -52,5 +52,5 @@ Hotfix: `hotfix/…` from main → PR into main → tag (patch) → back-merge i
 
 ## Enforced by
 `commit-msg` hook (Conventional Commits), `pre-commit` / `pre-push` (protected branches, secrets, branch-name warning, checks),
-Claude Code hooks, CI `kit-ci guard` (branch name, merge direction, commits, secrets), branch protection on the Git host
+CI `kit-ci guard` (branch name, merge direction, commits, secrets), branch protection on the Git host, plus optional runtime hooks (Claude Code)
 (protect `main`, `develop`, `staging`, `release/*`; require PR + green CI).

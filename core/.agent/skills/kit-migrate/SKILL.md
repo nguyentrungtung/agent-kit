@@ -19,8 +19,19 @@ behind. Do NOT change product code here. Run it before `kit-onboard` (which then
   committed `.claude/CLAUDE.md` that imports an ignored `AGENTS.md` gives teammates no rules at all. Skip step 5.
 Record the answer in `.agent/memory/DECISIONS.md`.
 
-## 2. Rules: move, merge, shorten (scan §1)
-Map every old file by **content**, not by name. One topic lives in one place:
+## 1b. Audit Doc Freshness against the real Codebase (before migrating)
+Do NOT blindly copy old docs into `.agent/` or kit slots. First reverse-engineer the current codebase (`src/`, `ingestion/`, `transform/`, `platform/`, CI configs) and compare existing docs (`scan §3` and `§10`) against real code:
+- Build a concise **Freshness Audit table** in the task log or present it to the human:
+  `| Existing doc / folder | Current codebase reality | Verdict (Current / Partially stale / Obsolete) | Action |`
+- Ask the human to confirm which stale/obsolete sections to update from code, keep for historical reference, or discard.
+
+## 2. Rules & overlapping architecture: ask strategy, then move/merge (scan §1, §10)
+When existing repo docs or rules overlap `agent-kit` slots (e.g. `docs/conventions/coding/*` vs `.agent/rules/core/`, `docs/architecture/ARCHITECTURE.md` vs `.agent/context/ARCHITECTURE.md`, `AGENTS.md` vs `AGENTS.md.kit-new`, `docs/STYLEGUIDE.md`), **ask the human per overlapping group** before writing:
+1. **Overwrite / Keep existing** — keep the repo's doc/rule as authoritative (or overwrite with the chosen side).
+2. **Merge all** — keep the kit's structure and merge only real, non-duplicate project rules/architecture facts into `.agent/rules/project/` and `.agent/context/`.
+3. **Kit-only** — adopt `agent-kit`'s standard directly and retire the repo's duplicate copy.
+
+Map every remaining file by **content**, not by name. One topic lives in one place:
 | Old content | Goes to |
 |---|---|
 | What the project is, sources, stakeholders, stage | `.agent/context/PROJECT.md` |
@@ -67,14 +78,16 @@ Every reference to an old path must point to its new place before the old file g
   config (`extend-exclude` in ruff, `ignorePatterns` in ESLint…), never by weakening a rule.
 
 ## 6. Merge what the kit left next to your files (scan §6, §7)
-- Each `X.kit-new` → merge into `X`, delete the `.kit-new`. `*.bak-kit` → delete once the merged settings work.
+- Each `X.kit-new` → resolve using the strategy chosen in Step 2 (Overwrite / Merge all / Kit-only), then remove the merged `.kit-new`. Keep `*.bak-kit` only until merged settings work.
 - CI: include the kit's pipeline (`include: [{ local: .gitlab-ci.kit.yml }]`) or merge its jobs, then remove jobs that now run twice. The
   repo's own checks (scan §8) go into the matching `cmd_*` in `.agent/project.yaml` (usually `cmd_lint`) — the human approves that edit.
 
-## 7. Remove the old copies — last
-Only when §2 is None and every old file is in the move log: delete `agent/` (and the other old rule folders), then re-run the scan and
-`.agent/scripts/kit-doctor`. One commit per step (`docs(agent): move security rules into .agent/rules/project`, …) so each is reviewable.
+## 7. Confirm & remove redundant old structure — last
+Only after §2 is None (zero broken links) and every migrated/retired file is listed in the move log:
+1. Present the exact list of **redundant folders/files proposed for deletion** (e.g. `agent/`, duplicate `docs/conventions/coding/`, retired drafts, remaining `*.bak-kit`).
+2. Wait for **explicit human confirmation** before deleting any old directory or file.
+3. Delete only approved paths, then re-run `.agent/scripts/kit-adopt-scan` and `.agent/scripts/kit-doctor`. One commit per logical step (`docs(agent): ...`) so each change is reviewable.
 
 ## Done when
-Scan §1, §2, §5, §6, §7 are empty (or hold only what the human decided to keep), `kit-doctor` has no ✗ about ignored kit files or hooks,
+Scan §1, §2, §5, §6, §7, §10 are resolved (empty or holding only what the human decided to keep), `kit-doctor` has no ✗ about ignored kit files or hooks,
 the move log is in the task file. Then `kit-task finish` and continue with **kit-onboard**.

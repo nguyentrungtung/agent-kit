@@ -34,6 +34,15 @@ gh_project:                  # optional GitHub Project for kit-task sync, as <ow
 cmd_dup: npx -y jscpd@4.0.5 --config .agent/config/jscpd.json .
 cmd_lint_staged:             # optional fast lint for pre-commit (e.g. lint-staged, ruff on changed files)
 
+# --- Docker Compose profiles (kit-compose; Spring-like base + dev/staging/prod overlays) ---
+compose_dir:
+compose_base:
+compose_env_dir:
+compose_default_env: dev
+compose_override_dev:
+compose_override_staging:
+compose_override_prod:
+
 # --- Gates ---
 prepush_checks: lint test    # kit-run steps executed by the pre-push hook
 stop_checks: format_check lint test_fast   # Claude Code Stop hook: fast gates on uncommitted code before the agent ends a turn (none = off; empty cmd_test_fast = skipped)

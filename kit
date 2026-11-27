@@ -9,12 +9,13 @@
 #       --name <n> --lang vi|en   --yes (accept defaults, install dev deps, run module setup)
 #       --install-tools (install MISSING global tools without asking; never implied by --yes)
 #       --no-deps --no-setup --no-tools --force (overwrite) --no-git
-#       --provider github|gitlab|none|auto   where PRs/MRs, CI and issues live (auto: remote host, then .gitlab-ci.yml / .github/);
-#                                 gitlab installs .gitlab-ci + MR/issue templates instead of .github/, none installs neither
+#       --provider github|gitlab|none|auto   where PRs/MRs and issues live (auto: remote host, then .gitlab-ci.yml / .github/);
+#                                 sets git_provider in project.yaml for kit-task sync/finish
+#       --ci none|auto            CI/CD workflow & PR/MR template files (default: none — off; auto = generate for --provider)
 #       --flow gitflow|trunk|auto   gitflow = tasks branch from develop; trunk = from main (auto: trunk when an existing repo has no develop)
 #       --hooks auto|kit|keep     git hooks: kit = core.hooksPath → .agent/githooks; keep = leave Husky/lefthook/… alone and chain the kit's
 #                                 checks through .agent/scripts/kit-hook; auto (default) = keep when a manager is found, else kit
-#       --harness <list>          harnesses to configure (default: claude; options: claude,gemini,codex,antigravity,dsh,all)
+#       --harness <list>          harnesses to configure (default: all; options: claude,gemini,codex,antigravity,dsh,all,none)
 #       --mode auto|new|existing  existing = adopt a repo that already has code: the repo is the reference — only gates for tools it
 #                                 already uses, commands taken from its CI, no tool config it does not have (auto: existing when the
 #                                 repo has commits). new = the full kit set-up (every gate, every config)
@@ -63,14 +64,14 @@ preset_modules() { # preset_modules <preset> → module list (only modules that 
   local want m o=""
   case "$1" in
     app)      want="ba sa api devops perf security openspec eng-skills codegraph" ;;
-    data)     want="ba sa data devops security openspec eng-skills codegraph" ;;
+    data)     want="data openspec codegraph" ;;
     platform) want="devops security openspec eng-skills codegraph" ;;
     minimal)  want="openspec eng-skills codegraph" ;;
     *) die "unknown preset '$1' (app, data, platform, minimal)" ;;
   esac
   for m in $want; do [ -d "$MODULES/$m" ] && o="$o $m"; done; echo $o
 }
-preset_title() { case "$1" in app) echo "Web/API application — BA, SA, API contracts, DevOps, k6 perf smoke, Security, OpenSpec, engineering skills, CodeGraph";; data) echo "Data engineering — BA, SA, Data (dbt/Airflow/PySpark), DevOps, Security, OpenSpec data-flow";; platform) echo "Infrastructure / platform repo — DevOps, Security, OpenSpec, CodeGraph";; minimal) echo "Minimal — gates + OpenSpec + CodeGraph only";; esac; }
+preset_title() { case "$1" in app) echo "Web/API application — BA, SA, API contracts, DevOps, k6 perf smoke, Security, OpenSpec, engineering skills, CodeGraph";; data) echo "Data engineering (lean) — Data (dbt/Airflow/PySpark, DQ, catalog), OpenSpec data-flow, CodeGraph";; platform) echo "Infrastructure / platform repo — DevOps, Security, OpenSpec, CodeGraph";; minimal) echo "Minimal — gates + OpenSpec + CodeGraph only";; esac; }
 all_services() { local f; for f in "$MODULES"/devops/catalog/*.yml; do basename "$f" .yml; done; }
 svc_meta() { sed -n "s/^# $2:[[:space:]]*//p" "$MODULES/devops/catalog/$1.yml" | head -n1; }
 
@@ -547,15 +548,37 @@ resolve_provider() { # PROVIDER: --provider > project.yaml git_provider > detect
   [ "${PROVIDER:-auto}" != auto ] || PROVIDER="${cur:-$(detect_provider)}"
   case "$PROVIDER" in github|gitlab|none) ;; *) die "git_provider must be github, gitlab or none (got '$PROVIDER')" ;; esac
 }
+harness_enabled() { # harness_enabled <name> — true when active HARNESSES includes <name> or 'all'
+  local h="${HARNESSES:-all}"
+  [ "$h" = all ] || [[ ",$h," == *",$1,"* ]]
+}
+validate_harnesses() { # validate_harnesses <val> — accepts all, none, or comma list of claude,gemini,codex,antigravity,dsh
+  local raw="${1:-}" t items=""
+  [ -n "$raw" ] || die "--harness cannot be empty (options: all, none, or comma list of claude,gemini,codex,antigravity,dsh)"
+  case "$raw" in all|none) return 0 ;; esac
+  IFS=',' read -r -a _hs <<< "$raw"
+  for t in "${_hs[@]}"; do
+    case "$t" in
+      claude|gemini|codex|antigravity|dsh) items="$items $t" ;;
+      "") die "--harness has an empty entry in '$raw'" ;;
+      *) die "unknown harness '$t' (options: all, none, claude,gemini,codex,antigravity,dsh)" ;;
+    esac
+  done
+  [ -n "$items" ] || die "--harness cannot be empty"
+}
+
 install_core() {
   local f rel
   while IFS= read -r -d '' f; do
     rel="${f#"$CORE"/}"
-    case "$rel" in *.kit|.agent/project.yaml.tpl|.claude/settings.json) continue ;; esac
-    case "$rel" in   # only the files of the Git host in use: .github/ for GitHub, .gitlab/ + the pipeline for GitLab
-      .github/*) [ "$PROVIDER" = github ] || continue ;;
-      .gitlab/*) [ "$PROVIDER" = gitlab ] || continue ;;
-      .gitlab-ci.kit.yml) [ "$PROVIDER" = gitlab ] || continue
+    case "$rel" in
+      *.kit|.agent/project.yaml.tpl|.claude/settings.json) continue ;;
+      .claude/*) harness_enabled claude || continue ;;
+    esac
+    case "$rel" in   # CI/CD templates only when --ci auto (off by default)
+      .github/*) [ "$PROVIDER" = github ] && [ "${CI_MODE:-none}" = auto ] || continue ;;
+      .gitlab/*) [ "$PROVIDER" = gitlab ] && [ "${CI_MODE:-none}" = auto ] || continue ;;
+      .gitlab-ci.kit.yml) [ "$PROVIDER" = gitlab ] && [ "${CI_MODE:-none}" = auto ] || continue
         # never touch a pipeline the project already owns: ours then goes to .gitlab-ci.kit.yml and is `include:`d by hand
         if [ -f "$TARGET/.gitlab-ci.yml" ] && [ -z "$(manifest_hash .gitlab-ci.yml)" ]; then
           copy_file "$f" "$TARGET/.gitlab-ci.kit.yml"
@@ -693,9 +716,9 @@ $(sha "$sk")  ${sbd#"$TARGET"/}"; CONFLICTS="$CONFLICTS ${sbd#"$TARGET"/}"   # b
       copy_file "$rel" "$TARGET/.agent/stack/$s/skeletons/$(basename "$rel")"
     done
   fi
-  # 3. Claude Code path-scoped rule pointer
+  # 3. Harness path/glob-scoped rule pointers (Claude Code & Antigravity)
   globs="$(yget "$(stack_yaml "$s")" globs)"
-  if [ -n "$globs" ]; then
+  if [ -n "$globs" ] && { harness_enabled claude || harness_enabled antigravity; }; then
     tmp="$(mktemp)"
     set -f
     { echo "---"; echo "paths:"
@@ -707,10 +730,10 @@ $(sha "$sk")  ${sbd#"$TARGET"/}"; CONFLICTS="$CONFLICTS ${sbd#"$TARGET"/}"   # b
     } > "$tmp"
     set +f
     rel="stack-$s"; [ "$p" != "." ] && rel="$rel-$(slug "$p")"
-    write_file "$TARGET/.claude/rules/$rel.md" "$tmp"
-    # Antigravity: same pointer as a glob-triggered workspace rule (only when antigravity harness is enabled)
-    local h="${HARNESSES:-claude}"
-    if [ "$h" = "all" ] || [[ ",$h," == *",antigravity,"* ]]; then
+    if harness_enabled claude; then
+      write_file "$TARGET/.claude/rules/$rel.md" "$tmp"
+    fi
+    if harness_enabled antigravity; then
       local gl=""; set -f
       for g in $globs; do if [ "$p" = "." ]; then gl="${gl:+$gl, }$g"; else gl="${gl:+$gl, }$p/$g"; fi; done; set +f
       { echo "---"; echo "trigger: glob"; echo "description: ${s}${f:+ + $f} coding rules (agent-kit)"; echo "globs: $gl"; echo "---"
@@ -737,9 +760,15 @@ has_module() { case " $MODS " in *" $1 "*) return 0 ;; esac; return 1; }
 norm_mods() { echo $* | tr ' ' '\n' | sed 's/^docker$/devops/' | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ $//'; }
 
 install_module_files() { # install_module_files <module>
-  local m="$1" md="$MODULES/$1"
+  local m="$1" md="$MODULES/$1" f rel
   [ -d "$md" ] || die "unknown module '$m' (kit list)"
-  copy_tree "$md/files" "$TARGET"
+  if [ -d "$md/files" ]; then
+    while IFS= read -r -d '' f; do
+      rel="${f#"$md/files"/}"
+      case "$rel" in .claude/*) harness_enabled claude || continue ;; esac
+      copy_file "$f" "$TARGET/$rel"
+    done < <(find "$md/files" -type f -print0)
+  fi
   [ -f "$md/gitignore.add" ] && append_gitignore "$md/gitignore.add" "$TARGET/.gitignore"
   if [ "$m" = devops ]; then copy_tree "$md/catalog" "$TARGET/.agent/docker/catalog"; fi
   return 0
@@ -769,32 +798,90 @@ apply_project_add() { # put module cmd_* lines into project.yaml (fill empty key
   rm -f "$add"
 }
 
-existing_compose() { # prints the first compose file the repo already has, else nothing. By CONTENT (a top-level `services:`), not by name:
-  local f                # real repos call them platform/compose/core.yml, spark.yml, … not compose.yaml
+is_compose_file() { # is_compose_file <file> — true for Docker Compose YAML (ignores Symfony DI config/services.yaml etc.)
+  local f="$1"
+  grep -q '^services:' "$f" 2>/dev/null || return 1
+  grep -Eq '^[[:space:]]+(autowire|autoconfigure|arguments|tags|resource|exclude):' "$f" 2>/dev/null && return 1
+  grep -Eq '^[[:space:]]+(image|build|ports|volumes|environment|env_file|networks|depends_on|restart|deploy|command|entrypoint|container_name|healthcheck):|^[[:space:]]+[a-zA-Z0-9_.-]+:[[:space:]]*\{\}[[:space:]]*$' "$f" 2>/dev/null
+}
+existing_compose() { # prints the first compose file the repo already has, else nothing
+  local f
   while IFS= read -r f; do
-    if grep -q '^services:' "$f" 2>/dev/null; then printf '%s\n' "$f"; return 0; fi
+    is_compose_file "$f" && { printf '%s\n' "$f"; return 0; }
   done < <(find "$TARGET" -maxdepth 4 \( -name '*.yml' -o -name '*.yaml' \) -size -400k -not -name '.gitlab-ci*' \
              -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/.agent/*' -not -path '*/.venv/*' -not -path '*/dbt_packages/*' \
-             -not -path '*/target/*' -not -path '*/.github/*' -not -path '*/.gitlab/*' 2>/dev/null)
+             -not -path '*/target/*' -not -path '*/.github/*' -not -path '*/.gitlab/*' 2>/dev/null | sort)
+  return 0
+}
+set_proj_kv() { # set_proj_kv <key> <value> — sets key in project.yaml only when empty (preserves CRLF)
+  local cfg="$TARGET/.agent/project.yaml" k="$1" v="$2"
+  [ -f "$cfg" ] && [ -n "$v" ] || return 0
+  if grep -q "^${k}:[[:space:]]*\$" "$cfg"; then
+    V="$v" awk -v k="$k" '{ line = $0; cr = ""; if (sub(/\r$/, "", line)) cr = "\r"; if (index(line, k ":") == 1) print k ":" (ENVIRON["V"] == "" ? "" : " " ENVIRON["V"]) cr; else print }' "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
+  elif ! grep -q "^${k}:" "$cfg"; then
+    kv_line "$k" "$v" >> "$cfg"
+  fi
+}
+wire_existing_compose_layout() { # detect existing single or multi-file compose layout (DE & Web) into project.yaml without modifying repo files
+  local base_f=() ovr_dev="" ovr_stg="" ovr_prod="" f rel
+  while IFS= read -r f; do
+    is_compose_file "$f" || continue
+    rel="${f#"$TARGET"/}"
+    case "$rel" in
+      *.example.*) continue ;;
+      *compose.staging.*|*/env/staging.*)      [ -z "$ovr_stg" ] && ovr_stg="$rel" ;;
+      *compose.prod.*|*/env/prod.*)            [ -z "$ovr_prod" ] && ovr_prod="$rel" ;;
+      *compose.dev.*|*/env/dev.*|*.override.*) [ -z "$ovr_dev" ] && ovr_dev="$rel" ;;
+      *) base_f+=("$rel") ;;
+    esac
+  done < <(find "$TARGET" -maxdepth 4 \( -name '*.yml' -o -name '*.yaml' \) -size -400k -not -name '.gitlab-ci*' \
+             -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/.agent/*' -not -path '*/.venv/*' -not -path '*/dbt_packages/*' \
+             -not -path '*/target/*' -not -path '*/.github/*' -not -path '*/.gitlab/*' 2>/dev/null | sort)
+  [ ${#base_f[@]} -gt 0 ] || return 0
+  local cdir="" d same=1 base_list="" edir="."
+  for rel in "${base_f[@]}"; do
+    d="$(dirname "$rel")"
+    if [ -z "$cdir" ]; then cdir="$d"; elif [ "$cdir" != "$d" ]; then same=0; fi
+  done
+  [ $same -eq 1 ] || cdir="."
+  for rel in "${base_f[@]}"; do
+    if [ "$cdir" = "." ]; then base_list="${base_list:+$base_list }$rel"
+    else base_list="${base_list:+$base_list }${rel#"$cdir"/}"; fi
+  done
+  local top="${cdir%%/*}"
+  if [ -d "$TARGET/compose" ] && ls "$TARGET"/compose/.env* >/dev/null 2>&1; then edir="compose"
+  elif [ "$top" != "." ] && ls "$TARGET/$top"/.env* >/dev/null 2>&1; then edir="$top"
+  elif [ "$cdir" != "." ] && ls "$TARGET/$cdir"/.env* >/dev/null 2>&1; then edir="$cdir"
+  fi
+  set_proj_kv compose_dir "$cdir"
+  set_proj_kv compose_base "$base_list"
+  set_proj_kv compose_env_dir "$edir"
+  [ -z "$ovr_dev" ] || set_proj_kv compose_override_dev "$ovr_dev"
+  [ -z "$ovr_stg" ] || set_proj_kv compose_override_staging "$ovr_stg"
+  [ -z "$ovr_prod" ] || set_proj_kv compose_override_prod "$ovr_prod"
   return 0
 }
 generate_compose() {
   local out="$TARGET/compose.yaml" tmp i p s port host svc used="" deps="" sv vols="" v envtmp e ex
-  [ -f "$out" ] && [ $FORCE -eq 0 ] && { note "compose.yaml exists — kept (add services with the kit-docker playbook; catalog in .agent/docker/catalog)"; return 0; }
+  [ -f "$out" ] && [ $FORCE -eq 0 ] && { wire_existing_compose_layout; note "compose.yaml exists — kept (add services with the kit-docker playbook; catalog in .agent/docker/catalog)"; return 0; }
   ex="$(existing_compose)"
   if [ -n "$ex" ] && [ $FORCE -eq 0 ]; then
-    note "the repo already has ${ex#"$TARGET"/} — not generating a second compose.yaml; cmd_up / cmd_down / cmd_logs stay empty until you set your own"; return 0
+    wire_existing_compose_layout
+    note "the repo already has ${ex#"$TARGET"/} — not generating a second compose.yaml; cmd_up / cmd_down / cmd_logs stay empty until you set your own"
+    return 0
   fi
   for sv in $SERVICES; do
     [ -f "$MODULES/devops/catalog/$sv.yml" ] || die "unknown docker service '$sv' (kit list)"
     if grep -q 'healthcheck:' "$MODULES/devops/catalog/$sv.yml" && ! grep -q 'profiles:' "$MODULES/devops/catalog/$sv.yml"; then deps="$deps $sv"; fi
     v="$(svc_meta "$sv" volumes)"; [ -n "$v" ] && vols="$vols $v"
   done
+  local proj_slug app_svcs=() app_ports=() app_dirs=()
+  proj_slug="$(slug "$PROJECT_NAME")"
   tmp="$(mktemp)"
   {
-    echo "# Local development environment — generated by agent-kit. Maintain with the kit-docker playbook."
-    echo "# Start: .agent/scripts/kit-run up · Stop: kit-run down · Logs: kit-run logs · Observability: docker compose --profile obs up -d"
-    echo "name: $(slug "$PROJECT_NAME")"
+    echo "# Shared Docker Compose base — invariants only (Spring application.yml style)."
+    echo "# Run per environment: .agent/scripts/kit-compose --env dev|staging|prod <config|up|down>"
+    echo "name: $proj_slug"
     echo "services:"
     for i in "${!C_PATH[@]}"; do
       p="${C_PATH[$i]}"; s="${C_STACK[$i]}"
@@ -802,22 +889,133 @@ generate_compose() {
       if [ "$p" = "." ]; then svc=app; else svc="$(slug "$(basename "$p")")"; fi
       port="$(comp_value "$i" app_port)"; port="${port:-8080}"; host="$port"
       while in_list "$host" "$used"; do host=$((host+1)); done; used="$used $host"
+      app_svcs+=("$svc"); app_ports+=("$host:$port"); app_dirs+=("$p")
       echo "  $svc:"
-      echo "    build: ./${p#./}" | sed 's#\./\.$#.#; s#build: \./\.#build: .#'
-      echo "    env_file:"
-      echo "      - path: .env"
-      echo "        required: false"
-      echo "    ports: [\"\${$(printf '%s' "$svc" | tr '[:lower:]-' '[:upper:]_')_PORT:-$host}:$port\"]"
+      echo "    image: \${REGISTRY:+\${REGISTRY}/}${proj_slug}-${svc}:\${IMAGE_TAG:-local}"
+      echo "    environment:"
+      echo "      APP_ENV: \${APP_ENV:-dev}"
       if [ -n "$deps" ] && [ "$(comp_value "$i" no_backing_services)" != true ]; then
         echo "    depends_on:"
         for sv in $deps; do echo "      $sv: { condition: service_healthy }"; done
       fi
     done
-    for sv in $SERVICES; do grep -v '^#' "$MODULES/devops/catalog/$sv.yml"; done
+    # Base strips host port bindings so prod never inherits dev ports
+    for sv in $SERVICES; do grep -vE '^#|^[[:space:]]*ports:' "$MODULES/devops/catalog/$sv.yml"; done
     if [ -n "$vols" ]; then echo "volumes:"; for v in $vols; do echo "  $v:"; done; fi
   } > "$tmp"
-  if grep -q '^  [a-z]' "$tmp"; then copy_file "$tmp" "$out"; fi
-  rm -f "$tmp"
+  if grep -q '^  [a-z]' "$tmp"; then
+    copy_file "$tmp" "$out"
+    rm -f "$tmp"
+    mkdir -p "$TARGET/compose"
+    local dt="$TARGET/compose/compose.dev.yaml" st="$TARGET/compose/compose.staging.yaml" pt="$TARGET/compose/compose.prod.yaml"
+    local tdev tst tprd idx sv_name pp h_p c_p env_var svc_keys=""
+    tdev="$(mktemp)"; tst="$(mktemp)"; tprd="$(mktemp)"
+    { echo "# Development overlay (applied by default via kit-compose / kit-run up)"
+      if [ ${#app_svcs[@]} -eq 0 ] && [ -z "$SERVICES" ]; then
+        echo "services: {}"
+      else
+        echo "services:"
+        for idx in "${!app_svcs[@]}"; do
+          sv_name="${app_svcs[$idx]}"; pp="${app_ports[$idx]}"; h_p="${pp%%:*}"; c_p="${pp##*:}"; p="${app_dirs[$idx]}"
+          env_var="$(printf '%s' "$sv_name" | tr '[:lower:]-' '[:upper:]_')_PORT"
+          svc_keys="$svc_keys ${env_var}=${h_p}"
+          echo "  $sv_name:"
+          echo "    build: ./${p#./}" | sed 's#\./\.$#.#; s#build: \./\.#build: .#'
+          echo "    ports: [\"127.0.0.1:\${${env_var}:-${h_p}}:${c_p}\"]"
+        done
+        local had_cat_port=0
+        for sv in $SERVICES; do
+          local c_ports srv_id
+          c_ports="$(sed -n 's/^[[:space:]]*ports:[[:space:]]*//p' "$MODULES/devops/catalog/$sv.yml" | head -n1)"
+          [ -n "$c_ports" ] || continue
+          srv_id="$(sed -n 's/^  \([a-z0-9_-]*\):[[:space:]]*$/\1/p' "$MODULES/devops/catalog/$sv.yml" | head -n1)"
+          [ -n "$srv_id" ] || continue
+          had_cat_port=1
+          echo "  $srv_id:"
+          echo "    ports: $c_ports"
+        done
+        if [ ${#app_svcs[@]} -eq 0 ] && [ $had_cat_port -eq 0 ]; then
+          sed 's/^services:$/services: {}/' "$tdev" > "$tdev.tmp" && mv "$tdev.tmp" "$tdev"
+        fi
+      fi
+    } > "$tdev"
+    { echo "# Staging overlay — pulled images, bounded resources, no exposed DB ports"
+      if [ ${#app_svcs[@]} -eq 0 ]; then
+        echo "services: {}"
+      else
+        echo "services:"
+        for idx in "${!app_svcs[@]}"; do
+          sv_name="${app_svcs[$idx]}"
+          echo "  $sv_name:"
+          echo "    restart: unless-stopped"
+          echo "    deploy:"
+          echo "      resources:"
+          echo "        limits: { cpus: \"\${APP_CPU_LIMIT:-1.0}\", memory: \"\${APP_MEMORY_LIMIT:-512m}\" }"
+        done
+      fi
+    } > "$tst"
+    { echo "# Production overlay — pinned image tags, hardened runtime, resource caps, log rotation"
+      echo "# Keep secrets and external managed endpoints in compose/.env.prod (never committed)."
+      if [ ${#app_svcs[@]} -eq 0 ]; then
+        echo "services: {}"
+      else
+        echo "services:"
+        for idx in "${!app_svcs[@]}"; do
+          sv_name="${app_svcs[$idx]}"
+          echo "  $sv_name:"
+          echo "    restart: unless-stopped"
+          echo "    security_opt: [\"no-new-privileges:true\"]"
+          echo "    logging:"
+          echo "      driver: json-file"
+          echo "      options: { max-size: \"10m\", max-file: \"3\" }"
+          echo "    deploy:"
+          echo "      resources:"
+          echo "        limits: { cpus: \"\${APP_CPU_LIMIT:-2.0}\", memory: \"\${APP_MEMORY_LIMIT:-1g}\" }"
+        done
+      fi
+    } > "$tprd"
+    copy_file "$tdev" "$dt"; copy_file "$tst" "$st"; copy_file "$tprd" "$pt"
+    rm -f "$tdev" "$tst" "$tprd"
+    local edev="$TARGET/compose/.env.dev.example" est="$TARGET/compose/.env.staging.example" eprd="$TARGET/compose/.env.prod.example"
+    local te1 te2 te3; te1="$(mktemp)"; te2="$(mktemp)"; te3="$(mktemp)"
+    write_env_tpl() { # write_env_tpl <out> <env_name> <tag> <cpu> <mem>
+      local o="$1" en="$2" tg="$3" cp="$4" mm="$5" k kv
+      {
+        echo "# Environment variables for '$en' profile — copy to compose/.env.$en (never commit secrets)"
+        echo "APP_ENV=$en"
+        echo "REGISTRY="
+        echo "IMAGE_TAG=$tg"
+        echo "APP_CPU_LIMIT=$cp"
+        echo "APP_MEMORY_LIMIT=$mm"
+        for kv in $svc_keys; do echo "$kv"; done
+        for sv in $SERVICES; do
+          for k in $(svc_meta "$sv" env); do
+            if [ "$en" = dev ]; then echo "$k"
+            else echo "${k%%=*}="
+            fi
+          done
+        done
+      } > "$o"
+    }
+    write_env_tpl "$te1" dev local 1.0 512m
+    write_env_tpl "$te2" staging staging 1.0 512m
+    write_env_tpl "$te3" prod prod 2.0 1g
+    copy_file "$te1" "$edev"; copy_file "$te2" "$est"; copy_file "$te3" "$eprd"
+    rm -f "$te1" "$te2" "$te3"
+    set_proj_kv compose_dir "."
+    set_proj_kv compose_base "compose.yaml"
+    set_proj_kv compose_env_dir "compose"
+    set_proj_kv compose_default_env "dev"
+    set_proj_kv compose_override_dev "compose/compose.dev.yaml"
+    set_proj_kv compose_override_staging "compose/compose.staging.yaml"
+    set_proj_kv compose_override_prod "compose/compose.prod.yaml"
+  else
+    rm -f "$tmp"
+    # No compose file generated (e.g. platform with --services none): keep cmd_up/down/logs empty
+    local ck; for ck in cmd_up cmd_down cmd_logs; do
+      [ -f "$TARGET/.agent/project.yaml" ] && set_cmd "$TARGET/.agent/project.yaml" "$ck" ""
+    done
+  fi
   # env names → .env.example
   envtmp="$(mktemp)"
   for sv in $SERVICES; do for e in $(svc_meta "$sv" env); do printf '# %s\n' "$e" >> "$envtmp"; done; done
@@ -880,16 +1078,18 @@ generate_dependabot() { # .github/dependabot.yml from the components (weekly, mi
 }
 
 wire_harnesses() { # one source of truth (.agent/skills + AGENTS.md + .agent/plugins/) exposed to harnesses
-  local d n h="${HARNESSES:-claude}" mcp_target="canonical"
+  local d n mcp_target="canonical"
   # Claude Code reads .claude/skills → symlink each canonical skill from .agent/skills
-  mkdir -p "$TARGET/.claude/skills"
-  for d in "$TARGET"/.agent/skills/*/; do
-    [ -f "$d/SKILL.md" ] || continue; n="$(basename "$d")"
-    [ -e "$TARGET/.claude/skills/$n" ] || [ -L "$TARGET/.claude/skills/$n" ] || ln -s "../../.agent/skills/$n" "$TARGET/.claude/skills/$n"
-  done
-  merge_settings
+  if harness_enabled claude; then
+    mkdir -p "$TARGET/.claude/skills"
+    for d in "$TARGET"/.agent/skills/*/; do
+      [ -f "$d/SKILL.md" ] || continue; n="$(basename "$d")"
+      [ -e "$TARGET/.claude/skills/$n" ] || [ -L "$TARGET/.claude/skills/$n" ] || ln -s "../../.agent/skills/$n" "$TARGET/.claude/skills/$n"
+    done
+    merge_settings
+  fi
   # Gemini CLI: load AGENTS.md as context (only when gemini harness is enabled)
-  if [ "$h" = "all" ] || [[ ",$h," == *",gemini,"* ]]; then
+  if harness_enabled gemini; then
     mcp_target="gemini"
     local gs="$TARGET/.gemini/settings.json"; mkdir -p "$TARGET/.gemini"
     if [ -f "$gs" ] && command -v jq >/dev/null 2>&1; then
@@ -906,7 +1106,7 @@ wire_harnesses() { # one source of truth (.agent/skills + AGENTS.md + .agent/plu
     [ -f "$TARGET/.agent/mcp.json" ] && record .agent/mcp.json
   fi
   # Codex / Antigravity: expect .agents/skills (only when enabled)
-  if [ "$h" = "all" ] || [[ ",$h," == *",codex,"* ]] || [[ ",$h," == *",antigravity,"* ]]; then
+  if harness_enabled codex || harness_enabled antigravity; then
     mkdir -p "$TARGET/.agents"
     [ -e "$TARGET/.agents/skills" ] || [ -L "$TARGET/.agents/skills" ] || ln -s "../.agent/skills" "$TARGET/.agents/skills"
   fi
@@ -1002,7 +1202,7 @@ write_project_yaml() {
   [ "${cfg%.kit-new}" = "$cfg" ] || return 0
   # keep a lock with the selection (for kit add / upgrades)
   { echo "kit_version: $VERSION"; echo "installed: $(date +%Y-%m-%d)"; echo "components: $(components_str)"
-    echo "modules: $MODS"; echo "services: $SERVICES"; echo "mode: $( [ $EXISTING -eq 1 ] && echo existing || echo new )"; echo "harnesses: ${HARNESSES:-claude}"; } > "$TARGET/.agent/kit.lock"
+    echo "modules: $MODS"; echo "services: $SERVICES"; echo "mode: $( [ $EXISTING -eq 1 ] && echo existing || echo new )"; echo "harnesses: ${HARNESSES:-all}"; } > "$TARGET/.agent/kit.lock"
   save_generated_cmds
 }
 
@@ -1093,7 +1293,7 @@ insert_ci_setup() {
     [ -f "$STACKS/$s/ci.gitlab" ] || continue
     while IFS= read -r l; do [ -z "$l" ] || printf '    - %s\n' "$l" >> "$gl"; done < "$STACKS/$s/ci.gitlab"
   done
-  if [ -n "$other" ] && [ "$PROVIDER" = gitlab ]; then
+  if [ -n "$other" ] && [ "$PROVIDER" = gitlab ] && [ "${CI_MODE:-none}" = auto ]; then
     printf '    # stacks needing another image (not set up here):%s — use an image with every toolchain, or one job per component\n' "$other" >> "$gl"
     NOTES="$NOTES
    - CI (GitLab): kit-quality runs in $img; these stacks need another image:$other — give kit-quality an image with every toolchain, or split it per component"
@@ -1293,13 +1493,30 @@ pick_interactive() {
     opts=(); for o in $(all_services); do opts+=("$(lbl "$o" "$(svc_meta "$o" title)")"); done
     SERVICES="$(ui_many "Docker services for local dev" "postgres" "${opts[@]}")"
   fi
+  if [ -z "$HARNESS_FLAG" ]; then
+    opts=(
+      "claude — Claude Code (.claude/)"
+      "gemini — Gemini CLI (.gemini/)"
+      "codex — Codex CLI (.agents/skills)"
+      "antigravity — Antigravity (.agents/skills + rules)"
+      "dsh — DeepSeek Harness (AGENTS.md + .agent/skills)"
+    )
+    local h_sel hv="" h_cnt=0
+    h_sel="$(ui_many "AI coding harnesses (select only what you use to keep root clean)" "claude gemini codex antigravity dsh" "${opts[@]}")"
+    h_sel="$(printf '%s\n' $h_sel | awk 'NF && !seen[$0]++')"
+    for o in $h_sel; do hv="${hv:+$hv,}$o"; h_cnt=$((h_cnt+1)); done
+    if [ $h_cnt -eq 5 ]; then HARNESSES=all; elif [ -z "$hv" ]; then HARNESSES=none; else HARNESSES="$hv"; fi
+  fi
+  if [ -z "$CI_FLAG" ]; then
+    if ui_confirm "Generate CI/CD workflows & PR/MR templates (--ci auto)?" n; then CI_MODE=auto; else CI_MODE=none; fi
+  fi
   LANG_DOCS="$(ui_one "Docs language" "$LANG_DOCS" "vi — Tiếng Việt" "en — English")"
 }
 
 # ---------------------------------------------------------------- commands
 cmd_init() {
-  TARGET=""; PROJECT_NAME=""; LANG_DOCS=vi; YES=0; DEPS=ask; SETUP=ask; TOOLS=ask; GITSETUP=1; HOOKS=auto; PROVIDER=auto; FLOW=auto; HARNESSES=claude
-  local stack_flag="" fw_flag="" mode=auto; MODS_FLAG=""; SERVICES_FLAG=""; PRESET=app
+  TARGET=""; PROJECT_NAME=""; LANG_DOCS=vi; YES=0; DEPS=ask; SETUP=ask; TOOLS=ask; GITSETUP=1; HOOKS=auto; PROVIDER=auto; FLOW=auto; HARNESSES=all; CI_MODE=none
+  local stack_flag="" fw_flag="" mode=auto HARNESS_FLAG="" CI_FLAG=""; MODS_FLAG=""; SERVICES_FLAG=""; PRESET=app
   while [ $# -gt 0 ]; do
     case "$1" in
       --stack) stack_flag="$2"; shift 2 ;;
@@ -1318,9 +1535,10 @@ cmd_init() {
       --force) FORCE=1; shift ;;
       --no-git) GITSETUP=0; shift ;;
       --provider) PROVIDER="${2:-}"; case "$PROVIDER" in github|gitlab|none|auto) ;; *) die "--provider takes github, gitlab, none or auto" ;; esac; shift 2 ;;
+      --ci) CI_MODE="${2:-}"; CI_FLAG=1; case "$CI_MODE" in none|auto) ;; *) die "--ci takes none or auto" ;; esac; shift 2 ;;
       --flow) FLOW="${2:-}"; case "$FLOW" in gitflow|trunk|auto) ;; *) die "--flow takes gitflow, trunk or auto" ;; esac; shift 2 ;;
       --hooks) HOOKS="${2:-}"; case "$HOOKS" in auto|kit|keep) ;; *) die "--hooks takes auto, kit or keep" ;; esac; shift 2 ;;
-      --harness) HARNESSES="$(printf '%s' "${2:-}" | tr -d ' \r')"; shift 2 ;;
+      --harness) HARNESSES="$(printf '%s' "${2:-}" | tr -d ' \r')"; validate_harnesses "$HARNESSES"; HARNESS_FLAG=1; shift 2 ;;
       --mode) mode="${2:-}"; case "$mode" in auto|new|existing) ;; *) die "--mode takes auto, new or existing" ;; esac; shift 2 ;;
       -h|--help) usage ;;
       -*) die "unknown option $1" ;;
@@ -1357,7 +1575,10 @@ cmd_init() {
   for m in $MODS; do [ -d "$MODULES/$m" ] || die "unknown module '$m' (kit list)"; done
 
   printf '\n' >&2; say "target:     $TARGET"; say "components:"; describe_components
-  say "modules:    ${MODS:-none}"; has_module devops && say "services:   ${SERVICES:-none}"; say "docs:       $LANG_DOCS"
+  say "modules:    ${MODS:-none}"; has_module devops && say "services:   ${SERVICES:-none}"; say "harnesses:  $HARNESSES"; say "ci:         $CI_MODE"; say "docs:       $LANG_DOCS"
+  if [ "$HARNESSES" = all ] || [[ "$HARNESSES" == *","* ]]; then
+    note "harnesses '$HARNESSES' creates adapter directories at root (.claude/ .gemini/ .agents/) — pass --harness <single> or --harness none for a leaner root"
+  fi
   if [ $EXISTING -eq 1 ]; then say "mode:       existing repo — gates only for tools it already uses (--mode new = the full set-up)"
   else say "mode:       new project — full set-up"; fi
   if [ $INTERACTIVE -eq 1 ]; then ui_confirm "Install with this selection?" y || die "aborted"; fi
@@ -1371,10 +1592,15 @@ cmd_init() {
   write_project_yaml
   apply_project_add
   render_module_placeholders
-  has_module devops && generate_compose
-  if [ "$PROVIDER" = github ]; then has_module devops && generate_cd; generate_dependabot
-  elif [ "$PROVIDER" = gitlab ]; then NOTES="$NOTES
+  if has_module devops; then generate_compose; else wire_existing_compose_layout; fi
+  if [ "$CI_MODE" = auto ]; then
+    if [ "$PROVIDER" = github ]; then has_module devops && generate_cd; generate_dependabot
+    elif [ "$PROVIDER" = gitlab ]; then NOTES="$NOTES
    - GitLab: no dependabot / cd workflow generated (use Renovate or GitLab dependency scanning; deploy stays a human step)"; fi
+  elif [ "$PROVIDER" != none ]; then
+    NOTES="$NOTES
+   - CI/CD workflows & PR/MR templates off by default (--ci none; git_provider='$PROVIDER' stays active for kit-task) — re-run with --ci auto when ready"
+  fi
   wire_harnesses
   render_playbooks
   insert_ci_setup
@@ -1429,8 +1655,11 @@ report() {
       printf '  2. Open your agent and say: "run kit-plan" (or fill .agent/context/PROJECT.md, then .agent/scripts/kit-task new)\n' >&2
     fi
   fi
-  [ "$PROVIDER" = none ] || printf '  %s. On %s: protect %s (require a %s + the CI checks).\n' "$( [ $EXISTING -eq 1 ] && echo 5 || echo 3)" \
-    "$( [ "$PROVIDER" = gitlab ] && echo GitLab || echo GitHub)" "$protect" "$pr" >&2
+  if [ "$PROVIDER" != none ]; then
+    local req; [ "${CI_MODE:-none}" = auto ] && req="require a $pr + the CI checks" || req="require a $pr + branch protection"
+    printf '  %s. On %s: protect %s (%s).\n' "$( [ $EXISTING -eq 1 ] && echo 5 || echo 3)" \
+      "$( [ "$PROVIDER" = gitlab ] && echo GitLab || echo GitHub)" "$protect" "$req" >&2
+  fi
   return 0
 }
 
@@ -1689,6 +1918,10 @@ cmd_upgrade() {
   migrate_root_layout
   local gi_before=""; [ -f "$TARGET/.gitignore" ] && { gi_before="$(mktemp)"; cp "$TARGET/.gitignore" "$gi_before"; }
   resolve_provider
+  local CI_MODE=none
+  if [ -f "$TARGET/.gitlab-ci.kit.yml" ] || grep -qE ' (\.github/workflows/ci\.yml|\.gitlab/|\.gitlab-ci\.yml)' "$TARGET/.agent/kit.manifest" 2>/dev/null; then
+    CI_MODE=auto
+  fi
   install_core
   local i; for i in "${!C_PATH[@]}"; do install_component "$i"; done
   if [ -d "$TARGET/.agent/plugins" ]; then
@@ -1700,7 +1933,7 @@ cmd_upgrade() {
     done
   fi
   for m in $MODS; do install_module_files "$m"; done
-  build_commands; reconcile_cmds "$mode_flag"; sync_project_keys; apply_project_add; render_module_placeholders
+  build_commands; reconcile_cmds "$mode_flag"; sync_project_keys; apply_project_add; wire_existing_compose_layout; render_module_placeholders
   # Update untouched pre-0.17 cmd_dup / cmd_api paths when configs moved to .agent/config/
   if [ "$(cmd_of "$cfg" cmd_dup | tr -d '\r')" = 'npx -y jscpd@4.0.5 --config .jscpd.json .' ]; then
     set_cmd "$cfg" cmd_dup "npx -y jscpd@4.0.5 --config .agent/config/jscpd.json ."

@@ -1,10 +1,10 @@
 # AGENTS.md — operating rules for AI coding agents
 
-> Single source of truth for every agent (Claude Code, DeepSeek Harness, Codex, Cursor, …).
+> Single source of truth for every agent (Claude Code, Codex CLI, Gemini CLI, Antigravity, DeepSeek Harness, …).
 > Keep this file short. Details live in the files linked below and are read **on demand**.
 
 ## 0. Before anything
-1. Run `.agent/scripts/kit-context` (Claude Code does this automatically at session start).
+1. Run `.agent/scripts/kit-context` at session start (Claude Code's `SessionStart` hook runs it automatically).
 2. Read `.agent/memory/STATE.md` and, if on a task branch, the task file `.agent/tasks/TASK-NNN-*.md`.
 3. If `.agent/context/PROJECT.md` still contains `TODO`, follow **kit-onboard** (or **kit-migrate** first on an existing repo with legacy agent rules) before writing product code.
 
@@ -70,14 +70,17 @@ source / plugin planning ─▶ kit-task start ─▶ 1 understand ─▶ 2 clar
 Agents without native skills: open `.agent/skills/<name>/SKILL.md` and follow it literally.
 
 ## 6b. Harnesses (same rules, same playbooks everywhere)
-| Harness | Reads rules from | Playbooks (skills) | Guard hooks |
+All harnesses share `AGENTS.md`, `.agent/rules/`, `.agent/skills/`, `.agent/mcp.json`, git hooks, and CI gates equally.
+
+| Harness | Rules & context | Playbooks (skills) | Enforcement layers |
 |---|---|---|---|
-| Claude Code | `.claude/CLAUDE.md` → this file, `.claude/rules/` | `.claude/skills/` (links to `.agent/skills/`) + sub-agents `.claude/agents/` | ✅ `.claude/settings.json` |
-| Codex | `AGENTS.md` | `.agent/skills/` | ❌ → git hooks + CI |
-| Gemini CLI | `AGENTS.md` (via `.gemini/settings.json`) | `.agent/skills/` (trust the folder: `/trust`) | ❌ → git hooks + CI |
-| Antigravity | `AGENTS.md`, `.agents/rules/` (glob rules per stack) | `.agent/skills/` | ❌ → git hooks + CI |
-| DeepSeek Harness (dsh) / others | `AGENTS.md` (or paste `kit-context`) | `.agent/skills/` or open the SKILL.md and follow it | ❌ → git hooks + CI |
-Without Claude Code hooks, respect §3 yourself: git hooks and CI still enforce branch, commit, secrets, and task gates.
+| Claude Code | `.claude/CLAUDE.md` → `AGENTS.md`, `.claude/rules/` | `.claude/skills/` + `.claude/agents/` | Git hooks + CI + Claude runtime hooks (`.claude/settings.json`) |
+| Codex CLI | `AGENTS.md` | `.agents/skills/` → `.agent/skills/` | Git hooks + CI + CLI sandbox |
+| Gemini CLI | `AGENTS.md` (via `.gemini/settings.json`) | `.agent/skills/` (trust the folder: `/trust`) | Git hooks + CI |
+| Antigravity | `AGENTS.md`, `.agents/rules/` (`trigger: glob`) | `.agents/skills/` → `.agent/skills/` | Git hooks + CI |
+| DeepSeek Harness (dsh) / others | `AGENTS.md` (or `kit-context` output) | `.agent/skills/<name>/SKILL.md` | Git hooks + CI |
+
+Follow §3 regardless of harness; git hooks, `kit-task verify`, and CI enforce branch, commit, secret, and quality gates across every model.
 
 ## 7. Project-specific rules
 <!-- Added by kit-onboard / humans. Keep ≤ 15 lines; move details to CONVENTIONS.md. -->

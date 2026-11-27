@@ -15,6 +15,7 @@ KUBECONFORM_IMG=ghcr.io/yannh/kubeconform:v0.6.7-alpine
 
 failed=(); ran=0; skipped=()
 have_docker() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
+have_compose_cli() { command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; }
 files() { git ls-files -co --exclude-standard -- "$@" 2>/dev/null | grep -vE '(^|/)(node_modules|vendor|\.agent|\.githooks)/' || true; }
 run() { # run <name> <cmd...>
   local name="$1"; shift; ran=$((ran+1))
@@ -47,11 +48,55 @@ if [ -n "$sh" ]; then
   else skip "shellcheck (install shellcheck or Docker)"; fi
 fi
 
-# Compose
-for c in $(files 'compose.yaml' 'compose.yml' 'docker-compose.yml' 'docker-compose.yaml'); do
-  if have_docker; then run "compose config ($c)" docker compose -f "$c" config -q
-  else skip "compose config ($c) (Docker not available)"; fi
-done
+# Compose (supports single-file root compose & Spring-style multi-profile compose via kit-compose)
+cbase="$(cfg compose_base "")"
+if [ -x "$KIT_DIR/scripts/kit-compose" ] && [ -n "$cbase" ]; then
+  cdir="$(cfg compose_dir .)"; cdir="${cdir%/}"
+  checked_env=0
+  for p in dev staging prod; do
+    ovr="$(cfg "compose_override_$p" "")"
+    has_p=0
+    [ -n "$ovr" ] && has_p=1
+    for cand in "$cdir/compose/compose.${p}.yaml" "$cdir/compose/compose.${p}.yml" "$cdir/compose.${p}.yaml" "$cdir/compose.${p}.yml" "$cdir/env/${p}.yaml" "$cdir/env/${p}.yml"; do
+      cand="${cand#./}"
+      [ -f "$cand" ] && has_p=1
+    done
+    [ $has_p -eq 1 ] || [ "$p" = dev ] || continue
+    checked_env=$((checked_env+1))
+    if have_compose_cli; then run "compose config ($p)" "$KIT_DIR/scripts/kit-compose" --env "$p" config -q
+    else skip "compose config ($p) (docker compose CLI not available)"; fi
+  done
+  # Env template key parity across dev/staging/prod (.env.<env>.example)
+  edir="$(cfg compose_env_dir "")"
+  if [ -z "$edir" ]; then
+    if [ -d compose ]; then edir="compose"
+    elif [ "$cdir" = "platform/compose" ] && [ -d platform ]; then edir="platform"
+    else edir="."
+    fi
+  fi
+  edir="${edir%/}"
+  env_keys() { sed -nE 's/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$1" 2>/dev/null | sort -u; }
+  if [ -f "$edir/.env.dev.example" ]; then
+    k_dev="$(env_keys "$edir/.env.dev.example")"
+    for p in staging prod; do
+      [ -f "$edir/.env.${p}.example" ] || continue
+      k_p="$(env_keys "$edir/.env.${p}.example")"
+      missing_k="$(comm -23 <(printf '%s\n' "$k_dev") <(printf '%s\n' "$k_p") | tr '\n' ' ' | sed 's/ $//')"
+      ran=$((ran+1))
+      if [ -n "$missing_k" ]; then
+        printf '%s[FAIL]%s %s\n' "$c_red" "$c_off" "env parity ($edir/.env.${p}.example missing: $missing_k)"
+        failed+=("env-parity-$p")
+      else
+        printf '%s[run ]%s %s\n' "$c_grn" "$c_off" "env parity ($edir/.env.${p}.example)"
+      fi
+    done
+  fi
+else
+  for c in $(files 'compose.yaml' 'compose.yml' 'docker-compose.yml' 'docker-compose.yaml'); do
+    if have_docker; then run "compose config ($c)" docker compose -f "$c" config -q
+    else skip "compose config ($c) (Docker not available)"; fi
+  done
+fi
 
 # Terraform
 tfdirs="$(files '*.tf' | xargs -n1 dirname 2>/dev/null | sort -u)"

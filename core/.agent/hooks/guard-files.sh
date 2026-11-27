@@ -47,7 +47,7 @@ rel="$(P="$p" BASE="$PROJECT_DIR" perl -MCwd=realpath -e '
   else { print $abs; }
 ')"
 
-secret='(?i)(^|/)\.env(\.(?!example$|sample$|template$|dist$)[^/]+)?$|\.(pem|key|p12|pfx|jks|keystore)$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$|(^|/)\.aws/credentials$|(^|/)\.ssh(?:/|$)|(^|/)credentials(\.json)?$|service-account[^/]*\.json$|(^|/)secrets?(?:/|$)|\.tfstate(\.backup)?$|(^|/)\.(npmrc|pypirc|netrc)$'
+secret='(?i)(^|/)\.env(\.(?!([^/]+\.)?(example|sample|template|dist)$)[^/]+)?$|\.(pem|key|p12|pfx|jks|keystore)$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$|(^|/)\.aws/credentials$|(^|/)\.ssh(?:/|$)|(^|/)credentials(\.json)?$|service-account[^/]*\.json$|(^|/)secrets?(?:/|$)|\.tfstate(\.backup)?$|(^|/)\.(npmrc|pypirc|netrc)$'
 if re "$secret" "$rel"; then
   deny "access to secret file '$rel'" "use .env.example for variable names; values are set by a human"
 fi

@@ -26,7 +26,7 @@ Decisions that constrain the whole system (hosting model, orchestrator, cloud) a
 10. **Sizing & cost** → `docs/platform/sizing.md` (show the arithmetic).
 
 ## 3. Implement (config only, via kit-task)
-- Local: Dockerfiles + compose with the **kit-docker** playbook.
+- Compose environments: base + `dev` / `staging` / `prod` overlays wired through `.agent/scripts/kit-compose` (following **kit-docker**).
 - IaC in `infra/` (Terraform modules per environment, remote state with locking, no secrets in state outputs) — plan only.
 - K8s manifests/Helm in `deploy/` (resources, probes, PDB, security context non-root/read-only FS, NetworkPolicy).
 - CI/CD in `.github/workflows/` (pinned action versions, least-privilege `permissions:`, no untrusted input in `run:` — use env vars).
