@@ -12,12 +12,22 @@ if [ "$harnesses" = all ]; then
 elif [ "$harnesses" = none ]; then
   tools="none"
 else
-  tools=""
+  tools=""; unknown=""
   IFS=',' read -r -a _hs <<< "$harnesses"
   for h in "${_hs[@]}"; do
-    case "$h" in claude|gemini|dsh|codex|antigravity) tools="${tools:+$tools,}$h" ;; esac
+    case "$h" in
+      claude|gemini|dsh|codex|antigravity) tools="${tools:+$tools,}$h" ;;
+      "") ;;
+      *) unknown="${unknown:+$unknown,}$h" ;;
+    esac
   done
-  tools="${tools:-none}"
+  # Only an explicit `harnesses: none` means "skip OpenSpec". An unrecognised list is a broken lock, and skipping
+  # silently leaves the project without OpenSpec while init reports success.
+  if [ -z "$tools" ]; then
+    echo "OpenSpec setup: no supported harness in 'harnesses: $harnesses'${unknown:+ (unknown: $unknown)} — fix harnesses in .agent/kit.lock (claude, codex, gemini, antigravity, dsh, all), or set it to 'none' to skip OpenSpec on purpose." >&2
+    exit 1
+  fi
+  [ -z "$unknown" ] || echo "OpenSpec setup: ignoring unknown harness(es): $unknown" >&2
 fi
 tools="${KIT_OPENSPEC_TOOLS:-$tools}"
 [ "$tools" != "none" ] || exit 0
