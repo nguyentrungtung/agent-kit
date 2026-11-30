@@ -49,31 +49,26 @@ if [ -n "$sh" ]; then
 fi
 
 # Compose (supports single-file root compose & Spring-style multi-profile compose via kit-compose)
-cbase="$(cfg compose_base "")"
-if [ -x "$KIT_DIR/scripts/kit-compose" ] && [ -n "$cbase" ]; then
-  cdir="$(cfg compose_dir .)"; cdir="${cdir%/}"
-  checked_env=0
+# `kit-compose profiles` is the single source of truth for the layout: it applies the same base/overlay/env-dir
+# discovery the runner uses, so an auto-discovered root compose.yaml or a configured compose_dir is linted here too
+# instead of being silently skipped by a second, narrower copy of that logic.
+prof=""
+[ -x "$KIT_DIR/scripts/kit-compose" ] && prof="$("$KIT_DIR/scripts/kit-compose" profiles 2>/dev/null || true)"
+prof_of() { printf '%s\n' "$prof" | sed -n "s/^$1: //p" | head -n1; }
+overlay_of() { printf '%s\n' "$prof" | awk -v e="$1" '$1 == e { for (i = 2; i <= NF; i++) if ($i ~ /^overlay=/) { sub(/^overlay=/, "", $i); print $i; exit } }'; }
+if [ -n "$(prof_of base)" ]; then
   for p in dev staging prod; do
-    ovr="$(cfg "compose_override_$p" "")"
+    ovr="$(overlay_of "$p")"
     has_p=0
-    [ -n "$ovr" ] && has_p=1
-    for cand in "$cdir/compose/compose.${p}.yaml" "$cdir/compose/compose.${p}.yml" "$cdir/compose.${p}.yaml" "$cdir/compose.${p}.yml" "$cdir/env/${p}.yaml" "$cdir/env/${p}.yml"; do
-      cand="${cand#./}"
-      [ -f "$cand" ] && has_p=1
-    done
+    [ -n "$ovr" ] && [ "$ovr" != "(none)" ] && has_p=1
     [ $has_p -eq 1 ] || [ "$p" = dev ] || continue
-    checked_env=$((checked_env+1))
     if have_compose_cli; then run "compose config ($p)" "$KIT_DIR/scripts/kit-compose" --env "$p" config -q
     else skip "compose config ($p) (docker compose CLI not available)"; fi
   done
   # Env template key parity across dev/staging/prod (.env.<env>.example)
   edir="$(cfg compose_env_dir "")"
-  if [ -z "$edir" ]; then
-    if [ -d compose ]; then edir="compose"
-    elif [ "$cdir" = "platform/compose" ] && [ -d platform ]; then edir="platform"
-    else edir="."
-    fi
-  fi
+  [ -n "$edir" ] || edir="$(prof_of env_dir)"
+  edir="${edir:-.}"
   edir="${edir%/}"
   env_keys() { sed -nE 's/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$1" 2>/dev/null | sort -u; }
   if [ -f "$edir/.env.dev.example" ]; then

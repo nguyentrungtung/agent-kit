@@ -220,7 +220,13 @@ for f in compose.yaml compose.yml docker-compose.yml docker-compose.yaml platfor
 [ -n "$(cfg compose_base)" ] && c_has=1
 if [ $c_has -eq 1 ]; then
   c_miss=""
+  # ask the runner, which knows compose_dir and every candidate it accepts, instead of keeping a narrower copy of
+  # that list here (an overlay under a configured compose_dir was reported as missing while kit-compose used it)
+  c_prof=""
+  [ -x .agent/scripts/kit-compose ] && c_prof="$(.agent/scripts/kit-compose profiles 2>/dev/null || true)"
   for env in dev staging prod; do
+    c_ovr="$(printf '%s\n' "$c_prof" | awk -v e="$env" '$1 == e { for (i = 2; i <= NF; i++) if ($i ~ /^overlay=/) { sub(/^overlay=/, "", $i); print $i; exit } }')"
+    [ -n "$c_ovr" ] && [ "$c_ovr" != "(none)" ] && continue
     [ -n "$(cfg "compose_override_$env")" ] || [ -f "compose/compose.${env}.yaml" ] || [ -f "compose/compose.${env}.yml" ] || [ -f "platform/compose/env/${env}.yml" ] || [ -f "platform/compose/env/${env}.yaml" ] || [ -f "infra/compose/compose.${env}.yaml" ] || [ -f "infra/compose/compose.${env}.yml" ] || c_miss="$c_miss $env"
   done
   [ -z "$c_miss" ] || printf '\nCompose profile overlays missing for:%s — consider splitting env differences from base via kit-compose / kit-docker.\n' "$c_miss"

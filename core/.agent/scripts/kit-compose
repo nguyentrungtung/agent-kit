@@ -71,18 +71,32 @@ else
   done
 fi
 
+overlay_candidates() { # overlay_candidates <env> — overlay paths for <env>, most specific first.
+  # compose.override.* is listed for dev ONLY: plain `docker compose` merges it automatically (so a repo adopted from
+  # `docker compose up` keeps its host ports and source mounts), and it holds dev-only settings no server may inherit.
+  local en="$1"
+  printf '%s\n' "$cdir/compose/compose.${en}.yaml" "$cdir/compose/compose.${en}.yml" \
+    "$cdir/compose.${en}.yaml" "$cdir/compose.${en}.yml" \
+    "$cdir/env/${en}.yaml" "$cdir/env/${en}.yml"
+  [ "$en" = dev ] && printf '%s\n' "$cdir/compose.override.yaml" "$cdir/compose.override.yml" \
+    "compose.override.yaml" "compose.override.yml"
+  return 0
+}
+find_overlay() { # find_overlay <env> → the first overlay that exists (empty + status 1 when there is none)
+  local cand
+  while IFS= read -r cand; do
+    cand="${cand#./}"
+    [ -f "$cand" ] && { printf '%s\n' "$cand"; return 0; }
+  done < <(overlay_candidates "$1")
+  return 1
+}
+
 ovr_cfg="$(cfg "compose_override_${env_name}" "")"
 ovr_file=""
 if [ -n "$ovr_cfg" ]; then
   ovr_file="$(resolve_path "$ovr_cfg")" || die "compose_override_${env_name} file not found: '$ovr_cfg'"
 else
-  for cand in \
-    "$cdir/compose/compose.${env_name}.yaml" "$cdir/compose/compose.${env_name}.yml" \
-    "$cdir/compose.${env_name}.yaml" "$cdir/compose.${env_name}.yml" \
-    "$cdir/env/${env_name}.yaml" "$cdir/env/${env_name}.yml"; do
-    cand="${cand#./}"
-    if [ -f "$cand" ]; then ovr_file="$cand"; break; fi
-  done
+  ovr_file="$(find_overlay "$env_name" || true)"
 fi
 
 edir="$(cfg compose_env_dir "")"
@@ -126,10 +140,7 @@ if [ "$sub" = profiles ]; then
     oc="$(cfg "compose_override_$p" "")"
     of=""
     if [ -n "$oc" ]; then of="$(resolve_path "$oc" 2>/dev/null || true)"
-    else
-      for cand in "$cdir/compose/compose.${p}.yaml" "$cdir/compose/compose.${p}.yml" "$cdir/compose.${p}.yaml" "$cdir/compose.${p}.yml" "$cdir/env/${p}.yaml" "$cdir/env/${p}.yml"; do
-        cand="${cand#./}"; [ -f "$cand" ] && { of="$cand"; break; }
-      done
+    else of="$(find_overlay "$p" || true)"
     fi
     ef="$(find_env_file "$p" 1 || true)"
     note_env=""
