@@ -46,10 +46,20 @@ Constraints that shaped the options:
 `.agent/project.yaml` when set, otherwise the slug of `name:`. **`dev` keeps the bare name; every other
 environment is suffixed** (`<project>-staging`, `<project>-prod`).
 
-`dev` is deliberately not suffixed: it keeps a hand-typed `docker compose up` and `kit-compose --env dev` on
-one stack (the generated base's `name:` is that same bare name), and no existing dev stack has to be torn
-down when a project upgrades. The asymmetry buys a zero-migration path for the only environment people
-already have running, while isolating the two that caused the defect.
+`dev` is deliberately not suffixed, for two reasons. No dev stack has to be torn down when a project
+upgrades — the name people already have keeps working. And a hand-typed `docker compose` in the project root
+resolves to that **same project name**, because it reads the base's `name:`, so it cannot create a second
+stack competing with the one `kit-compose --env dev` manages.
+
+That second point is about the project **name** only, not about `docker compose` being a supported way to run
+dev: `build:`, the host `ports:` and the source mounts live in the dev overlay, which plain `docker compose`
+does not merge (it merges only `compose.override.yaml`, which the kit generates for adopted repos, not for new
+ones). `kit-run up` / `kit-compose --env dev` stays the way to run dev. Generating the dev overlay as
+`compose.override.yaml` would make the hand-typed command work too; that is a change to the generated layout
+and is left as a follow-up.
+
+The asymmetry buys a zero-migration path for the only environment people already have running, while
+isolating the two that caused the defect.
 
 ## Consequences
 - Positive: staging and prod get their own containers and named volumes; a project rename renames the stack;

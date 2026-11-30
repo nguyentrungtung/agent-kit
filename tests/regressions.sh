@@ -419,7 +419,8 @@ check "without them the kit's own files are added (base + dev/staging/prod compo
 check "gitignore keeps .env.*.example while ignoring .env.dev/.env.prod" "git -C \"\$A\" check-ignore -q compose/.env.dev && git -C \"\$A\" check-ignore -q compose/.env.prod && ! git -C \"\$A\" check-ignore -q compose/.env.dev.example && ! git -C \"\$A\" check-ignore -q compose/.env.prod.example"
 f_dev="$(cd "$A" && .agent/scripts/kit-compose --env dev files | tr '\n' ' ')"
 f_prd="$(cd "$A" && .agent/scripts/kit-compose --env prod files | tr '\n' ' ')"
-check "kit-compose resolves base + profile overlay + .env.<env>.example for config" "printf '%s' \"\$f_dev\" | grep -q -- '-f compose.yaml -f compose/compose.dev.yaml --env-file compose/.env.dev.example' && printf '%s' \"\$f_prd\" | grep -q -- '-f compose.yaml -f compose/compose.prod.yaml --env-file compose/.env.prod.example'"
+# dev gets a real compose/.env.dev at init (so `kit-run up` works); prod has only its template, which `config` accepts
+check "kit-compose resolves base + profile overlay + the dev env file / the prod .example" "printf '%s' \"\$f_dev\" | grep -q -- '-f compose.yaml -f compose/compose.dev.yaml --env-file compose/.env.dev ' && printf '%s' \"\$f_prd\" | grep -q -- '-f compose.yaml -f compose/compose.prod.yaml --env-file compose/.env.prod.example'"
 up_prd_rc=0; (cd "$A" && .agent/scripts/kit-compose --env prod up >/dev/null 2>&1) || up_prd_rc=$?
 check "kit-compose refuses up when real .env.prod is absent" "[ $up_prd_rc -ne 0 ]"
 ops_ok_rc=0; ops_ok_out="$(cd "$A" && PATH="/nonexistent:/usr/bin:/bin" .agent/scripts/kit-ops-lint 2>&1)" || ops_ok_rc=$?
@@ -1938,6 +1939,23 @@ check "kit-doctor reports the stack left behind by a rename" "printf '%s' \"\$cp
 perl -pi -e 's/^compose_project:.*/compose_project: pinned-stack/' "$CP/.agent/project.yaml"
 cp_pin="$(cd "$CP" && .agent/scripts/kit-compose --env prod project 2>/dev/null || true)"
 check "compose_project pins the name when set" "[ \"\$cp_pin\" = 'pinned-stack-prod' ]"
+
+# cmd_up goes through kit-compose, which refuses a .example for `up`: dev must get a real env file at init,
+# or `kit-run up` — the command the next steps and the kit-docker playbook give — dies on a fresh project.
+CU="$WORK/cr-up"; fresh "$CU"; (cd "$CU" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)
+"$KIT" init "$CU" --yes --no-deps --no-setup --no-tools --stack node --modules devops --services postgres >"$CU.log" 2>&1 || true
+cu_dev="$(cd "$CU" && .agent/scripts/kit-compose --env dev files 2>&1 | tr '\n' ' ')"
+cu_prd=0; (cd "$CU" && .agent/scripts/kit-compose --env prod up >/dev/null 2>&1) || cu_prd=$?
+check "a fresh project can run dev (compose/.env.dev exists, not the .example)" "[ -f \"\$CU/compose/.env.dev\" ] && printf '%s' \"\$cu_dev\" | grep -q -- '--env-file compose/.env.dev '"
+check "the generated dev env file is git-ignored"                               "git -C \"\$CU\" check-ignore -q compose/.env.dev && [ -z \"\$(git -C \"\$CU\" status --porcelain -- compose/.env.dev)\" ]"
+check "staging/prod still refuse up without a human-made env file"              "[ $cu_prd -ne 0 ]"
+
+# -p selects the stack exactly as --env does, and kit-compose/kit-doctor hand out `docker compose -p <p>-prod down`
+gp() { if printf '%s' "$(jq -cn --arg c "$1" '{tool_input:{command:$c}}')" | CLAUDE_PROJECT_DIR="$CR" "$CR/.agent/hooks/guard-bash.sh" 2>/dev/null | grep -q '"permissionDecision":"ask"'; then echo ask; else echo pass; fi; }
+g1="$(gp 'docker compose -p myapp-prod down')"; g2="$(gp 'docker compose --project-name myapp-staging up -d')"
+g3="$(gp 'COMPOSE_PROJECT_NAME=myapp-prod docker compose down')"; g4="$(gp 'docker compose -p myapp up -d')"
+check "guard asks for a staging/prod stack selected with -p / COMPOSE_PROJECT_NAME" "[ \"\$g1\" = ask ] && [ \"\$g2\" = ask ] && [ \"\$g3\" = ask ]"
+check "a dev project name is still not asked about"                                 "[ \"\$g4\" = pass ]"
 fi
 
 if [ "$SHARD_TOTAL" -gt 0 ]; then

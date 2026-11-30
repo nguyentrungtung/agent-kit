@@ -7,7 +7,9 @@ Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit u
 > **Lưu ý nâng cấp:**
 > - `kit-compose` giờ truyền `-p <project>`: **dev giữ tên trần**, `staging`/`prod` thành `<project>-staging` / `<project>-prod`.
 >   Trước đây cả ba dùng chung một project, nên `--env staging up` **stop + recreate container của dev** và dùng chung named volume với dev.
-> - **dev không cần migrate** — tên không đổi, `docker compose up` gõ tay vẫn cùng stack với `kit-compose --env dev`.
+> - **dev không cần migrate** — tên không đổi. `docker compose` gõ tay ở gốc repo đọc `name:` của base nên ra **đúng tên project đó**,
+>   không sinh stack thứ hai; nhưng đó chỉ là chuyện tên: `build:`, `ports:` và mount nằm ở overlay dev mà `docker compose` trần không gộp,
+>   nên **vẫn chạy dev bằng `kit-run up` / `kit-compose --env dev`**.
 >   Nếu bạn từng chạy `--env staging|prod` trên project dùng chung thì nên `docker compose -p <project> down` một lần trước khi dùng tên mới,
 >   nếu không sẽ tồn tại hai stack.
 > - Tên project đọc từ `compose_project:` trong `.agent/project.yaml`, để trống thì lấy slug của `name:` — **đổi `name:` là stack đổi tên theo**.

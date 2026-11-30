@@ -43,7 +43,7 @@ auto_block() { # auto_block <date>
     echo
     echo "### Guardrails & decisions (this machine: .agent/scripts/kit-audit --since $d)"
     if [ $ev_rc -ne 0 ]; then
-      echo "_(audit log unreadable — \`.agent/scripts/kit-audit --since $d\` failed; counts below would be wrong)_"
+      echo "_(audit log unreadable — \`.agent/scripts/kit-audit --since $d\` failed, so no counts are shown)_"
     else
     printf '%s' "${ev:-[]}" | D="$d" perl -MJSON::PP -e 'local $/; my $a = eval { JSON::PP->new->decode(<STDIN>) } || [];
       my %n; my @dec;

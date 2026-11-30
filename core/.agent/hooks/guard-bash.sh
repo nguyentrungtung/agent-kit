@@ -413,7 +413,9 @@ re '(--target[= ]+(prod|production)\b|\b(dbt|sqlmesh)\b.*\bprod(uction)?\b|airfl
 norm_c="$(printf '%s' "$c" | tr -d "\"'\\\\")"   # tr gets "'\\ — a lone trailing \ makes GNU tr warn on stderr
 def_cenv="$(cfg_hook compose_default_env)"; def_cenv="${def_cenv:-dev}"
 if re '\b(kit-compose|docker(-compose|\s+compose))\b.*\b(up|down|restart|stop|rm|exec|pull|create|start|kill|build|run)\b' "$norm_c"; then
-  if re '((--env|--profile)([= ]|\s+)+(staging|prod|production)\b|KIT_ENV=(staging|prod|production)\b|(-f|--file|--env-file)([= ]|\s+)*[^ ]*(staging|prod|production)[^ ]*)' "$norm_c"; then
+  # -p / --project-name / COMPOSE_PROJECT_NAME select the stack exactly as --env does, and the rename warning in
+  # kit-compose and kit-doctor hands out `docker compose -p <project>-prod down` as the remediation to run
+  if re '((--env|--profile)([= ]|\s+)+(staging|prod|production)\b|KIT_ENV=(staging|prod|production)\b|(-f|--file|--env-file|-p|--project-name)([= ]|\s+)*[^ ]*(staging|prod|production)[^ ]*|COMPOSE_PROJECT_NAME=[^ ]*(staging|prod|production)[^ ]*)' "$norm_c"; then
     ask "docker compose mutation targeting staging/production: $cmd"
   elif ! re '((--env|--profile)([= ]|\s+)+dev\b|KIT_ENV=dev\b)' "$norm_c" && re '^(staging|prod|production)$' "$def_cenv"; then
     ask "docker compose mutation with compose_default_env='$def_cenv': $cmd"

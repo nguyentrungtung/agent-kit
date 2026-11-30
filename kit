@@ -982,8 +982,10 @@ generate_compose() {
   {
     echo "# Shared Docker Compose base — invariants only (Spring application.yml style)."
     echo "# Run per environment: .agent/scripts/kit-compose --env dev|staging|prod <config|up|down>"
-    echo "# name: below is the dev project, and only applies to a hand-typed \`docker compose\`; kit-compose passes"
-    echo "# -p (from compose_project / name: in .agent/project.yaml) so staging and prod get their own project."
+    echo "# name: below is the dev project name, so a hand-typed \`docker compose\` cannot start a second stack"
+    echo "# beside kit-compose's dev. It is not how you run dev: build:, ports: and mounts live in"
+    echo "# compose/compose.dev.yaml, which plain docker compose does not merge — use .agent/scripts/kit-run up."
+    echo "# kit-compose passes -p (compose_project / name: in .agent/project.yaml) so staging and prod are separate."
     echo "name: $proj_slug"
     echo "services:"
     for i in "${!C_PATH[@]}"; do
@@ -1104,6 +1106,14 @@ generate_compose() {
     write_env_tpl "$te2" staging staging 1.0 512m
     write_env_tpl "$te3" prod prod 2.0 1g
     copy_file "$te1" "$edev"; copy_file "$te2" "$est"; copy_file "$te3" "$eprd"
+    # dev has to run straight after init: cmd_up goes through kit-compose, which refuses an .example for `up`,
+    # while the next steps and the kit-docker playbook both say to run `kit-run up` right away. The dev template
+    # holds local defaults only, and compose/.env.dev is git-ignored (.env.*), so it is created here.
+    # staging and prod are deliberately left for a human to create from their templates.
+    if [ ! -f "$TARGET/compose/.env.dev" ]; then
+      cp "$te1" "$TARGET/compose/.env.dev"   # not recorded in the manifest: a local, user-edited file
+      note "created compose/.env.dev from its template (git-ignored) so 'kit-run up' works — edit it for your machine"
+    fi
     rm -f "$te1" "$te2" "$te3"
     set_proj_kv compose_dir "."
     set_proj_kv compose_base "compose.yaml"
