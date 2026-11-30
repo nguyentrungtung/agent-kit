@@ -2,6 +2,43 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.20.1 — Sửa theo review: giữ file người dùng đã sửa, che secret trong nhật ký, thống nhất phát hiện layout compose
+
+> **Lưu ý nâng cấp:**
+> - `kit init --local` **không còn sửa** `.claude/settings.json` nếu file đó đã được git theo dõi (`--local` hứa `git status` sạch, mà
+>   `.git/info/exclude` không ẩn được file đã tracked). Kit in ra hướng dẫn merge tay; muốn có runtime hook của Claude Code thì cài lại không dùng `--local`.
+> - Tắt một harness (`--harness none` …) giờ **chỉ xoá file còn y nguyên bản của kit**. File bạn đã sửa được giữ lại và liệt kê để tự xoá.
+> - Khi repo có **nhiều Compose project độc lập** (ví dụ `compose.yaml` ở root và `platform/compose/core.yml`), `kit init` không còn đoán:
+>   `compose_base` để trống kèm thông báo, bạn tự khai `compose_dir` / `compose_base` cho đúng một stack. File compose trong `tests/`,
+>   `examples/`, `fixtures/`, `docs/` … không còn bị nhận vào `compose_base`.
+> - `.agent/scripts/kit-compose --env dev` giờ tự nhận `compose.override.yaml` khi chưa khai `compose_override_dev` (đúng như `docker compose` vẫn làm);
+>   `staging`/`prod` **không** kế thừa file này.
+> - `require_project_context: true` giờ chặn task feature/fix cả khi `.agent/context/PROJECT.md` **không tồn tại** (trước đây chỉ chặn khi còn `TODO`).
+> - `modules/openspec/setup.sh` báo lỗi khi `harnesses:` trong `kit.lock` không có harness nào được hỗ trợ; chỉ `harnesses: none` mới là bỏ qua có chủ ý.
+> - `kit-doctor` báo ✗ khi dự án `--local` mất các dòng loại trừ trong `.git/info/exclude` (trước đây luôn báo OK).
+
+- **An toàn file người dùng:** `kit upgrade`/`kit init` khi tắt harness chỉ xoá `.claude/*` khi so khớp **toàn bộ nội dung** với bản kit ship
+  (trước đây một câu văn của kit trong `stack-*.md`, hoặc hình dạng `settings.json`, cũng đủ để xoá file đã có rule riêng của bạn).
+- **Nhật ký (`.agent/local/audit.jsonl`):**
+  - Secret trong ngoặc kép có dấu cách giờ bị che toàn bộ (`PASSWORD='hunter two three'`, `psql "password=my long secret"` — trước đây lọt nguyên văn);
+    metadata bình thường của lệnh vẫn giữ.
+  - `guard-bash` hỏi người cả khi agent ghi/xoá nhật ký bằng interpreter (`python3 -c …write_text()`, `node -e …writeFileSync`), xét theo từng
+    đoạn pipeline nên đọc nhật ký (`tail audit.jsonl | python3 -m json.tool`, `cat`, `jq`, `kit-audit`) vẫn tự do.
+- **Phát hiện layout Compose dùng chung một nguồn sự thật** (`kit-compose profiles`): `kit-ops-lint` và `kit-adopt-scan` không còn giữ bản sao hẹp hơn,
+  nên overlay nằm dưới `compose_dir` đã khai, hoặc base `compose.yaml` tự phát hiện, không còn bị bỏ qua / báo thiếu sai.
+- **`kit.lock`:** chạy lại `kit init` trên dự án đã có `project.yaml` giờ vẫn ghi `harnesses:` đã chọn, nên `kit upgrade` sau đó không xoá adapter vừa cài.
+- **Lệnh & gate:**
+  - `kit-board --json --timeline TASK-NNN` trả JSON (trước đây mất `--json` nếu đặt trước `--timeline`).
+  - `kit-adr` ghi/đọc `decided_by:` như một YAML scalar — tên có `#` không còn bị cắt.
+  - `kit-doctor` không còn tách `&&` bên trong tham số đã trích dẫn (`bash -c 'true && true'` không còn bị báo thiếu lệnh).
+  - `kit-daily` phân biệt "đọc nhật ký lỗi" với "0 sự kiện"; `kit-context` nói rõ khi danh sách việc chờ người bị cắt ở 8 dòng;
+    `kit-questions --state` không còn chết vì SIGPIPE trước khi ghi `STATE.md`.
+  - `session-start` đọc `source` bằng JSON parser (JSON có newline không còn bị ghi nhầm thành `startup`).
+  - `kit-task start --worktree` mang `PROJECT.md` đã điền (chưa commit) sang worktree mới.
+  - `kit-dq cite` xét trọn một list item (citation xuống dòng vẫn hợp lệ) và nhận cả bullet `+` lẫn `1)`; `kit-dq query` băm đúng bản SQL vừa chạy.
+  - `kit-task verify` (module `data`) kiểm lại báo cáo phân tích khi query được trích dẫn thay đổi, không chỉ khi file báo cáo đổi.
+  - Plugin doctor của `devops` báo rõ khi thiếu CLI `docker compose` thay vì im lặng.
+
 ## 0.20.0 — Harness tự nhận diện, phân tích đề bài cho dự án mới, người quyết + nhật ký agent, preset data dùng được ngay
 
 > **Lưu ý nâng cấp:** dự án cài mới có gate `require_project_context: true` — `kit-task start` từ chối task feature/fix khi `.agent/context/PROJECT.md`

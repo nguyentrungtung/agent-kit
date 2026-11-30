@@ -56,7 +56,8 @@ access by role; no production data in dev/CI (synthetic seeds or anonymised samp
 
 ## 8. Deliver via kit-plan / kit-task
 - When the `openspec` plugin is installed: one OpenSpec change (data-flow) per dataset or pipeline, one kit task per tasks.md group.
-- Without it: one kit task per dataset or pipeline (`.agent/scripts/kit-task new "<dataset>" --type feature`) — consumer, grain, contract
+- Without it: one kit task per dataset or pipeline, created by the human or the `kit-plan` playbook — **not** by the `data-engineer`
+  sub-agent, whose write list does not cover `.agent/tasks/` (`.agent/scripts/kit-task new "<dataset>" --type feature`) — consumer, grain, contract
   and Given/When/Then AC in the task (§1–§4 of the task file), design in `docs/data/DATA-ARCHITECTURE.md` + the contract. `kit add openspec` adds specs later.
 - Gates: `kit-run check` (SQLFluff, dbt parse,
 dbt_project_evaluator, dbt build on the ci target). Update `docs/data/` (architecture, contracts, SOURCES) in the same PR.

@@ -25,7 +25,7 @@ kit init /path/to/project
 kit init . --stack php::laravel --modules ba,sa,devops,codegraph --services mysql,redis --yes
 kit init . --stack java-maven:backend:spring,node:frontend:react --services postgres,redis --lang en --yes
 
-# Chỉ cấu hình cho một số harness cụ thể (mặc định: all)
+# Chỉ cấu hình cho một số harness cụ thể (mặc định: auto — xem §2)
 kit init . --harness claude,codex,gemini --yes
 
 # Quản lý sau khi cài
@@ -148,6 +148,8 @@ Preset chọn sẵn bộ module: **`app`** (mặc định), **`data`**, **`platf
   - Không ghi đè file của bạn (bản của kit đặt cạnh là `*.kit-new`).
   - **Không áp đặt công cụ repo chưa dùng:** thiếu mypy, sqlfluff, eslint hay `profiles.yml` target `ci` thì để trống `cmd_*`, không tự nhồi file config rác; lấy đúng cờ CI sẵn có (như `pytest --ignore=...`).
   - Tự nhận **trunk-based** nếu repo chưa có nhánh `develop`; nhận diện config ở thư mục cha để không đặt bản trùng gây đè cấu hình; cảnh báo nếu `.gitignore` của bạn đang ẩn file kit.
+  - **Docker Compose sẵn có:** kit chỉ nhận một stack — file trong `tests/`, `examples/`, `fixtures/`, `docs/` bị bỏ qua, và nếu thấy **nhiều Compose project độc lập** thì để trống `compose_base` kèm thông báo để bạn tự khai `compose_dir` / `compose_base` (ghép lẫn nhau sẽ khiến service trùng tên đè nhau). `compose.override.yaml` theo quy ước vẫn được dùng làm overlay `dev` (như `docker compose`), không áp cho `staging`/`prod`.
+  - **`--local` (giữ kit trên máy bạn):** file kit đã được git theo dõi thì không bị sửa — ví dụ `.claude/settings.json` có sẵn trong repo sẽ được giữ nguyên và kit in hướng dẫn merge tay, vì `.git/info/exclude` không ẩn được file đã tracked.
   - Sau khi cài, yêu cầu agent chạy **`kit-migrate`** (quét qua `kit-adopt-scan` để gộp luật agent cũ) rồi **`kit-onboard`** (đọc CI và điền ngữ cảnh).
 - **Git Host, CI/CD & Hook Manager có sẵn:**
   - Tự nhận **GitHub** hoặc **GitLab** cho `git_provider` (dùng cho `kit-task sync/pull/finish`). **Mặc định `--ci none` (tắt sinh file CI/CD)** để không đụng pipeline sẵn có; truyền `--ci auto` khi muốn sinh `.github/workflows/ci.yml` hoặc `.gitlab-ci.kit.yml` + templates (dùng chung `.agent/scripts/kit-ci`).
