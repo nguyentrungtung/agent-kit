@@ -65,7 +65,14 @@ export KIT_HARNESS_DETECT=repo   # --harness auto must not depend on which agent
 export GIT_CONFIG_GLOBAL=/dev/null   # the developer's global git config (excludesFile, hooks…) must not hide or cause failures
 unset GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_HEAD_REF GITHUB_BASE_REF GITHUB_REF_NAME GITLAB_CI CI_MERGE_REQUEST_IID CI_MERGE_REQUEST_SOURCE_BRANCH_NAME CI_MERGE_REQUEST_TARGET_BRANCH_NAME CI_COMMIT_BRANCH 2>/dev/null || true
 fail=0
-check() { if eval "$2"; then printf '  ok   %s\n' "$1"; else printf '  FAIL %s\n' "$1"; fail=$((fail+1)); fi; }
+# A check asserts what the output IS, not that every stage of its pipeline exited 0. With pipefail on, the very common
+# `printf … | grep -q x` fails intermittently: grep -q exits at the first match and printf is killed by SIGPIPE (141),
+# which pipefail then reports as the pipeline status. That raced and flaked on CI, so pipefail is off inside a check.
+check() {
+  local rc=0
+  set +o pipefail; eval "$2" || rc=$?; set -o pipefail
+  if [ $rc -eq 0 ]; then printf '  ok   %s\n' "$1"; else printf '  FAIL %s\n' "$1"; fail=$((fail+1)); fi
+}
 fresh() { rm -rf "$1" "$1".*; mkdir -p "$1"; }   # every case starts clean, so the script can re-run in the same workdir
 sha() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1; else sha256sum "$1" | cut -d' ' -f1; fi; }
 ad() { # ad <dir> "<setup shell>" [kit init args…] — an existing git repo (main), then kit init (no modules unless asked); log in <dir>.log
