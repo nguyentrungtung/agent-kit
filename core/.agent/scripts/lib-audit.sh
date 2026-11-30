@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# lib-audit.sh — the local audit trail: .agent/local/audit.jsonl (git-ignored), one JSON object per line. Source it; do not execute.
+# Sourced by lib.sh (kit scripts, git hooks) and .agent/hooks/_hooklib.sh (agent runtime hooks). It never fails its caller.
+#   audit_event <event> [key=value …]   adds ts, event, branch and task (from the branch; a task=… argument wins)
+# Events: blocked / asked (a guardrail stopped the agent or asked the human), edited, check_failed, stop_blocked, session_start,
+# gate_blocked (a git hook or kit-task gate refused), task (kit-task lifecycle), adr (a human decided).
+# Every task worktree writes to the MAIN worktree's log, so one file holds the whole history. Values that look like secrets
+# (KEY=…, tokens, Bearer …, user:pass@ in URLs) are redacted and long values cut. Turn it off with `audit_log: false`.
+# Read it with .agent/scripts/kit-audit (list, filter, per-task timeline).
+
+audit_file() { # audit_file <project root> → path of the shared log
+  local root="$1" common main
+  common="$(git -C "$root" rev-parse --git-common-dir 2>/dev/null || true)"
+  if [ -n "$common" ]; then
+    case "$common" in /*) ;; *) common="$root/$common" ;; esac
+    main="$(cd "$common/.." 2>/dev/null && pwd -P || true)"
+    if [ -n "$main" ] && [ -d "$main/.agent" ]; then printf '%s/.agent/local/audit.jsonl' "$main"; return 0; fi
+  fi
+  printf '%s/.agent/local/audit.jsonl' "$root"
+}
+
+audit_event() {
+  local root="${KIT_ROOT:-${PROJECT_DIR:-}}" ev="${1:-}" f br
+  [ -n "$root" ] && [ -n "$ev" ] || return 0
+  shift
+  case "$(sed -n 's/^audit_log:[[:space:]]*//p' "$root/.agent/project.yaml" 2>/dev/null | head -n1)" in false*|off*|no*|0*) return 0 ;; esac
+  f="$(audit_file "$root")"
+  mkdir -p "${f%/*}" 2>/dev/null || return 0
+  br="$(git -C "$root" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  AUDIT_FILE="$f" AUDIT_EV="$ev" AUDIT_BR="$br" perl -MJSON::PP -MPOSIX=strftime -MFcntl=:flock -e '
+    my %e = (ts => strftime("%Y-%m-%dT%H:%M:%S%z", localtime), event => $ENV{AUDIT_EV});
+    my $br = $ENV{AUDIT_BR} // "";
+    $e{branch} = $br if $br ne "" && $br ne "HEAD";
+    $e{task} = $1 if $br =~ /(TASK-[0-9]+)/;
+    for my $kv (@ARGV) {
+      my ($k, $v) = split /=/, $kv, 2;
+      next unless defined $v && $k =~ /^[a-z_]+$/ && $k ne "ts" && $k ne "event";
+      $v =~ s/[\r\n\t]+/ /g;
+      $v =~ s/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]{8,}/$1 [REDACTED]/gi;
+      $v =~ s/((?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[A-Za-z0-9_-]*["\x27]?\s*[=:]\s*["\x27]?(?:(?:Bearer|Basic|Token|ApiKey)\s+)?)[^\s"\x27&;|]+/$1\[REDACTED]/gi;
+      $v =~ s/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})/[REDACTED]/g;
+      $v =~ s{(://[^:/\s@]+:)[^@\s]+@}{$1\[REDACTED]@}g;
+      $v = substr($v, 0, 400) . "..." if length $v > 400;
+      $e{$k} = $v;
+    }
+    my $f = $ENV{AUDIT_FILE};
+    open(my $lk, ">>", "$f.lock") or exit 0;
+    flock($lk, LOCK_EX);
+    rename $f, "$f.1" if -f $f && -s $f > 2_000_000;   # one old generation is kept
+    open(my $fh, ">>", $f) or exit 0;
+    print $fh JSON::PP->new->canonical->encode(\%e), "\n";
+    close $fh;
+    close $lk;' -- "$@" 2>/dev/null || true
+  return 0
+}

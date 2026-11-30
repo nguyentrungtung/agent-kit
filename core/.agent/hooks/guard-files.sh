@@ -57,6 +57,9 @@ case "$tool" in
     if re '(?i)^(\.agent/hooks(?:/|$)|\.agent/githooks(?:/|$)|\.githooks(?:/|$)|\.git(?:/|$)|\.claude/settings(\.local)?\.json$)' "$rel"; then
       deny "guardrail file '$rel' is read-only for the agent" "describe the change; a human applies it"
     fi
+    if re '(?i)^\.agent/local/audit\.jsonl' "$rel"; then
+      deny "the audit log '$rel' is the record of what the agent did — it is append-only for the kit" "read it with .agent/scripts/kit-audit"
+    fi
     if re '(?i)^\.github/workflows/' "$rel"; then
       ask "editing CI workflow '$rel' (can weaken quality gates)"
     fi
@@ -92,6 +95,52 @@ case "$tool" in
     if re '(?i)^\.agent/project\.yaml$' "$rel"; then
       ask "editing .agent/project.yaml changes lint/test commands and protected branches"
     fi
+    # Decisions belong to the human: the agent may not confirm its own assumption or accept / reject an ADR.
+    # Compares the text the edit adds with the text it replaces (Write: with the file on disk), so moving or keeping an
+    # existing CONFIRMED line, or editing an already-accepted ADR, does not ask.
+    human="$(F="$PROJECT_DIR/$rel" REL="$rel" perl -MJSON::PP -e '
+      my $d = eval { JSON::PP->new->decode($ENV{HOOK_INPUT}) } or exit 0;
+      my $t = $d->{tool_name} // ""; my $i = $d->{tool_input} // {}; my ($old, $new) = ("", "");
+      my $disk = ""; if (open my $fh, "<", $ENV{F}) { local $/; $disk = <$fh> // "" }
+      if ($t eq "Write") { $old = $disk; $new = $i->{content} // ""; }
+      elsif ($t eq "Edit" || $t eq "MultiEdit") {
+        my $edits = ($t eq "Edit") ? [$i] : ($i->{edits} // []);
+        my ($sim, $ok) = ($disk, $disk ne "" ? 1 : 0);
+        for my $e (@$edits) {
+          my ($os, $ns) = ($e->{old_string} // "", $e->{new_string} // "");
+          $old .= $os . "\n"; $new .= $ns . "\n";
+          next unless $ok && $os ne "";
+          if ($e->{replace_all}) { $sim =~ s/\Q$os\E/$ns/g or $ok = 0; }
+          else { my $pos = index($sim, $os); if ($pos >= 0) { substr($sim, $pos, length($os)) = $ns } else { $ok = 0 } }
+        }
+        if ($ok) { $old = $disk; $new = $sim }
+      }
+      else { exit 0 }
+      # multiset of the WHOLE lines that hold a CONFIRMED: (the question or table row it answers is part of the key, so
+      # neither the answer nor what it answers can be swapped); whitespace and a checkbox tick are not changes
+      my $confirmed = sub {   # comments explain the rule
+        my $s = $_[0]; $s =~ s/<!--.*?-->//gs;
+        my %cnt;
+        for my $line (split /\n/, $s) {
+          next unless $line =~ /(?:^|[^`A-Za-z])CONFIRMED:/;
+          $line =~ s/\r$//; $line =~ s/^\s*([-*+]|\d+\.)\s+\[[ xX]\]\s*/$1 /; $line =~ s/\s*\|\s*/|/g; $line =~ s/\s+/ /g; $line =~ s/^ | $//g;
+          $cnt{$line}++;
+        }
+        return \%cnt;
+      };
+      my ($oc, $nc) = ($confirmed->($old), $confirmed->($new));
+      for my $k (keys %$nc) {
+        if (($nc->{$k} // 0) > ($oc->{$k} // 0)) { print "confirm\n"; last }
+      }
+      my $dec = qr/^status:[ \t]*["\x27]?(accepted|rejected)\b/mi;
+      if ($ENV{REL} =~ m{(^|/)docs/adr/[^/]+\.md$}i && $new =~ $dec) { my $s = lc $1; print "adr $s\n" unless $old =~ /^status:[ \t]*["\x27]?\Q$s\E\b/mi }
+    ' 2>/dev/null || true)"
+    case "$human" in
+      *confirm*) ask "writing 'CONFIRMED:' in '$rel' — only a human confirms an assumption. Approve only if the human gave this answer (write who + date in it)" ;;
+    esac
+    case "$human" in
+      *"adr "*) dec="${human##*adr }"; ask "marking ADR '$rel' as $dec — only a human decides. A human runs: .agent/scripts/kit-adr ${dec%ed} <NNNN> (records who and when)" ;;
+    esac
     ;;
 esac
 exit 0

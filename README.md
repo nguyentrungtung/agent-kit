@@ -54,7 +54,7 @@ kit upgrade .               # nâng cấp bản kit mới (file bạn đã sửa
 > Toàn bộ luật cứng (chặn secret, cấm push/commit vào nhánh bảo vệ, Conventional Commits, format/lint/typecheck/arch/test, `kit-trace`, `kit-task verify`) đều chạy bằng **Git Hooks (`.agent/githooks/`) + CLI scripts + CI (`kit-ci`)**, áp dụng bình đẳng cho **mọi model và mọi lập trình viên**.
 > Riêng Claude Code có thêm adapter **runtime hook** (`PreToolUse`, `PostToolUse`, `Stop`) trong `.claude/settings.json` để phản hồi ngay trong phiên làm việc (tự kiểm file vừa sửa qua `check_file_<ext>` và chặn kết thúc lượt nếu `stop_checks` đang fail). Các harness khác chạy cùng bộ lệnh đó qua `.agent/scripts/kit-run check` và git hooks.
 >
-> Mặc định `kit init` cấu hình **`--harness all`** (và hỏi chọn lại nếu chạy chế độ tương tác). Nếu chỉ muốn tạo file cấu hình cho riêng một tool (không tạo `.claude/`, `.gemini/` hay `.agents/` thừa), truyền `--harness codex` hoặc `--harness claude`.
+> Mặc định `kit init` dùng **`--harness auto`**: bật adapter cho harness mà repo đã có (`.claude/`, `CLAUDE.md`, `.gemini/`, `GEMINI.md`, `.codex/`, `.agents/rules/`) hoặc có CLI trên máy (`claude`, `gemini`, `codex`; đặt `KIT_HARNESS_DETECT=repo` để bỏ qua PATH). Không thấy gì → `none`: root gọn chỉ `.agent/` + `AGENTS.md`, và `kit doctor` cảnh báo nếu sau này máy có Claude Code / Gemini CLI mà thiếu adapter (khi đó Claude Code không đọc `AGENTS.md` và không có runtime hook). Chỉ định rõ bằng `--harness claude`, `--harness codex,gemini`, `--harness all` hoặc `--harness none`; thêm sau bằng `kit upgrade . --harness auto`.
 
 ---
 
@@ -63,7 +63,7 @@ kit upgrade .               # nâng cấp bản kit mới (file bạn đã sửa
 ### 4 lớp bảo vệ độc lập chat memory
 ```
 1. NGỮ CẢNH & BỘ NHỚ  │ AGENTS.md · .agent/context/ · .agent/memory/ (STATE, DECISIONS, LESSONS) · .agent/tasks/
-2. QUY TRÌNH PLAYBOOK   │ .agent/skills/*/SKILL.md (onboard → ba → sa → plan → task → testcases → review → security → handoff)
+2. QUY TRÌNH PLAYBOOK   │ .agent/skills/*/SKILL.md (inception | onboard → ba → sa → plan → task → testcases → review → security → handoff)
 3. HÀNG RÀO MÁY CHẶN    │ .agent/githooks/ (mọi harness) · runtime hooks (Claude) · CI .agent/scripts/kit-ci
 4. GITFLOW & ROLLBACK   │ nhánh theo task · checkpoint tag (cp-N) + backup branch · revert PR
 ```
@@ -73,7 +73,7 @@ kit upgrade .               # nâng cấp bản kit mới (file bạn đã sửa
 Ý tưởng / Code có sẵn
    │
    ▼
-kit-onboard (repo cũ) hoặc kit-ba ─▶ kit-sa ─▶ kit-plan (OpenSpec change + TASK-NNN)
+kit-inception (dự án mới) hoặc kit-onboard (repo cũ) ─▶ kit-ba ─▶ kit-sa ─▶ kit-plan (OpenSpec change + TASK-NNN)
    │
    ▼  ┌─────────────────────── 1 session = 1 Vertical Slice (150–350 LOC) ───────────────────────┐
 kit-task start TASK-NNN [--worktree]  ──▶ nhánh <type>/TASK-NNN-slug + restore point base      │
@@ -86,6 +86,9 @@ Người review & merge PR ─▶ kit-task merged TASK-NNN  (archive vào .agent
 ```
 
 - **Chống trôi / ảo giác (`kit-task verify` & `kit-trace`):** kiểm tra đủ các mục trong file task, mọi AC đã có test thật trỏ tới `path::tên_test`, không có ID bịa (`UC/US/BR/FR/ADR`), không còn `ASSUMPTION:` chưa được người xác nhận thành `CONFIRMED:`.
+- **Người quyết, agent đề xuất:** chỉ người mới được ghi `CONFIRMED:` hay chấp nhận / từ chối ADR. Hook hỏi người khi agent định tự ghi, dù qua Edit/Write hay shell. Người quyết bằng `.agent/scripts/kit-adr accept|reject <NNNN>`: lệnh này ghi `decided_by:` / `decided:` và cập nhật DECISIONS.md. `kit-task verify` đánh trượt ADR mà task đổi sang `accepted` nhưng thiếu `decided_by:` (`require_human_decisions`).
+- **Việc đang chờ người:** `.agent/scripts/kit-questions` gom câu hỏi §2 chưa trả lời, `ASSUMPTION:` chưa xác nhận và ADR `proposed` từ mọi task đang mở trên mọi nhánh. Danh sách hiện ngay đầu mỗi phiên (`kit-context`), và `kit-handoff` ghi nó vào `STATE.md` (`--state`).
+- **Nhật ký & lịch sử:** `.agent/local/audit.jsonl` (git-ignore, theo máy) ghi lệnh bị chặn, lệnh phải hỏi người, git hook từ chối commit/push, file agent sửa, các bước của task và quyết định ADR; giá trị giống secret được che. Xem bằng `.agent/scripts/kit-audit [--task ID] [--event blocked,asked]`, `kit-audit summary`, hoặc `kit-audit timeline TASK-NNN` (= `kit-board --timeline`), là dòng thời gian gộp progress log, restore point, commit và sự kiện của một task.
 - **Chạy song song an toàn:** dùng `.agent/scripts/kit-board --ready --json` lọc các task không phụ thuộc nhau và chạy mỗi agent trên một worktree riêng (`kit-task start TASK-NNN --worktree`), theo playbook `kit-parallel`.
 
 ---
@@ -116,12 +119,12 @@ Preset chọn sẵn bộ module: **`app`** (mặc định), **`data`**, **`platf
 | `sa` | `app` | `kit-sa` & `kit-datamodel`: chất lượng kiến trúc, ADR, C4, thiết kế DB & skeleton module (`kit-new module`) |
 | `devops` | `app`, `platform` | `kit-devops`, Dockerfile/compose catalog (`kit-run up\|down\|logs`), lint hạ tầng (`kit-run ops`), CD & runbook |
 | `security` | `app`, `platform` | `kit-appsec`: threat model (STRIDE), ASVS, PII (Luật 91/2025/QH15), SBOM (`kit-run sbom`), ZAP baseline |
-| `codegraph` | Mọi preset | Index code & đăng ký MCP CodeGraph vào `.agent/mcp.json` |
-| `openspec` | Mọi preset | OpenSpec 2.1.1 + schema `kit-flow` (hoặc `data-flow` cho preset `data`), archive cùng PR |
-| `eng-skills` | `app`, `platform`, `minimal` | 13 engineering skill (`mp-*` từ mattpocock/skills v1.3.2): grill, domain-modeling, TDD, debug, code-review, retro |
+| `codegraph` | Tuỳ chọn | Index code & đăng ký MCP CodeGraph vào `.agent/mcp.json` |
+| `openspec` | `app` | OpenSpec 2.1.1 + schema `kit-flow`, archive cùng PR; dự án `data` thêm bằng `kit add openspec` (mang theo schema `data-flow`) |
+| `eng-skills` | `app`, `platform` | 13 engineering skill (`mp-*` từ mattpocock/skills v1.3.2): grill, domain-modeling, TDD, debug, code-review, retro |
 | `api` | `app` | `kit-api`: OpenAPI 3.1 contract-first, Spectral (`kit-run api`), oasdiff chặn breaking change, Swagger UI |
 | `perf` | `app` | Test tải k6 (`perf/smoke.js`, `kit-run perf`) theo ngưỡng SLO |
-| `data` | `data` (gọn cho DE) | `kit-data`, `kit-da`, `kit-catalog`: schema `data-flow`, Kimball, data contract, SQL DQ check (`kit-dq`), đo độ phủ docs dbt (`kit-doc-coverage`) |
+| `data` | `data` (gọn cho DE) | `kit-data`, `kit-da`, `kit-catalog`, `kit-analysis`: schema `data-flow`, Kimball, data contract, SQL DQ check (`kit-dq`), phân tích mà mọi con số trích query đã chạy (`kit-dq query`/`cite`), đo độ phủ docs dbt (`kit-doc-coverage`) |
 | `serena` | Tuỳ chọn | Đăng ký Serena (LSP qua MCP) vào `.agent/mcp.json` |
 
 ### Lệnh hay dùng
@@ -132,6 +135,7 @@ Preset chọn sẵn bộ module: **`app`** (mặc định), **`data`**, **`platf
 | **Compose Profiles** | `.agent/scripts/kit-compose [--env dev\|staging\|prod] <cmd>` | Ghép `base` + overlay môi trường (`Application-{profile}` style) |
 | **Task & Song song** | `.agent/scripts/kit-task new\|start\|checkpoint\|rollback\|verify\|finish\|merged` | Vòng đời task, worktree (`--worktree`), backup & mở PR/MR |
 | **Board & Sync** | `.agent/scripts/kit-board [--ready] [--json\|--html]` · `kit-task sync\|pull` | Kanban từ các nhánh task, đồng bộ GitHub/GitLab Issues |
+| **Kiểm soát & Lịch sử** | `.agent/scripts/kit-questions [--state]` · `kit-adr list\|accept\|reject` · `kit-audit [summary\|timeline TASK-NNN]` | Việc chờ người trả lời, người quyết ADR, nhật ký lệnh bị chặn / hỏi người / bước task |
 | **Chất lượng & Truy vết** | `.agent/scripts/kit-run check\|ci\|coverage\|dup\|docs\|sbom` · `kit-trace [--strict]` | Chạy toàn bộ quality gate và kiểm tra chéo tài liệu/ID |
 | **Ngữ cảnh & MCP** | `.agent/scripts/kit-context [--topic <t>]` · `kit-mcp status\|sync` · `kit-daily` | Nạp context cho mọi harness, đồng bộ MCP, báo cáo ngày/tuần |
 | **Tài liệu & Phát hành** | `.agent/scripts/kit-new <task\|change\|testplan\|adr\|usecase\|story\|doc>` · `kit-release` | Sinh tài liệu theo template, plan/tag bản phát hành |
@@ -180,5 +184,9 @@ docs/                                  ba/ · architecture/ · plan/ · adr/ · 
 
 ### Giới hạn cần biết
 - Bộ quét secret dựng sẵn chỉ bắt các mẫu độ tin cậy cao — nên cài `gitleaks` (`kit tools install`) để quét đầy đủ hơn.
+- Hai lớp **hỏi người trước** khi agent tự ghi `CONFIRMED:`/chấp nhận ADR và **ghi lệnh bị chặn/hỏi người** vào audit log chỉ có ở
+  harness có runtime hook (Claude Code). Harness khác vẫn được ghi các lần git hook từ chối, các bước `kit-task` và quyết định
+  `kit-adr`, và vẫn có gate `decided_by:` trong `kit-task verify`. Nhưng không gate nào phân biệt được người hay agent gõ một dòng: ai
+  có quyền ghi file vẫn ghi được, nên PR review vẫn là chốt cuối. Audit log nằm cục bộ trên từng máy; bản ghi lâu dài của task là file task, commit và tag.
 - Với Java, Rust, Go và `.NET`, một phần cấu hình nằm ở `.agent/stack/<stack>/snippets/` để `kit-onboard` merge vào build file (`pom.xml`, `Cargo.toml`…).
 - Config mặc định giả định bố cục phổ biến (`src/`, `tests/`, `app/`); nếu khác, sửa đường dẫn trong config tool thay vì nới lỏng rule.

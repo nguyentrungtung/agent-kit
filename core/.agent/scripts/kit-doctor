@@ -16,6 +16,7 @@ problems=0
 echo "agent-kit doctor — $(cfg name "$(basename "$KIT_ROOT")") · components: $(cfg components "$(cfg stack)")"
 
 echo "Setup"
+local_only=0; [ "$(sed -n 's/^local_only:[[:space:]]*//p' "$KIT_DIR/kit.lock" 2>/dev/null | head -n1 | tr -d ' \r')" = true ] && local_only=1
 hp="$(git config --get core.hooksPath 2>/dev/null || true)"
 if [ "$hp" = ".agent/githooks" ] || [ "$hp" = ".githooks" ]; then ok "git hooks active ($hp)"
 else  # a hook manager (Husky, lefthook, …) may own the hooks and call the kit through kit-hook
@@ -28,7 +29,11 @@ else  # a hook manager (Husky, lefthook, …) may own the hooks and call the kit
     " pre-push") ok "pre-commit + commit-msg chained through your hook manager (kit-hook)"; meh "pre-push is not chained — protected-branch pushes are then only stopped by the server" ;;
     " pre-commit commit-msg pre-push")
       if [ -f .pre-commit-config.yaml ] || [ -d .husky ] || ls lefthook.* .lefthook.* >/dev/null 2>&1; then
-        bad "your hook manager does not call the kit yet — add .agent/scripts/kit-hook to it (the exact lines: kit init prints them; header of .agent/scripts/kit-hook), then reinstall its hooks"
+        if [ $local_only -eq 1 ]; then
+          meh "local-only mode: hook manager left untouched — run .agent/scripts/kit-hook pre-commit manually (or chain it when sharing)"
+        else
+          bad "your hook manager does not call the kit yet — add .agent/scripts/kit-hook to it (the exact lines: kit init prints them; header of .agent/scripts/kit-hook), then reinstall its hooks"
+        fi
       else bad "git hooks NOT active — run: git config core.hooksPath .agent/githooks   (or keep your hook manager and chain the kit: see .agent/scripts/kit-hook)"; fi ;;
     *) bad "kit hooks only partly chained — missing:$missing (see .agent/scripts/kit-hook)" ;;
   esac
@@ -36,11 +41,27 @@ else  # a hook manager (Husky, lefthook, …) may own the hooks and call the kit
     meh "hooks are wired but not installed in git yet — run your manager's install (npm install for Husky, lefthook install)"
   fi
 fi
-# kit files the repo's own .gitignore hides: they would exist on this machine only
-ign="$( { printf '%s\n' AGENTS.md .claude/CLAUDE.md .claude/settings.json .agent/project.yaml .agent/githooks/pre-commit docs/GLOSSARY.md; awk '!/^#/ {print $2}' .agent/kit.manifest 2>/dev/null; } \
-       | awk 'NF && !seen[$0]++' | while IFS= read -r f; do [ -e "$f" ] && printf '%s\n' "$f"; done | git check-ignore --stdin 2>/dev/null \
-       | awk -F/ '{ k = (NF > 1 ? $1 "/" : $1); if (!seen[k]++) printf " %s", k }' || true)"
-[ -z "$ign" ] || meh "your .gitignore ignores kit files:$ign — teammates and CI will not see them (remove those lines to share the kit)"
+# kit files hidden by .gitignore or .git/info/exclude stay on this machine only
+if [ $local_only -eq 1 ]; then
+  ok "local-only mode: kit files kept in .git/info/exclude (git status stays clean)"
+else
+  ign_raw="$( { printf '%s\n' AGENTS.md .claude/CLAUDE.md .claude/settings.json .agent/project.yaml .agent/githooks/pre-commit docs/GLOSSARY.md; awk '!/^#/ {print $2}' .agent/kit.manifest 2>/dev/null; } \
+         | awk 'NF && !seen[$0]++' | while IFS= read -r f; do [ -e "$f" ] && printf '%s\n' "$f"; done | git check-ignore -v --stdin 2>/dev/null || true)"
+  if [ -n "$ign_raw" ]; then
+    ign_src="$(printf '%s\n' "$ign_raw" | awk -F'\t' '{ split($1,a,":"); s=a[1]; if (s ~ /info\/exclude$/) s=".git/info/exclude"; if (!seen[s]++) out=(out ? out ", " s : s) } END { print out }')"
+    ign="$(printf '%s\n' "$ign_raw" | awk -F'\t' '{ split($1,a,":"); p=a[3]; if (p ~ /^!/) next; sub(/^\//, "", p); if (p !~ /\*/ && $2 ~ "/" && p !~ /\/$/) { split($2, seg, "/"); if (seg[1] == p) p = p "/" } if (!seen[p]++) printf " %s", p }')"
+    [ -z "$ign" ] || meh "your $ign_src ignores kit files:$ign — teammates and CI will not see them (remove those lines to share the kit)"
+  fi
+fi
+# an agent CLI on this machine without its adapter runs without the kit's context and (Claude Code) without the runtime hooks
+harn="$(sed -n 's/^harnesses:[[:space:]]*//p' "$KIT_DIR/kit.lock" 2>/dev/null | head -n1 | tr -d ' \r')"
+with_h() { case "${harn:-none}" in none) echo "$1" ;; *) echo "$harn,$1" ;; esac; }   # keep the harnesses already configured
+if command -v claude >/dev/null 2>&1 && [ ! -f .claude/settings.json ] && [ "$harn" != all ] && [[ ",$harn," != *",claude,"* ]]; then
+  meh "Claude Code is installed but this project has no .claude/ adapter (harnesses: ${harn:-none}) — it does not load AGENTS.md nor the guard / stop-gate hooks. Run: kit upgrade . --harness $(with_h claude)"
+fi
+if command -v gemini >/dev/null 2>&1 && [ ! -f .gemini/settings.json ] && [ "$harn" != all ] && [[ ",$harn," != *",gemini,"* ]]; then
+  meh "Gemini CLI is installed but .gemini/settings.json is missing (harnesses: ${harn:-none}) — Gemini does not read AGENTS.md. Run: kit upgrade . --harness $(with_h gemini)"
+fi
 # CI files of the other Git host are dead weight
 prov="$(git_provider)"
 if [ "$prov" = gitlab ] && [ -d .github/workflows ]; then meh ".github/workflows exists but git_provider is gitlab — GitHub Actions do not run there (delete it, or set git_provider: github)"; fi
@@ -57,9 +78,8 @@ done
 old=""; for d in agent agents .ai .cursor/rules .clinerules; do [ -d "$d" ] && [ -n "$(find "$d" -type f -name '*.md' 2>/dev/null | head -n1)" ] && old="$old $d/"; done
 [ -f AGENTS.md.kit-new ] && old="$old AGENTS.md.kit-new"
 [ -z "$old" ] || meh "old agent rules next to the kit's:$old — run the kit-migrate playbook (starts from .agent/scripts/kit-adopt-scan)"
-if grep -q 'TODO' .agent/context/PROJECT.md 2>/dev/null; then
-  if [ -d "$KIT_DIR/plugins/ba" ]; then meh "PROJECT.md still has TODOs — run the kit-onboard (existing code) or kit-ba (new project) playbook"
-  else meh "PROJECT.md still has TODOs — run the kit-onboard playbook to fill project context"; fi
+if [ -f .agent/context/PROJECT.md ] && perl -0pe 's/<!--.*?-->//gs' .agent/context/PROJECT.md | grep -qw TODO; then   # the template's own comment mentions TODO
+  meh "PROJECT.md still has TODOs — run the kit-inception (new project) or kit-onboard (existing code) playbook"
 else ok "context filled"; fi
 n_rules=$(find .agent/rules -name '*.md' 2>/dev/null | grep -vc README || true)
 if [ "${n_rules:-0}" -gt 0 ]; then ok "$n_rules rule file(s) in .agent/rules"; else bad "no rules in .agent/rules"; fi
@@ -69,38 +89,49 @@ done
 
 # exe_of "<command>" -> prints "<dir>|<executable>" for the first real program of each (cd dir && cmd) segment
 check_cmd() { # check_cmd <step> <command>
-  local step="$1" cmd="$2" seg dir inner exe
-  # split on " && (" boundaries produced by kit init for multi-component repos
-  printf '%s\n' "$cmd" | perl -pe 's/\) && \(cd /)\n(cd /g' | while IFS= read -r seg; do
+  local step="$1" cmd="$2" seg dir inner subcmd exe no_proj runner proj
+  # split on ") && " and " && (cd " boundaries (handles both "(cd a && x) && (cd b && y)" and "(cd a && x) && y")
+  while IFS= read -r seg; do
+    [ -n "$seg" ] || continue
     dir="."; inner="$seg"
-    if [[ "$seg" =~ ^\(cd\ ([^ ]+)\ \&\&\ (.*)\)$ ]]; then dir="${BASH_REMATCH[1]}"; inner="${BASH_REMATCH[2]}"; fi
-    set -- $inner
-    case "${1:-}" in
-      npx) shift; [ "${1:-}" = "--no-install" ] && shift ;;
-      pnpm|yarn) [ "${2:-}" = exec ] && shift 2 || { exe="$1"; } ;;
-      uv|poetry|pdm|hatch|pipenv|rye) # "<runner> run <tool>": the tool lives in the project's own environment — only the runner is checked
-        if [ "${2:-}" = run ]; then
-          local runner="$1" proj="$dir"; shift 2
-          while [ -n "${1:-}" ] && [ "${1#-}" != "$1" ]; do
-            case "$1" in --project|--directory) proj="$dir/$2"; shift 2 ;; --with|--group|--extra|--python) shift 2 ;; *) shift ;; esac
-          done
-          if ! command -v "$runner" >/dev/null 2>&1; then echo "missing|$dir|$runner"
-          elif [ "$runner" = uv ] && [ -d "$proj/.venv/bin" ] && [ -n "${1:-}" ] && [ ! -x "$proj/.venv/bin/$1" ] && ! command -v "$1" >/dev/null 2>&1; then
-            echo "notinenv|$dir|$1|${proj#./}"   # the env exists but lacks the tool: the gate fails at the first run
-          else echo "ok|$dir|$runner run ${1:-}"; fi
-          continue
-        fi ;;
-      test|bash|sh) echo "ok|$dir|$1"; continue ;;
-      .agent/*|./.agent/*) echo "ok|$dir|$1"; continue ;;
-    esac
-    exe="${1:-}"
-    [ -z "$exe" ] && continue
-    if [ -x "$dir/$exe" ] || [ -x "$dir/node_modules/.bin/$exe" ] || command -v "$exe" >/dev/null 2>&1; then
-      echo "ok|$dir|$exe"
-    else
-      echo "missing|$dir|$exe"
+    if [[ "$seg" =~ ^\(cd[[:space:]]+([^[:space:]]+)[[:space:]]+\&\&[[:space:]]+(.*)\)$ ]]; then
+      dir="${BASH_REMATCH[1]}"; inner="${BASH_REMATCH[2]}"
     fi
-  done
+    while IFS= read -r subcmd; do
+      set -f; set -- $subcmd; set +f
+      [ -n "${1:-}" ] || continue
+      case "${1:-}" in
+        npx) shift; [ "${1:-}" = "--no-install" ] && shift ;;
+        pnpm|yarn) [ "${2:-}" = exec ] && shift 2 || { exe="$1"; } ;;
+        uv|poetry|pdm|hatch|pipenv|rye) # "<runner> run <tool>": the tool lives in the project's own environment — only the runner is checked
+          if [ "${2:-}" = run ]; then
+            runner="$1"; proj="$dir"; no_proj=0; shift 2
+            while [ -n "${1:-}" ] && [ "${1#-}" != "$1" ]; do
+              case "$1" in
+                --no-project) no_proj=1; shift ;;
+                --project|--directory) [ $# -ge 2 ] || { shift; break; }; case "$2" in /*) proj="$2" ;; *) proj="$dir/$2" ;; esac; shift 2 ;;
+                --with|--group|--extra|--python) [ $# -ge 2 ] || { shift; break; }; shift 2 ;;
+                *) shift ;;
+              esac
+            done
+            if ! command -v "$runner" >/dev/null 2>&1; then echo "missing|$dir|$runner"
+            elif [ "$no_proj" -eq 0 ] && [ "$runner" = uv ] && [ -d "$proj/.venv/bin" ] && [ -n "${1:-}" ] && [ ! -x "$proj/.venv/bin/$1" ] && ! command -v "$1" >/dev/null 2>&1; then
+              echo "notinenv|$dir|$1|${proj#./}"   # the env exists but lacks the tool: the gate fails at the first run
+            else echo "ok|$dir|$runner run ${1:-}"; fi
+            continue
+          fi ;;
+        test|bash|sh) echo "ok|$dir|$1"; continue ;;
+        .agent/*|./.agent/*) echo "ok|$dir|$1"; continue ;;
+      esac
+      exe="${1:-}"
+      [ -z "$exe" ] && continue
+      if [ -x "$dir/$exe" ] || [ -x "$dir/node_modules/.bin/$exe" ] || command -v "$exe" >/dev/null 2>&1; then
+        echo "ok|$dir|$exe"
+      else
+        echo "missing|$dir|$exe"
+      fi
+    done < <(printf '%s\n' "$inner" | perl -pe 's/[[:space:]]*&&[[:space:]]*/\n/g')
+  done < <(printf '%s\n' "$cmd" | perl -pe 's/\)[[:space:]]*&&[[:space:]]*/)\n/g; s/[[:space:]]*&&[[:space:]]*\(cd /\n(cd /g')
 }
 
 echo "Project commands (.agent/project.yaml)"
@@ -110,6 +141,7 @@ for step in install format format_check lint typecheck arch test test_fast build
     case "$step" in format_check|lint|test) meh "cmd_$step empty — this gate is skipped" ;; esac
     continue
   fi
+  cmd_rows="$(check_cmd "$step" "$cmd")" || { bad "$step: could not parse command"; continue; }
   while IFS='|' read -r st dir exe proj; do
     [ -z "$st" ] && continue
     where=""; [ "$dir" != "." ] && where=" (in $dir)"
@@ -122,7 +154,7 @@ for step in install format format_check lint typecheck arch test test_fast build
         *) bad "$step: '$exe'$where not installed" ;;
       esac
     fi
-  done < <(check_cmd "$step" "$cmd")
+  done <<< "$cmd_rows"
 done
 
 echo "Module tools"

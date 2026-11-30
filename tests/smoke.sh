@@ -6,6 +6,7 @@ set -euo pipefail
 KIT="$(cd "$(dirname "$0")/.." && pwd)/kit"
 WORK="${1:-$(mktemp -d)}"; mkdir -p "$WORK"; WORK="$(cd "$WORK" && pwd)"
 export GIT_AUTHOR_NAME=kit GIT_AUTHOR_EMAIL=kit@example.invalid GIT_COMMITTER_NAME=kit GIT_COMMITTER_EMAIL=kit@example.invalid
+export KIT_HARNESS_DETECT=repo   # --harness auto must not depend on which agent CLIs this machine has
 JOBS="${KIT_TEST_JOBS:-4}"; case "$JOBS" in ''|*[!0-9]*) JOBS=4 ;; esac; [ "$JOBS" -ge 1 ] || JOBS=1
 fail=0; n=0
 
@@ -16,7 +17,7 @@ case_() { # case_ <name> <preset> <setup-commands>
   rm -rf "$d"
   mkdir -p "$d" && (cd "$d" && eval "$setup") || { echo "  FAIL setup ($name)"; fail=$((fail+1)); return 1; }
   printf '\n== %s (preset %s)\n' "$name" "$preset"
-  if ! "$KIT" init "$d" --preset "$preset" --ci auto --yes --no-deps --no-setup --no-tools >"$d.log" 2>&1; then echo "  FAIL kit init (see $d.log)"; fail=$((fail+1)); return; fi
+  if ! "$KIT" init "$d" --preset "$preset" --harness all --ci auto --yes --no-deps --no-setup --no-tools >"$d.log" 2>&1; then echo "  FAIL kit init (see $d.log)"; fail=$((fail+1)); return; fi
   n=$((n+1))
   check "project.yaml has commands"        "grep -q '^cmd_lint:' '$d/.agent/project.yaml'"
   check "AGENTS.md playbooks rendered"      "grep -q '^- \`kit-task\`' '$d/AGENTS.md'"
@@ -106,6 +107,10 @@ d="$WORK/harness-claude"; rm -rf "$d"; mkdir -p "$d"; (cd "$d" && touch app.py)
 "$KIT" init "$d" --harness claude --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
 check "claude-only skips .agents/ and .gemini/" "[ -L '$d/.claude/skills/kit-task' ] && [ ! -e '$d/.agents' ] && [ ! -e '$d/.gemini' ]"
 check "ci off by default (--ci none)" "[ ! -e '$d/.github' ] && [ ! -e '$d/.gitlab' ] && [ ! -e '$d/.gitlab-ci.kit.yml' ]"
+
+d="$WORK/clean-root-data"; rm -rf "$d"; mkdir -p "$d"; (cd "$d" && touch app.py)
+"$KIT" init "$d" --preset data --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
+check "default clean-root data preset keeps only .agent/ (+ AGENTS.md) at root" "[ -d '$d/.agent' ] && [ -f '$d/AGENTS.md' ] && [ ! -e '$d/.claude' ] && [ ! -e '$d/.agents' ] && [ ! -e '$d/.gemini' ] && [ ! -e '$d/.mcp.json' ] && [ ! -e '$d/openspec' ] && [ ! -e '$d/.codegraph' ]"
 
 printf '\n%d project(s) installed, %d failure(s) — workdir %s\n' "$n" "$fail" "$WORK"
 [ $fail -eq 0 ]

@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# kit-questions [--json] [--state] [--check] — everything waiting for a HUMAN answer, across every open task (all task branches)
+#   · questions in a task's "## 2. Clarifications" table that have no answer yet
+#   · ASSUMPTION: lines nobody has confirmed (task files, and docs/ outside archives)
+#   · ADRs still `proposed` (a human accepts or rejects them: kit-adr accept|reject <NNNN>)
+#   --state  write the list into .agent/memory/STATE.md › "## Open questions for the human" between kit:questions markers
+#            (lines you wrote yourself in that section stay)
+#   --check  exit 1 when anything is open (for scripts / CI dashboards)
+#   --json   machine-readable list
+# The human answers in the task file (Answer column; ASSUMPTION → "CONFIRMED: <answer> (who, date)") or with kit-adr.
+source "$(dirname "$0")/lib.sh"
+cd "$KIT_ROOT"
+
+json=0; state=0; check=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --json) json=1 ;; --state) state=1 ;; --check) check=1 ;;
+    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown option $1" ;;
+  esac
+  shift
+done
+
+rows="$(mktemp)"; blk=""; trap 'rm -f "$rows" "$blk"' EXIT   # kind \t where \t text
+blank_md() {   # blank HTML comments + CommonMark fenced code blocks, preserving line count (same rules as kit-trace)
+  perl -0777 -pe '
+    s/\r\n?/\n/g;
+    s{<!--(.*?)-->}{"\n" x ($1 =~ tr/\n//)}gse;
+    s{^ {0,3}((`{3,})(?=[^`\n]*(?:\n|\z))|(~{3,}))[^\n]*(?:\n|\z)(.*?)(?:^ {0,3}(?(2)\2`*|\3~*)[ \t]*$|\z)}{"\n" x ((($4 // "") =~ tr/\n//) + 1)}gmse;
+  '
+}
+cur="$(task_from_branch)"
+seen=" "
+for name in $(task_names_all); do
+  case "$name" in */archive/*) continue ;; esac
+  c="$(task_view "$name")"; [ -n "$c" ] || continue
+  id="$(fmv "$c" id)"; [ -n "$id" ] || continue
+  # the task being worked on: its uncommitted text counts (here, or in its own worktree)
+  wt="$(fmv "$c" worktree)"
+  if [ "$id" = "$cur" ] && [ -f "$KIT_ROOT/$name" ]; then c="$(cat "$KIT_ROOT/$name")"
+  elif [ -n "$wt" ] && [ -f "$KIT_ROOT/$wt/$name" ]; then c="$(cat "$KIT_ROOT/$wt/$name")"; fi
+  case "$seen" in *" $id "*) continue ;; esac; seen="$seen$id "
+  case "$(task_effective_status "$c")" in done|abandoned) continue ;; esac
+  clean="$(printf '%s\n' "$c" | blank_md)"
+  # unanswered rows of the §2 table: | n | question | (empty answer) | …
+  printf '%s\n' "$clean" | awk '/^## 2\. Clarifications/ {p=1; next} /^## / {p=0} p' | sed 's/\\|/¦/g' |
+    awk -F'|' -v id="$id" '/^\|[[:space:]]*[0-9]+[[:space:]]*\|/ { n=$2; q=$3; a=$4; gsub(/^[[:space:]]+|[[:space:]]+$/, "", n); gsub(/^[[:space:]]+|[[:space:]]+$/, "", q); gsub(/[[:space:]]/, "", a)
+      if (q != "" && a == "") printf "question\t%s §2 #%s\t%s\n", id, n, q }' >> "$rows"
+  printf '%s\n' "$clean" | ID="$id" perl -ne 'if (/(?:^|[^`A-Za-z])ASSUMPTION:\s*(.*)$/) { my $t = $1; $t =~ s/\s*\|.*$//; print "assumption\t$ENV{ID}\t" . substr($t, 0, 160) . "\n" }' >> "$rows"
+done
+# assumptions in docs (specs, BA, data contracts …) on the current branch — archives and templates are history
+if [ -d docs ]; then
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    blank_md < "$f" | F="$f" perl -ne '
+      if (/(?:^|[^`A-Za-z])ASSUMPTION:\s*(.*)$/) {
+        my $t = $1; $t =~ s/\s*\|.*$//;
+        print "assumption\t$ENV{F}:$.\t" . substr($t, 0, 160) . "\n";
+      }' >> "$rows"
+  done < <(grep -rlE --include='*.md' '(^|[^`A-Za-z])ASSUMPTION:' docs 2>/dev/null | grep -vE '^docs/(.*/)?(archive|_templates?)/|/_TEMPLATE\.md$' || true)
+fi
+for a in docs/adr/[0-9]*.md; do
+  [ -f "$a" ] || continue
+  case "$a" in */0000-*) continue ;; esac
+  st="$(adr_status "$a")"
+  [ "$st" = proposed ] && printf 'decision\t%s\t%s (accept/reject: kit-adr accept|reject %s)\n' "$(fm_get "$a" id)" "$(fm_get "$a" title)" "$(basename "$a" | cut -d- -f1)" >> "$rows"
+done
+
+n="$(grep -c . "$rows" || true)"
+if [ $json -eq 1 ]; then
+  perl -MJSON::PP -ne 'chomp; my ($k, $w, $t) = split /\t/, $_, 3; push @r, { kind => $k, where => $w, text => $t };
+    END { print JSON::PP->new->canonical->encode(\@r // []), "\n" }' "$rows"
+fi
+list_md() { # markdown bullets, grouped
+  awk -F'\t' '{ k = ($1 == "question") ? "Question" : ($1 == "assumption") ? "Confirm assumption" : "Decide"; printf "- **%s** · %s — %s\n", k, $2, $3 }' "$rows"
+}
+if [ $state -eq 1 ]; then
+  st_file="$KIT_DIR/memory/STATE.md"; [ -f "$st_file" ] || die "no .agent/memory/STATE.md"
+  blk="$(mktemp)"
+  { echo "<!-- kit:questions:start (kit-questions --state, $(now); edits inside are overwritten) -->"
+    if [ "$n" -eq 0 ]; then echo "- none open"; else list_md | head -n 15; [ "$n" -le 15 ] || echo "- … $((n - 15)) more: .agent/scripts/kit-questions"; fi
+    echo "<!-- kit:questions:end -->"; } > "$blk"
+  if grep -q '<!-- kit:questions:start' "$st_file"; then
+    BLK="$blk" perl -0pi -e 'local $/; open my $b, "<", $ENV{BLK}; my $x = <$b>; $x =~ s/\n+\z//; s/<!-- kit:questions:start.*?<!-- kit:questions:end -->/$x/s' "$st_file"
+  elif grep -q '^## Open questions for the human' "$st_file"; then
+    BLK="$blk" perl -0pi -e 'local $/; open my $b, "<", $ENV{BLK}; my $x = <$b>; s/^(## Open questions for the human[^\n]*\n)(?:- none\n)?/$1$x/m' "$st_file"
+  else
+    { echo; echo "## Open questions for the human"; cat "$blk"; } >> "$st_file"
+  fi
+  rm -f "$blk"
+  [ $json -eq 1 ] || info "STATE.md: $n open item(s) for the human"
+elif [ $json -eq 0 ]; then
+  if [ "$n" -eq 0 ]; then info "nothing is waiting for a human answer"
+  else printf '%s%s item(s) waiting for a human%s\n' "$c_yel" "$n" "$c_off"; list_md | sed 's/\*\*//g; s/^- /  - /'; fi
+fi
+[ $check -eq 0 ] || [ "$n" -eq 0 ]

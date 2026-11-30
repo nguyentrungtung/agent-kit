@@ -3,7 +3,7 @@
 - [ ] `.agent/scripts/kit-release prepare` → `release/vX.Y.Z` from develop, CHANGELOG + version bump committed, PR to main opened
 - [ ] CI green on the release PR; SAST/dependency/secret scans clean or accepted risks documented (named human + date)
 - [ ] Staging deployed from the release artefact; smoke tests + `kit-run perf` thresholds pass
-- [ ] **Security**: `kit-sec-scan dast <staging-url>` reviewed; pentest done for major releases / new attack surface (auth, payments, uploads, public APIs)
+- [ ] **Security**: DAST baseline of staging reviewed (`kit-sec-scan dast <staging-url>` when the `security` plugin is installed); pentest done for major releases / new attack surface (auth, payments, uploads, public APIs)
 - [ ] DB migrations tested forward + backward on an anonymised copy; expand/contract steps ordered
 - [ ] Rollback plan written (previous image tag, migration down/forward-fix, feature flags off)
 - [ ] Rollback triggers agreed **before** the deploy: signal, how to read it, threshold, who decides

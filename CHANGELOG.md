@@ -2,6 +2,56 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.20.0 — Harness tự nhận diện, phân tích đề bài cho dự án mới, người quyết + nhật ký agent, preset data dùng được ngay
+
+> **Lưu ý nâng cấp:** dự án cài mới có gate `require_project_context: true` — `kit-task start` từ chối task feature/fix khi `.agent/context/PROJECT.md`
+> còn `TODO` (chạy `kit-inception` hoặc `kit-onboard` trước; task `docs`/`chore` không bị chặn). `kit upgrade` thêm key này với giá trị `false`, nên việc đang dở không bị chặn.
+> Mặc định `--harness` đổi sang `auto`.
+> Gate thứ hai `require_human_decisions: true` (dự án nâng cấp nhận `false`): `kit-task verify` đánh trượt ADR mà task đổi sang `accepted`/`rejected` nhưng thiếu `decided_by:`.
+> Template ADR có thêm `decided_by:` và `decided:`. `audit_log: true` bật nhật ký cục bộ `.agent/local/audit.jsonl`.
+
+- **Playbook `kit-inception` (core, mọi preset):** dự án mới đi từ ý tưởng → một lượt câu hỏi đóng có đáp án đề xuất → `PROJECT.md` (mục tiêu đo được, phạm vi không làm, câu hỏi mở), `GLOSSARY`, ADR cho lựa chọn khó đảo ngược → bàn giao `kit-ba` / `kit-sa` / `kit-data` / `kit-plan` (cái nào đang cài). `AGENTS.md` §0, "Next steps" của `kit init`, `kit-plan`, `kit-doctor` đều trỏ tới nó.
+- **Playbook `kit-analysis` (module `data`):** câu hỏi → định nghĩa metric (catalog) → giả thuyết → query chỉ-đọc ở `analysis/<topic>/` → báo cáo `docs/data/analysis/` (`kit-new analysis "<câu hỏi>"`). Chống bịa số: `kit-dq query` lưu kết quả kèm sha256 của query (từ chối lệnh ghi và kết quả dài hơn `analysis_max_rows`, mặc định 200 — chỉ số tổng hợp); `kit-dq cite` bắt mỗi bullet dưới `## Findings` trích ≥ 1 query tồn tại, đã chạy và chưa sửa sau khi chạy. `kit-task verify` chạy `cite` trên các báo cáo phân tích mà task thay đổi.
+- **Người quyết, agent đề xuất:**
+  - Hook (`guard-files`, `guard-bash`) hỏi người khi agent định tự ghi `CONFIRMED:` hoặc đổi ADR sang `accepted`/`rejected`, qua Edit/Write/MultiEdit hay shell (`sed -i`, `>`, `perl -i` …), và khi gọi `kit-adr accept|reject` dưới bất kỳ dạng nào.
+  - Lệnh mới **`kit-adr list|accept|reject`** (người chạy) ghi `status`, `decided_by` (mặc định `git user.name`), `decided`, ghi chú tuỳ chọn, cập nhật DECISIONS.md và ghi sự kiện `adr`.
+  - `kit-task verify` có gate "decisions" và cảnh báo ADR của task còn `proposed`.
+  - Playbook `kit-adr` và `rules/core/workflow.md` viết lại theo quy tắc này.
+- **`kit-questions`:** gom mọi việc chờ người (câu hỏi §2 chưa trả lời, `ASSUMPTION:` chưa xác nhận trong task và `docs/`, ADR `proposed`) từ mọi task đang mở trên mọi nhánh. Với task đang làm, phần chưa commit cũng được tính, kể cả trong worktree riêng.
+  - `--state` ghi vào `STATE.md` giữa marker và giữ dòng người tự viết; `--check` trả exit 1 khi còn việc mở; `--json`.
+  - `kit-context` (đầu phiên) in mục "WAITING FOR THE HUMAN"; `kit-handoff` chạy `--state`.
+- **Nhật ký agent `.agent/local/audit.jsonl`** (git-ignore, mọi worktree ghi chung vào log của worktree chính, che giá trị giống secret, cắt giá trị dài, xoay vòng ở 2 MB) ghi các sự kiện:
+  - lệnh bị chặn / phải hỏi người (`blocked` / `asked`);
+  - git hook từ chối commit/push (`gate_blocked`, mọi harness);
+  - gate `require_project_context`;
+  - file agent sửa (`edited`), file check fail, stop gate chặn, phiên agent bắt đầu;
+  - các bước `kit-task` (new / start / checkpoint / rollback / review / verify pass-fail / finish / merged / revert / abandon);
+  - quyết định ADR.
+- **`kit-audit`** đọc nhật ký:
+  - lọc theo `--task` / `--event` / `--since` / `--last`, hoặc `--json`;
+  - `summary` đếm theo loại và theo task;
+  - `timeline TASK-NNN` (= `kit-board --timeline`) gộp progress log, restore point, commit trên nhánh task và sự kiện audit theo thời gian, gom các lần sửa file liên tiếp thành một dòng.
+  - `kit-daily` thêm mục "Guardrails & decisions": chỉ số đếm và quyết định ADR, không có lệnh hay đường dẫn.
+- **`kit-doctor`** không còn báo "PROJECT.md still has TODOs" chỉ vì comment của template có chữ TODO.
+- **`--harness auto` là mặc định** (thay cho `none` của bản đang phát triển và `all` của 0.19.0): nhận harness mà repo đã có (`.claude/`, `CLAUDE.md`, `.gemini/`, `GEMINI.md`, `.codex/`, `.agents/rules/`) hoặc CLI có trên PATH (`claude`, `gemini`, `codex`; `KIT_HARNESS_DETECT=repo` để bỏ qua PATH); không thấy gì → `none`. `kit upgrade --harness auto` thêm adapter cho dự án đã cài. `kit doctor` cảnh báo khi Claude Code / Gemini CLI có trên máy mà dự án thiếu adapter.
+- **Preset:** `data` = `data`; `platform` = `devops security eng-skills`; `minimal` = chỉ core; `codegraph` không còn nằm trong preset nào (thêm bằng `--modules`/`kit add codegraph`). README cập nhật theo, và `regressions.sh` so bảng preset trong README với `kit list`.
+- **Preset `data` không còn trỏ vào lệnh không tồn tại:** `kit-data`, `kit-da`, agent `data-engineer`, `rules/data/governance.md`, `data-deploy.md` và `release.md` chỉ nhắc `kit-new change`, `mp-grilling`, `docs/ba/`, `PII-REGISTER.md`, `kit-sec-scan`, `kit-new runbook` kèm điều kiện "when the … plugin is installed", và nêu cách làm khi thiếu plugin (task + `docs/data/` mang scope/AC; PII ghi trong data contract).
+- **`kit add openspec` mang theo schema của module đã cài** (ví dụ `data-flow` của `data`) — trước đây chỉ có `kit-flow`.
+- **`kit init --yes` không còn `pip install` vào Python toàn cục:** dev deps qua pip (stack `python`, `dbt`, framework `airflow`/`pyspark`) chỉ cài khi đang ở trong virtualenv; ngoài venv thì bỏ qua và in lệnh để chạy sau.
+- **Siết guardrail (rà soát trước phát hành):**
+  - `kit-dq` chỉ chạy **một** câu lệnh: `;` được kiểm trên SQL thô, nên cú pháp quote riêng của từng dialect (MySQL/Spark `` ` ``, Postgres `$$`, T-SQL `[…]`) không còn giấu được câu lệnh ghi thứ hai. Một `;` nằm trong string literal cũng bị từ chối. Comment `/* … */` và `''` trong string được chấp nhận.
+  - `guard-files` so cả dòng chứa `CONFIRMED:`: đổi câu trả lời, hoặc đổi câu hỏi mà câu trả lời đó trả lời, đều phải hỏi người; dời dòng, tick checkbox, căn lại bảng thì không.
+  - `guard-bash` hỏi cả khi ghi qua `perl -0pi` / `-p -i`, `sed -n -i`, `[g]awk -i inplace`, `| sponge`, `dd of=`, và với mọi lời gọi `kit-adr` không phải `list` / `--help` (kể cả có quote hay wrapper). Đọc file (`cat` / `ls` / `grep` …/kit-adr) và `2>/dev/null`, `2>&1` không còn bị hỏi.
+  - Lệnh `.agent/scripts/kit-…` có tham số trong quote lại được tin cậy như trước. Trước đó `kit-new adr "… .env …"` bị chặn và `kit-task checkpoint "deploy …"` bị hỏi, vì biến `$1` bị reset.
+  - Status ADR viết có quote (`status: "accepted"`) vẫn được tính là một quyết định ở hook, `kit-task verify`, `kit-questions` và `kit-adr`.
+  - Nhật ký `.agent/local/audit.jsonl`: agent không được Edit/Write; xoá, cắt cụt hay ghi đè từ shell phải hỏi người.
+  - `kit-task finish` chạy được với `--local` (khi `.agent/` nằm trong `.git/info/exclude`).
+  - Trên repo không có remote, `kit init` giữ gitflow khi develop chỉ chậm hơn main do một lần merge release/hotfix `--no-ff`; chỉ commit làm thẳng trên main mới bị coi là develop đã cũ.
+  - `kit-adr` ghi đúng cột Status trong DECISIONS.md khi title có `|`. `kit-dq cite` không còn nhận nhầm `docs/data/analysis/x.sql` là `analysis/x.sql`.
+  - `kit-audit` / `kit-adr` báo lỗi rõ khi option thiếu giá trị; `kit-audit timeline` vẫn hiện commit của task đã merge và xoá nhánh (qua tag `kit/<id>/merged`); log xoay vòng dưới khoá.
+  - `kit-dq cite` và `kit-questions` bỏ qua nội dung trong fenced code block; `kit-dq cite` nhận tiêu đề `## 1. Findings`.
+- **Test:** `regressions.sh` quét mọi playbook/rule/checklist đã cài của preset `data`, `platform`, `minimal` — mọi `.agent/scripts/…`, `kit-new <kind>`, `kit-…`/`mp-…` phải tồn tại hoặc nằm trên dòng/mục có điều kiện.
+
 ## 0.19.0 — Model-Agnostic Defaults, Lean DE Preset, CI Opt-In & Compose Profiles
 - **Model-agnostic mặc định:** `kit init` đổi mặc định `--harness` sang `all` (kèm chọn trong menu tương tác, kiểm tra hợp lệ `--harness`, không cài `.claude/` khi không chọn `claude`, xử lý đúng `harnesses: none` trong `openspec` và `kit-mcp`). Cảnh báo rõ khi tạo nhiều thư mục harness ở root.
 - **CI/CD mặc định tắt (`--ci none|auto`):** mặc định `none` giữ sạch repo khỏi workflow/template CI sinh thêm mà vẫn giữ `git_provider` cho `kit-task`; truyền `--ci auto` để bật.

@@ -1,6 +1,6 @@
 ---
 name: kit-onboard
-description: Onboard an EXISTING codebase into agent-kit — analyze the repo, fill PROJECT/ARCHITECTURE/CONVENTIONS/GLOSSARY, verify project commands, record a baseline. Use when .agent/context/PROJECT.md still has TODOs or the user says "onboard this project".
+description: Onboard an EXISTING codebase into agent-kit — analyze the repo, fill PROJECT/ARCHITECTURE/CONVENTIONS/GLOSSARY, verify project commands, record a baseline. Use when .agent/context/PROJECT.md still has TODOs on a repo that already has code, or the user says "onboard this project". A new project without code uses kit-inception instead.
 ---
 # kit-onboard — make an existing project agent-ready
 

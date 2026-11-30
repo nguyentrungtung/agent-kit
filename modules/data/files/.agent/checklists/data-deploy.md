@@ -2,7 +2,7 @@
 
 Use it for any release that changes how data is loaded, transformed, stored or served, together with `release.md`.
 Copy it into the runbook of this deploy (`docs/platform/runbooks/`) and fill in real commands, queries and numbers.
-Create the file with `.agent/scripts/kit-new runbook "<release>"` (module `devops`); without that module:
+Create the file with `.agent/scripts/kit-new runbook "<release>"` when the `devops` plugin is installed; without it:
 `.agent/scripts/kit-new doc docs/platform/runbooks/<slug>.md "<release>"`.
 A step that does not apply gets `n/a — <why>`, never a silent skip. Agents never run it against production.
 

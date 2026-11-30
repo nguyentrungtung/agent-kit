@@ -89,8 +89,14 @@ kit init . --preset data --provider gitlab --flow trunk --hooks keep --yes
 
 Sau khi chạy `kit init`, trong dự án của bạn đã có file [AGENTS.md](file:///Users/tungnt/Desktop/MBFS-REAL/agent-kit/core/AGENTS.md) và thư mục `.agent/`. Hãy mở AI coding agent (Claude Code, Gemini CLI, Antigravity, Cursor...) và thực hiện theo 4 giai đoạn sau:
 
-### Giai đoạn 1: Phân tích & Thiết kế kiến trúc (BA ➔ SA ➔ Planner)
+### Giai đoạn 1: Phân tích & Thiết kế kiến trúc (Inception ➔ BA ➔ SA ➔ Planner)
 Đừng vội để AI code ngay! Hãy yêu cầu AI phân tích yêu cầu nghiệp vụ và chốt giải pháp kiến trúc:
+
+#### 1.0. Phân tích đề bài cho dự án mới (`kit-inception`, mọi preset)
+Nói với agent **"run kit-inception"**. Agent hỏi bạn **một lượt 3–7 câu đóng** (bài toán & cách đo thành công, người dùng, phạm vi bản đầu,
+dữ liệu, ràng buộc, rủi ro — có đáp án đề xuất), rồi viết `.agent/context/PROJECT.md` (mục tiêu `G1…`, phạm vi không làm, câu hỏi mở), `docs/GLOSSARY.md`.
+Chưa xong bước này thì `kit-task start` **từ chối task feature/fix** (task `docs`/`chore` vẫn chạy); tắt bằng `require_project_context: false`
+trong `.agent/project.yaml`. Repo đã có code thì dùng `kit-onboard` thay cho bước này.
 
 #### 1.1. BA phỏng vấn làm rõ yêu cầu (Elicitation & Q&A)
 Khi bạn đưa ra một yêu cầu mới (ví dụ: *"làm tính năng đăng nhập, đăng ký"*), AI BA sẽ **chủ động phỏng vấn bạn 3–5 câu hỏi then chốt** trước khi viết tài liệu:
@@ -277,6 +283,27 @@ Nếu trong quá trình làm việc AI đi sai hướng hoặc sinh code lỗi:
 .agent/scripts/kit-task abandon
 ```
 
+### Kiểm soát agent: câu hỏi chờ trả lời, quyết định, nhật ký
+
+```bash
+# Mọi thứ đang chờ BẠN: câu hỏi §2 chưa trả lời, ASSUMPTION chưa xác nhận, ADR còn proposed (mọi task, mọi nhánh)
+.agent/scripts/kit-questions            # --state: ghi vào STATE.md · --check: exit 1 khi còn việc mở
+
+# Bạn quyết ADR (agent chỉ đề xuất); lệnh ghi decided_by/decided và cập nhật DECISIONS.md
+.agent/scripts/kit-adr list
+.agent/scripts/kit-adr accept 0003 --note "đã thống nhất với team"
+.agent/scripts/kit-adr reject 0004
+
+# Agent đã làm gì, bị chặn gì, hỏi bạn gì
+.agent/scripts/kit-audit --event blocked,asked,gate_blocked    # lọc theo loại; --task TASK-012; --since 2026-11-01
+.agent/scripts/kit-audit summary                               # đếm theo loại và theo task
+.agent/scripts/kit-audit timeline TASK-012                     # dòng thời gian của một task (= kit-board --timeline)
+```
+
+Agent trả lời hộ bạn thì sao? Khi agent định ghi `CONFIRMED:` hoặc đổi ADR sang `accepted`/`rejected`, Claude Code hỏi bạn trước.
+Chỉ duyệt khi đó đúng là câu trả lời của bạn. `kit-task verify` cũng đánh trượt ADR mà task đã chấp nhận nhưng không có `decided_by:`.
+Nhật ký `.agent/local/audit.jsonl` chỉ nằm trên máy bạn (đã git-ignore), giá trị giống secret được che, tắt bằng `audit_log: false`.
+
 ---
 
 ## 7. Bảng tra cứu nhanh lệnh (Cheat Sheet)
@@ -311,5 +338,8 @@ Nếu trong quá trình làm việc AI đi sai hướng hoặc sinh code lỗi:
 | `.agent/scripts/kit-trace assumptions` | Liệt kê các `ASSUMPTION:` chưa được người xác nhận (người sửa thành `CONFIRMED: …` thì mới finish được) |
 | `.agent/scripts/kit-board` | Xem bảng Kanban các task ngay trên Terminal |
 | `.agent/scripts/kit-board --html` | Mở bảng Kanban trực quan trên trình duyệt Web |
+| `.agent/scripts/kit-questions` | Việc đang chờ người: câu hỏi chưa trả lời, ASSUMPTION chưa xác nhận, ADR chưa quyết |
+| `.agent/scripts/kit-adr accept\|reject <NNNN>` | Người chấp nhận / từ chối ADR (ghi ai quyết, khi nào) |
+| `.agent/scripts/kit-audit [summary\|timeline TASK-NNN]` | Nhật ký: lệnh bị chặn / hỏi người, git hook từ chối, bước task, quyết định |
 | `.agent/scripts/kit-daily` | Tự động tổng kết báo cáo công việc trong ngày từ git commit |
 | `.agent/scripts/kit-run check` | Chạy toàn bộ kiểm tra chất lượng (format, lint, test, arch) |

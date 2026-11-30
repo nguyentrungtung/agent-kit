@@ -34,10 +34,13 @@ is_trusted_kit_cmd() {
     exit 1 if $u =~ /[;&|<>(){}]/;
     $u =~ s/^\s+//;
     my ($first) = ($u =~ m{^(\S+)});
-    exit 1 unless defined $first && $first =~ m{^((?:.*/)?\.agent/scripts)/kit-[a-z-]+$};
+    # capture the directory now: every later successful match resets $1
+    my ($dir) = defined $first ? ($first =~ m{^((?:.*/)?\.agent/scripts)/kit-[a-z-]+$}) : ();
+    exit 1 unless defined $dir;
     exit 1 if $first =~ m{/kit-compose$};
-    exit 1 if $first =~ m{/kit-run$} && $u =~ /\b(up|down|restart|ops)\b/;
-    my $dir = $1;
+    my $norm = $c; $norm =~ s/\\//g; $norm =~ s/\$[\x27\x22]|[\x27\x22]//g;
+    exit 1 if $first =~ m{/kit-run$} && $norm =~ /\b(up|down|restart|ops)\b/;
+    exit 1 if $first =~ m{/kit-adr$} && $c !~ m{^\s*(?:\./|\S+/)?kit-adr(?:\s+(?:list(?:\s+--json)?|-h|--help|help))?\s*$};
     if ($dir ne ".agent/scripts") {
       my $pdir = realpath($ENV{PDIR}) // $ENV{PDIR};
       my $target = ($dir =~ m{^/}) ? $dir : "$pdir/$dir";
@@ -48,6 +51,25 @@ is_trusted_kit_cmd() {
     exit 0;
   '
 }
+# a decision is the human's, however the command is spelled (./, bash …, quotes, env vars, a wrapper): ask before the trusted-kit shortcut
+if C="$c" perl -e '
+  my $q = $ENV{C};
+  $q =~ s/\\//g;
+  $q =~ s/\$[\x27\x22]|[\x27\x22]//g;
+  exit 0 if $q =~ /\bkit-adr\s+(?:accept|reject)\b/;
+  for my $seg (split /[;&|\n()]+/, $q) {
+    next unless $seg =~ /\bkit-adr\b/;
+    if ($seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:(?:env|bash|sh|zsh|dash|timeout\s+\S+|nohup|command|exec)(?:\s+-\S+)*\s+)*(?:\S+\/)?kit-adr\b(?:\s+(?:list(?:\s+--json)?|-h|--help|help))?\s*$/) {
+      next;
+    }
+    # reading / listing the script or its playbook is not a decision (cat, ls, grep … .agent/scripts/kit-adr, …/kit-adr/SKILL.md)
+    next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat|realpath|readlink)\b/;
+    if ($seg =~ /(?:^|\s)(?:\S+\/)?kit-adr(?=\s|$)/) { exit 0; }
+  }
+  exit 1;
+'; then
+  ask "recording a decision (kit-adr) — only the human accepts or rejects an ADR; approve only if they asked for it: $cmd"
+fi
 is_trusted_kit_cmd && exit 0
 
 # Unquoted view of $c (character-level state machine so \" / \'\'' outside quotes never mask shell ops)
@@ -388,7 +410,7 @@ re '(--target[= ]+(prod|production)\b|\b(dbt|sqlmesh)\b.*\bprod(uction)?\b|airfl
   && ask "data command against production / scheduler state: $cmd"
 
 # 7) Local docker is fine via kit-run/kit-compose (dev); staging/prod mutations or destroying data/images need a human
-norm_c="$(printf '%s' "$c" | tr -d "\"'")"
+norm_c="$(printf '%s' "$c" | tr -d "\"'\\")"
 def_cenv="$(cfg_hook compose_default_env)"; def_cenv="${def_cenv:-dev}"
 if re '\b(kit-compose|docker(-compose|\s+compose))\b.*\b(up|down|restart|stop|rm|exec|pull|create|start|kill|build|run)\b' "$norm_c"; then
   if re '((--env|--profile)([= ]|\s+)+(staging|prod|production)\b|KIT_ENV=(staging|prod|production)\b|(-f|--file|--env-file)([= ]|\s+)*[^ ]*(staging|prod|production)[^ ]*)' "$norm_c"; then
@@ -406,5 +428,18 @@ re '\b(kit-compose|docker(-compose|\s+compose)?)\b.*\bdown\b.*\s(-v|--volumes)\b
 extra="$(cfg_hook ask_commands_extra)"
 re "(?i)$deploy" "$c" && ask "deploy/publish/infra/destructive-data command: $cmd"
 [ -n "$extra" ] && re "$extra" "$c" && ask "project rule (ask_commands_extra): $cmd"
+
+# 8) Decisions belong to the human — the same rule guard-files applies to Edit/Write, for writes from the shell
+writes='(>|\btee\b|\bsed\b[^|;&\n]*\s(-[0-9a-zA-Z]*i|--in-place\b)|\bperl\b[^|;&\n]*\s(-[0-9a-zA-Z]*i|--in-place\b)|\b[gm]?awk\b[^|;&\n]*\s-i\s*inplace\b|\bsponge\b|\bdd\b[^|;&\n]*\bof=|\bpython3?\b|\bnode\b|\bruby\b|\bed\b|\bex\s)'
+# fd plumbing (2>/dev/null, 2>&1, &>/dev/null) writes no file
+c_w="$(C="$c" perl -e '$_ = $ENV{C}; s/&?\d*>>?\s*(?:&\d+|&-|\/dev\/null\b)//g; print')"
+# the audit log is the record of what the agent did: rewriting, truncating or deleting it needs the human (reading it is fine)
+re 'audit\.jsonl' "$c" \
+  && re '(>|\b(rm|mv|cp|truncate|shred|unlink|tee|sponge)\b|\bdd\b[^|;&\n]*\bof=|\b(sed|perl)\b[^|;&\n]*\s(-[0-9a-zA-Z]*i|--in-place\b))' "$c_w" \
+  && ask "changing or deleting the audit log (.agent/local/audit.jsonl) — read it with .agent/scripts/kit-audit: $cmd"
+re '(?:^|[^`A-Za-z])CONFIRMED:' "$c" && re "$writes" "$c_w" \
+  && ask "writing 'CONFIRMED:' from the shell — only a human confirms an assumption: $cmd"
+re '(?i)status:\s*[\\"\x27]*(accepted|rejected)' "$c" && re "$writes" "$c_w" \
+  && ask "setting an ADR status from the shell — only a human decides (.agent/scripts/kit-adr accept|reject <NNNN>): $cmd"
 
 exit 0

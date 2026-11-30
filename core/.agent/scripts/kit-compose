@@ -121,6 +121,7 @@ find_env_file() { # find_env_file <env_name> <allow_example: 0|1>
 if [ "$sub" = profiles ]; then
   [ ${#base_files[@]} -gt 0 ] || { echo "no compose_base found"; exit 0; }
   printf 'compose_dir: %s\nbase: %s\nenv_dir: %s\ndefault_env: %s\n' "$cdir" "${base_files[*]}" "$edir" "$(cfg compose_default_env dev)"
+  shared_warn=""; shared_env=""
   for p in dev staging prod; do
     oc="$(cfg "compose_override_$p" "")"
     of=""
@@ -131,8 +132,15 @@ if [ "$sub" = profiles ]; then
       done
     fi
     ef="$(find_env_file "$p" 1 || true)"
-    printf '  %-8s overlay=%-32s env=%s\n' "$p" "${of:-(none)}" "${ef:-(none)}"
+    note_env=""
+    if [ "$p" != dev ] && { [ "$ef" = "$edir/.env" ] || [ "$ef" = ".env" ]; }; then
+      note_env=" (shared fallback!)"
+      shared_warn="${shared_warn:+$shared_warn }$p"
+      shared_env="$ef"
+    fi
+    printf '  %-8s overlay=%-32s env=%s%s\n' "$p" "${of:-(none)}" "${ef:-(none)}" "$note_env"
   done
+  [ -z "$shared_warn" ] || warn "$shared_warn fall back to shared '$shared_env' — add per-env .env.<env> files (and profile overlays) so staging/prod stay isolated from dev"
   exit 0
 fi
 

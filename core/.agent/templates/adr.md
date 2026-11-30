@@ -1,7 +1,9 @@
 ---
 id: ADR-{{NUM}}
 title: {{TITLE}}
-status: proposed            # proposed | accepted | superseded by ADR-XXXX | rejected
+status: proposed            # proposed | accepted | superseded by ADR-XXXX | rejected — only a human decides: kit-adr accept|reject
+decided_by:                 # written by kit-adr accept|reject (the human who decided)
+decided:
 date: {{DATE}}
 task: {{TASK}}
 ---

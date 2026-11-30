@@ -12,7 +12,18 @@ c_red=$'\033[31m'; c_grn=$'\033[32m'; c_yel=$'\033[33m'; c_dim=$'\033[2m'; c_off
 
 info() { printf '%s[kit]%s %s\n' "$c_grn" "$c_off" "$*"; }
 warn() { printf '%s[kit]%s %s\n' "$c_yel" "$c_off" "$*" >&2; }
-die()  { printf '%s[kit] ERROR:%s %s\n' "$c_red" "$c_off" "$*" >&2; exit 1; }
+# A git hook sets KIT_AUDIT_GATE=<hook name>: its refusals are then recorded in the audit trail (gate_blocked).
+die()  {
+  printf '%s[kit] ERROR:%s %s\n' "$c_red" "$c_off" "$*" >&2
+  [ -z "${KIT_AUDIT_GATE:-}" ] || { audit_event gate_blocked gate="$KIT_AUDIT_GATE" reason="$*"; KIT_AUDIT_LOGGED=1; }
+  exit 1
+}
+_kit_lib_audit="$(dirname "${BASH_SOURCE[0]}")/lib-audit.sh"
+if [ -f "$_kit_lib_audit" ]; then source "$_kit_lib_audit"; else audit_event() { :; }; fi
+audit_gate() { # audit_gate <git hook name> — record this hook's refusals (die, or any other non-zero exit) as gate_blocked
+  KIT_AUDIT_GATE="$1"
+  trap '_kit_rc=$?; [ "$_kit_rc" -eq 0 ] || [ -n "${KIT_AUDIT_LOGGED:-}" ] || audit_event gate_blocked gate="$KIT_AUDIT_GATE" reason="exit $_kit_rc - see the hook output"' EXIT
+}
 
 # cfg <key> [default] — read a flat "key: value" line from project.yaml
 cfg() {
@@ -108,6 +119,9 @@ task_file() { # task_file TASK-012 → active file, else archived one (.agent/ta
 }
 
 fm_get() { sed -n "s/^$2:[[:space:]]*//p" "$1" | head -n1; }   # fm_get <file> <key>
+# stdin: an ADR → its status, lowercase, without YAML quotes or a trailing comment (`status: "Accepted" # x` → accepted)
+adr_status_norm() { sed -n 's/^status:[[:space:]]*//p' | head -n1 | tr -d "\r\"'" | awk '{print tolower($1)}'; }
+adr_status() { adr_status_norm < "$1"; }   # adr_status <file>
 fm_set() { # fm_set <file> <key> <value>  (only inside the front matter)
   local f="$1" k="$2" v="$3"
   awk -v k="$k" -v v="$v" 'BEGIN{n=0;done=0}

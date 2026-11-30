@@ -4,6 +4,7 @@
 #   --ready   filter terminal/--json output to runnable todo tasks (no unmet depends_on)
 #   --json    machine-readable list (stable schema, see .agent/tasks/README.md) — for UIs / orchestrators
 #   --html    self-contained board page (default .agent/local/board.html, git-ignored); --open also opens it
+#   --timeline TASK-NNN  one task's history in time order (= kit-audit timeline: progress log, restore points, commits, guardrail events)
 # Status is read from each task's own branch (where kit-task records it); merged review tasks show as done.
 source "$(dirname "$0")/lib.sh"
 cd "$KIT_ROOT"
@@ -15,7 +16,8 @@ while [ $# -gt 0 ]; do
     --json) mode=json; shift ;;
     --html) mode=html; shift; [ $# -gt 0 ] && [ "${1#--}" = "$1" ] && { out="$1"; shift; } ;;
     --open) mode=html; open=1; shift ;;
-    -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --timeline) shift; exec "$KIT_DIR/scripts/kit-audit" timeline "$@" ;;
+    -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1" ;;
   esac
 done

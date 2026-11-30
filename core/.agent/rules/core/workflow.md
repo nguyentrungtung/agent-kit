@@ -24,7 +24,10 @@ Every task traces back to an explicit source (requirement, spec/change, issue, o
 - Scope: what is explicitly NOT part of this task?
 Unclear and blocking → ask. Unclear but low-risk → `ASSUMPTION: <your best answer>` line and continue.
 Only a human turns it into `CONFIRMED: <answer> (who, date)`; `kit-task verify` blocks while one is open in the task or active plugin docs
-(task files from before the 0.11 upgrade keep the old rules).
+(task files from before the 0.11 upgrade keep the old rules). When the human answers in chat you may write their answer as the
+`CONFIRMED:` line (with who + date) — the hooks ask them to approve that edit; never confirm an answer they did not give.
+ADRs work the same way: the agent proposes, the human decides (`.agent/scripts/kit-adr accept|reject <NNNN>`).
+Everything waiting for the human — unanswered questions, open assumptions, proposed ADRs — is listed by `.agent/scripts/kit-questions`.
 
 ## Anti-drift guards (what stops an agent from building the wrong thing)
 | Guard | Catches | Where |
@@ -32,6 +35,8 @@ Only a human turns it into `CONFIRMED: <answer> (who, date)`; `kit-task verify` 
 | `kit-trace` | referenced ids that do not exist; module folders not in modules.md | `kit-run check`, CI guard job |
 | `kit-task verify` | no source, checklist not walked, unanswered questions, open assumptions, AC without real tests, no code review recorded / open BLOCKER-MAJOR, feature code without living doc change | `kit-task finish`, CI on every task PR |
 | arch test (`kit-run arch`) | forbidden dependencies between modules/layers (from `.agent/rules/project/modules.md`) | `kit-run check`, CI |
+| human-decision guard | the agent writing `CONFIRMED:` or accepting / rejecting an ADR itself; an ADR accepted in a task without `decided_by:` | hooks (ask the human), `kit-task verify` (`require_human_decisions`) |
+| audit trail (`kit-audit`) | — records blocked / asked commands, git-hook refusals, edits, task steps and decisions, so the human can see what happened | `.agent/local/audit.jsonl` (per machine) |
 
 ## Never
 - Start coding before steps 1–3 are written down, or write tests after the code "to make coverage".

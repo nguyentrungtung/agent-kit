@@ -28,6 +28,7 @@ max="$(cfg_hook stop_repeat_max)"; max="${max:-3}"
 n=1; prev="$(cat "$state" 2>/dev/null || true)"
 [ "${prev%% *}" = "$fp" ] && n=$(( ${prev##* } + 1 ))
 mkdir -p .agent/local; printf '%s %s\n' "$fp" "$n" > "$state"
+audit_event stop_blocked actor=agent steps="$steps" repeat="$n" files="$(printf '%s\n' "$changed" | head -n 5 | paste -sd' ' -)"
 
 reason="agent-kit stop gate: uncommitted code changes fail \`kit-run $steps\`.
 Fix the problems below (do not relax tool configs), re-run the gate, then \`kit-task checkpoint\`.

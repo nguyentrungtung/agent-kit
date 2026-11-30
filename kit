@@ -15,14 +15,17 @@
 #       --flow gitflow|trunk|auto   gitflow = tasks branch from develop; trunk = from main (auto: trunk when an existing repo has no develop)
 #       --hooks auto|kit|keep     git hooks: kit = core.hooksPath → .agent/githooks; keep = leave Husky/lefthook/… alone and chain the kit's
 #                                 checks through .agent/scripts/kit-hook; auto (default) = keep when a manager is found, else kit
-#       --harness <list>          harnesses to configure (default: all; options: claude,gemini,codex,antigravity,dsh,all,none)
+#       --harness <list>          harnesses to configure (default: auto = the ones the repo already has (.claude/, CLAUDE.md, .gemini/, .codex/,
+#                                 .agents/rules/) or whose CLI is on PATH (claude, gemini, codex); KIT_HARNESS_DETECT=repo ignores PATH;
+#                                 nothing found → none, a clean .agent/ + AGENTS.md root. Options: auto,claude,gemini,codex,antigravity,dsh,all,none)
+#       --local                   personal / local-only mode: keep kit files in .git/info/exclude instead of modifying tracked .gitignore/.gitattributes
 #       --mode auto|new|existing  existing = adopt a repo that already has code: the repo is the reference — only gates for tools it
 #                                 already uses, commands taken from its CI, no tool config it does not have (auto: existing when the
 #                                 repo has commits). new = the full kit set-up (every gate, every config)
 #   kit add <module…> [--dir <project>] [--services …] [--yes]   add modules to an installed project
 #   kit doctor [dir] [--run]      check tools/configs of an installed project
 #   kit tools [dir] [install] [--yes]   tools the project needs; installs only the missing ones
-#   kit upgrade [dir] [--allow-dirty] [--mode new|existing]   re-apply this kit version: refresh untouched kit files, *.kit-new for edited
+#   kit upgrade [dir] [--allow-dirty] [--mode new|existing] [--harness <list>|auto]   re-apply this kit version: refresh untouched kit files, *.kit-new for edited
 #                                 ones, cmd_* you never edited follow the kit; --mode existing re-adopts an install made before 0.13 (removes the
 #                                 kit's untouched configs for tools the repo does not use, sets cmd_* as an existing-repo init would; backup kept)
 #   kit list                      stacks, frameworks, modules, docker services
@@ -63,15 +66,15 @@ PRESETS="app data platform minimal"
 preset_modules() { # preset_modules <preset> → module list (only modules that exist)
   local want m o=""
   case "$1" in
-    app)      want="ba sa api devops perf security openspec eng-skills codegraph" ;;
-    data)     want="data openspec codegraph" ;;
-    platform) want="devops security openspec eng-skills codegraph" ;;
-    minimal)  want="openspec eng-skills codegraph" ;;
+    app)      want="ba sa api devops perf security openspec eng-skills" ;;
+    data)     want="data" ;;
+    platform) want="devops security eng-skills" ;;
+    minimal)  want="" ;;
     *) die "unknown preset '$1' (app, data, platform, minimal)" ;;
   esac
   for m in $want; do [ -d "$MODULES/$m" ] && o="$o $m"; done; echo $o
 }
-preset_title() { case "$1" in app) echo "Web/API application — BA, SA, API contracts, DevOps, k6 perf smoke, Security, OpenSpec, engineering skills, CodeGraph";; data) echo "Data engineering (lean) — Data (dbt/Airflow/PySpark, DQ, catalog), OpenSpec data-flow, CodeGraph";; platform) echo "Infrastructure / platform repo — DevOps, Security, OpenSpec, CodeGraph";; minimal) echo "Minimal — gates + OpenSpec + CodeGraph only";; esac; }
+preset_title() { case "$1" in app) echo "Web/API application — BA, SA, API contracts, DevOps, k6 perf smoke, Security, OpenSpec, engineering skills";; data) echo "Data engineering (lean, 1-folder root) — Data (dbt/Airflow/PySpark, DQ, catalog) only";; platform) echo "Infrastructure / platform repo — DevOps, Security, engineering skills";; minimal) echo "Minimal (1-folder root) — core gates, rules, and tasks only";; esac; }
 all_services() { local f; for f in "$MODULES"/devops/catalog/*.yml; do basename "$f" .yml; done; }
 svc_meta() { sed -n "s/^# $2:[[:space:]]*//p" "$MODULES/devops/catalog/$1.yml" | head -n1; }
 
@@ -154,7 +157,7 @@ ui_many() { # ui_many <prompt> "<default values>" <opt…>  → space-separated 
 }
 
 # ---------------------------------------------------------------- copying (never clobber unless --force)
-FORCE=0; CREATED=0; UPDATED=0; CONFLICTS=""; UPGRADE=0; RECORDED=""; KEPT=""; BASELINES=""   # BASELINES: "sha  rel" lines
+FORCE=0; CREATED=0; UPDATED=0; CONFLICTS=""; UPGRADE=0; RECORDED=""; KEPT=""; BASELINES=""; SKIPPED_DOCS=""; LOCAL_ONLY=0   # BASELINES: "sha  rel" lines
 sha() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1; else sha256sum "$1" | cut -d' ' -f1; fi; }
 manifest_hash() { [ -f "$TARGET/.agent/kit.manifest" ] && awk -v p="$1" '$2 == p {print $1}' "$TARGET/.agent/kit.manifest" | head -n1; return 0; }
 record() { RECORDED="$RECORDED
@@ -162,6 +165,12 @@ $1"; }
 copy_file() { # copy_file <src> <dest> — never clobbers user edits; on upgrade refreshes files the user did not change
   local s="$1" d="$2" rel mh
   rel="${d#"$TARGET"/}"
+  # Existing repo init: skip unrequested docs/qa/TEST-PLAN.md starter when repo has no docs/qa/ yet (kit-new testplan creates plans on demand)
+  if [ $UPGRADE -eq 0 ] && [ $EXISTING -eq 1 ] && [ "$rel" = "docs/qa/TEST-PLAN.md" ] && [ ! -d "$TARGET/docs/qa" ]; then
+    BASELINES="$BASELINES
+$(sha "$s")  $rel"
+    return 0
+  fi
   mkdir -p "$(dirname "$d")"
   if [ -e "$d" ] && [ $FORCE -eq 0 ]; then
     if cmp -s "$s" "$d"; then record "$rel"
@@ -175,6 +184,11 @@ $rel"                                                                           
         BASELINES="$BASELINES
 $(sha "$s")  $rel"
       fi
+    elif [ $UPGRADE -eq 0 ] && [ $EXISTING -eq 1 ] && [[ "$rel" == docs/* ]]; then
+      # Existing repo already has its own docs/ files: keep them cleanly without cluttering docs/ with starter *.kit-new files
+      SKIPPED_DOCS="$SKIPPED_DOCS $rel"
+      BASELINES="$BASELINES
+$(sha "$s")  $rel"
     else   # the user's own file (init) or no manifest yet: .kit-new to merge, and remember which kit version was offered
       cp "$s" "$d.kit-new"; CONFLICTS="$CONFLICTS $rel"
       BASELINES="$BASELINES
@@ -205,6 +219,7 @@ append_block() { # append_block <src> <dest>  (once, marker ">>> agent-kit")
 }
 append_lines_missing() { # append_lines_missing <src> <dest>  — each line once
   local l
+  [ -f "$2" ] && [ -n "$(tail -c1 "$2")" ] && echo >> "$2"
   while IFS= read -r l; do [ -z "$l" ] && continue; grep -qxF "$l" "$2" 2>/dev/null || echo "$l" >> "$2"; done < "$1"
 }
 gi_needed() { # gi_needed <src> <dest .gitignore> — the patterns of <src> the existing rules do not already cover (asked to git itself,
@@ -555,20 +570,83 @@ harness_enabled() { # harness_enabled <name> — true when active HARNESSES incl
 validate_harnesses() { # validate_harnesses <val> — accepts all, none, or comma list of claude,gemini,codex,antigravity,dsh
   local raw="${1:-}" t items=""
   [ -n "$raw" ] || die "--harness cannot be empty (options: all, none, or comma list of claude,gemini,codex,antigravity,dsh)"
-  case "$raw" in all|none) return 0 ;; esac
+  case "$raw" in all|none|auto) return 0 ;; esac
   IFS=',' read -r -a _hs <<< "$raw"
   for t in "${_hs[@]}"; do
     case "$t" in
       claude|gemini|codex|antigravity|dsh) items="$items $t" ;;
       "") die "--harness has an empty entry in '$raw'" ;;
-      *) die "unknown harness '$t' (options: all, none, claude,gemini,codex,antigravity,dsh)" ;;
+      *) die "unknown harness '$t' (options: auto, all, none, claude,gemini,codex,antigravity,dsh)" ;;
     esac
   done
   [ -n "$items" ] || die "--harness cannot be empty"
 }
 
+DETECTED_HARNESSES=none; HARNESS_WHY=""
+detect_harnesses() { # → DETECTED_HARNESSES (comma list or none) + HARNESS_WHY: the harnesses this repo (or, unless
+  local h="" why=""   # KIT_HARNESS_DETECT=repo, this machine) already uses — so a Claude Code user gets its hooks without asking
+  _dh() { case ",$h," in *",$1,"*) ;; *) h="${h:+$h,}$1" ;; esac; why="${why:+$why; }$1: $2"; }
+  { [ -d "$TARGET/.claude" ] || [ -f "$TARGET/CLAUDE.md" ]; } && _dh claude "repo has .claude/ or CLAUDE.md"
+  { [ -d "$TARGET/.gemini" ] || [ -f "$TARGET/GEMINI.md" ]; } && _dh gemini "repo has .gemini/ or GEMINI.md"
+  [ -d "$TARGET/.codex" ] && _dh codex "repo has .codex/"
+  [ -d "$TARGET/.agents/rules" ] && _dh antigravity "repo has .agents/rules/"
+  if [ "${KIT_HARNESS_DETECT:-path}" != repo ]; then
+    command -v claude >/dev/null 2>&1 && _dh claude "claude on PATH"
+    command -v gemini >/dev/null 2>&1 && _dh gemini "gemini on PATH"
+    command -v codex  >/dev/null 2>&1 && _dh codex "codex on PATH"
+  fi
+  DETECTED_HARNESSES="${h:-none}"; HARNESS_WHY="$why"; return 0
+}
+
+exclude_file() {
+  local p; p="$(git -C "$TARGET" rev-parse --git-path info/exclude 2>/dev/null || true)"
+  case "$p" in "") printf '%s/.git/info/exclude' "$TARGET" ;; /*) printf '%s' "$p" ;; *) printf '%s/%s' "$TARGET" "$p" ;; esac
+}
+ignore_dest() {
+  if [ $LOCAL_ONLY -eq 1 ]; then
+    local ef; ef="$(exclude_file)"
+    mkdir -p "$(dirname "$ef")"
+    printf '%s' "$ef"
+  else
+    printf '%s/.gitignore' "$TARGET"
+  fi
+}
+sync_local_excludes() { # when --local is set, keep kit artifacts in .git/info/exclude so tracked files and git status stay clean
+  [ $LOCAL_ONLY -eq 1 ] || return 0
+  git -C "$TARGET" rev-parse --git-dir >/dev/null 2>&1 || return 0
+  local ef pat tmp rel excl_dirs=" " d
+  ef="$(exclude_file)"; mkdir -p "$(dirname "$ef")"; [ -f "$ef" ] || : > "$ef"
+  tmp="$(mktemp)"
+  for pat in .agent/ .agents/ .claude/ .gemini/ .codegraph/ openspec/ AGENTS.md .mcp.json '*.kit-new' '*.bak-kit'; do
+    [ -e "$TARGET/${pat%/}" ] || [ -L "$TARGET/${pat%/}" ] || case "$pat" in '*.kit-new'|'*.bak-kit'|.agent/) true ;; *) false ;; esac || continue
+    case "$pat" in '*.kit-new'|'*.bak-kit') ;; *)
+      if [ -n "$(git -C "$TARGET" ls-files -- "${pat%/}" 2>/dev/null | head -n1)" ]; then continue; fi
+      case "$pat" in */) excl_dirs="$excl_dirs${pat%/} " ;; esac ;;
+    esac
+    printf '%s\n' "$pat" >> "$tmp"
+  done
+  # Include any untracked kit-created files/symlinks outside excluded top-level folders (e.g. partial tracked .claude/, subcomponent configs, docs/)
+  {
+    printf '%s\n' "$RECORDED"
+    for pat in "$TARGET"/.claude/CLAUDE.md "$TARGET"/.claude/settings.json "$TARGET"/.claude/rules/*.md "$TARGET"/.claude/agents/*.md "$TARGET"/.claude/skills/* "$TARGET"/.gemini/settings.json "$TARGET"/.agents/skills "$TARGET"/.agents/rules/*.md "$TARGET"/openspec/config.yaml "$TARGET"/openspec/specs "$TARGET"/openspec/changes "$TARGET"/openspec/schemas; do
+      [ -e "$pat" ] || [ -L "$pat" ] || continue
+      printf '%s\n' "${pat#"$TARGET"/}"
+    done
+  } | awk 'NF && !seen[$0]++' | while IFS= read -r rel; do
+    d="${rel%%/*}"
+    case "$excl_dirs" in *" $d "*) continue ;; esac
+    git -C "$TARGET" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1 && continue
+    [ ! -L "$TARGET/$rel" ] && [ -d "$TARGET/$rel" ] && [ -z "$(git -C "$TARGET" ls-files -- "$rel" 2>/dev/null | head -n1)" ] && rel="${rel%/}/"
+    printf '%s\n' "$rel" >> "$tmp"
+  done
+  append_lines_missing "$tmp" "$ef"
+  rm -f "$tmp"
+}
 install_core() {
   local f rel
+  if [ $LOCAL_ONLY -eq 1 ] && ! git -C "$TARGET" rev-parse --git-dir >/dev/null 2>&1; then
+    git -C "$TARGET" init -q -b main
+  fi
   while IFS= read -r -d '' f; do
     rel="${f#"$CORE"/}"
     case "$rel" in
@@ -589,14 +667,14 @@ install_core() {
     esac
     copy_file "$f" "$TARGET/$rel"
   done < <(find "$CORE" -type f -print0)
-  append_gitignore "$CORE/gitignore.kit" "$TARGET/.gitignore" rebuild
-  append_block "$CORE/gitattributes.kit" "$TARGET/.gitattributes"
+  append_gitignore "$CORE/gitignore.kit" "$(ignore_dest)" rebuild
+  [ $LOCAL_ONLY -eq 1 ] || append_block "$CORE/gitattributes.kit" "$TARGET/.gitattributes"
   # an env template the repo keeps somewhere else (platform/.env.example, app.env.example…) is enough — no second one at the root
   local other_env; other_env="$(find "$TARGET" -maxdepth 3 \( -name .git -o -name node_modules -o -name .venv \) -prune -o -type f \( -name '.env.example' -o -name '*.env.example' -o -name '.env.sample' -o -name '.env.template' \) -not -path "$TARGET/.env.example" -print 2>/dev/null | head -n1)"
   if [ $UPGRADE -eq 1 ] && [ $EXISTING -eq 1 ] && [ -n "$other_env" ] && cmp -s "$CORE/env.example.kit" "$TARGET/.env.example"; then
     rm -f "$TARGET/.env.example"; note "removed .env.example — the kit's empty template; the repo keeps its own (${other_env#"$TARGET"/})"
   fi
-  if [ ! -f "$TARGET/.env.example" ] && [ -z "$(find "$TARGET" -maxdepth 3 \( -name .git -o -name node_modules -o -name .venv \) -prune -o \
+  if [ $LOCAL_ONLY -eq 0 ] && [ ! -f "$TARGET/.env.example" ] && [ -z "$(find "$TARGET" -maxdepth 3 \( -name .git -o -name node_modules -o -name .venv \) -prune -o \
        -type f \( -name '.env.example' -o -name '*.env.example' -o -name '.env.sample' -o -name '.env.template' \) -print 2>/dev/null | head -n1)" ]; then
     cp "$CORE/env.example.kit" "$TARGET/.env.example"
   fi
@@ -671,8 +749,8 @@ install_component() { # install_component <idx>
     done < <(find "$fd/files" -type f -print0)
   fi
   # 1b. ignore build/dependency output of this stack (patterns match at any depth)
-  src="$(stack_asset "$s" gitignore.add)"; [ -n "$src" ] && append_gitignore "$src" "$TARGET/.gitignore"
-  [ -n "$fd" ] && [ -f "$fd/gitignore.add" ] && append_gitignore "$fd/gitignore.add" "$TARGET/.gitignore"
+  src="$(stack_asset "$s" gitignore.add)"; [ -n "$src" ] && append_gitignore "$src" "$(ignore_dest)"
+  [ -n "$fd" ] && [ -f "$fd/gitignore.add" ] && append_gitignore "$fd/gitignore.add" "$(ignore_dest)"
   # 2. rules + snippets
   src="$(stack_asset "$s" rules.md)"; [ -n "$src" ] && copy_file "$src" "$TARGET/.agent/rules/stack/$s.md"
   [ -n "$fd" ] && [ -f "$fd/rules.md" ] && copy_file "$fd/rules.md" "$TARGET/.agent/rules/stack/$f.md"
@@ -765,13 +843,21 @@ install_module_files() { # install_module_files <module>
   if [ -d "$md/files" ]; then
     while IFS= read -r -d '' f; do
       rel="${f#"$md/files"/}"
-      case "$rel" in .claude/*) harness_enabled claude || continue ;; esac
+      case "$rel" in
+        .claude/*) harness_enabled claude || continue ;;
+        openspec/*) has_module openspec || [ -d "$TARGET/openspec" ] || continue ;;
+      esac
       copy_file "$f" "$TARGET/$rel"
     done < <(find "$md/files" -type f -print0)
   fi
-  [ -f "$md/gitignore.add" ] && append_gitignore "$md/gitignore.add" "$TARGET/.gitignore"
+  [ -f "$md/gitignore.add" ] && append_gitignore "$md/gitignore.add" "$(ignore_dest)"
   if [ "$m" = devops ]; then copy_tree "$md/catalog" "$TARGET/.agent/docker/catalog"; fi
   return 0
+}
+install_module_openspec_files() { # install_module_openspec_files <module> — the openspec/ files a module ships (e.g. data's data-flow
+  local md="$MODULES/$1" f                 # schema); install_module_files skips them while openspec is absent, kit add openspec brings them
+  [ -d "$md/files/openspec" ] || return 0
+  while IFS= read -r -d '' f; do copy_file "$f" "$TARGET/${f#"$md/files"/}"; done < <(find "$md/files/openspec" -type f -print0)
 }
 apply_project_add() { # put module cmd_* lines into project.yaml (fill empty keys, insert missing ones after cmd_audit, in order)
   local m l k cfg="$TARGET/.agent/project.yaml" add
@@ -1017,13 +1103,15 @@ generate_compose() {
     done
   fi
   # env names → .env.example
-  envtmp="$(mktemp)"
-  for sv in $SERVICES; do for e in $(svc_meta "$sv" env); do printf '# %s\n' "$e" >> "$envtmp"; done; done
-  if [ -s "$envtmp" ]; then
-    grep -q '>>> agent-kit services' "$TARGET/.env.example" 2>/dev/null || {
-      { echo; echo "# >>> agent-kit services (local docker defaults; real values only in .env)"; cat "$envtmp"; echo "# <<< agent-kit services"; } >> "$TARGET/.env.example"; }
+  if [ $LOCAL_ONLY -eq 0 ]; then
+    envtmp="$(mktemp)"
+    for sv in $SERVICES; do for e in $(svc_meta "$sv" env); do printf '# %s\n' "$e" >> "$envtmp"; done; done
+    if [ -s "$envtmp" ]; then
+      grep -q '>>> agent-kit services' "$TARGET/.env.example" 2>/dev/null || {
+        { echo; echo "# >>> agent-kit services (local docker defaults; real values only in .env)"; cat "$envtmp"; echo "# <<< agent-kit services"; } >> "$TARGET/.env.example"; }
+    fi
+    rm -f "$envtmp"
   fi
-  rm -f "$envtmp"
 }
 
 render_module_placeholders() { # values only known at install time
@@ -1178,6 +1266,8 @@ sync_project_keys() { # add keys that newer kits introduced; never change values
     k="$(printf '%s' "$line" | sed -n 's/^\([a-z_][a-z_0-9]*\):.*/\1/p')"; [ -n "$k" ] || continue
     case "$line" in *'{{'*) continue ;; esac
     [ "$k" = gitflow_enforce ] && line="gitflow_enforce: warn        # upgraded project: CI only warns about branch names / merge directions — set block when ready"
+    [ "$k" = require_project_context ] && line="require_project_context: false   # upgraded project: true = kit-task start refuses feature/fix tasks while .agent/context/PROJECT.md has TODO"
+    [ "$k" = require_human_decisions ] && line="require_human_decisions: false   # upgraded project: true = kit-task verify fails when a task sets an ADR to accepted/rejected without decided_by: (kit-adr accept|reject)"
     grep -q "^$k:" "$cfg" || { echo "$line" >> "$cfg"; added="$added $k"; }
   done < "$CORE/.agent/project.yaml.tpl"
   [ -z "$added" ] || say "project.yaml: added new keys:$added"
@@ -1199,10 +1289,17 @@ write_project_yaml() {
           -e "s|^docs_language: vi|docs_language: $LANG_DOCS|" -e "s|^git_provider:[[:space:]]*#|git_provider: $PROVIDER   #|" \
           -e 's/[[:space:]]*$//' > "$cfg"   # no trailing spaces (empty values), trailing-whitespace hooks would rewrite the file
   rm -f "$tmp"; CREATED=$((CREATED+1))
-  [ "${cfg%.kit-new}" = "$cfg" ] || return 0
+  if [ "${cfg%.kit-new}" != "$cfg" ]; then
+    # Even if project.yaml existed (e.g. transitioning out of --local), keep local_only in kit.lock synced with this run
+    if [ -f "$TARGET/.agent/kit.lock" ]; then
+      sed -i.bak '/^local_only:/d' "$TARGET/.agent/kit.lock" && rm -f "$TARGET/.agent/kit.lock.bak"
+      [ $LOCAL_ONLY -eq 1 ] && echo "local_only: true" >> "$TARGET/.agent/kit.lock" || true
+    fi
+    return 0
+  fi
   # keep a lock with the selection (for kit add / upgrades)
   { echo "kit_version: $VERSION"; echo "installed: $(date +%Y-%m-%d)"; echo "components: $(components_str)"
-    echo "modules: $MODS"; echo "services: $SERVICES"; echo "mode: $( [ $EXISTING -eq 1 ] && echo existing || echo new )"; echo "harnesses: ${HARNESSES:-all}"; } > "$TARGET/.agent/kit.lock"
+    echo "modules: $MODS"; echo "services: $SERVICES"; echo "mode: $( [ $EXISTING -eq 1 ] && echo existing || echo new )"; echo "harnesses: ${HARNESSES:-all}"; [ $LOCAL_ONLY -eq 1 ] && echo "local_only: true" || true; } > "$TARGET/.agent/kit.lock"
   save_generated_cmds
 }
 
@@ -1305,8 +1402,34 @@ insert_ci_setup() {
   rm -f "$gl"
 }
 
+uncovered_ci_scripts() { # custom local check scripts in CI / hooks not yet covered by project.yaml or CMD_*
+  local cfg="$TARGET/.agent/project.yaml" all_cmds="" step var f c t
+  for step in $STEPS; do var="CMD_$step"; all_cmds="$all_cmds ${!var:-}"; done
+  {
+    [ -f "$TARGET/.gitlab-ci.yml" ] && sed -n 's/^[[:space:]]*-[[:space:]]\{1,\}//p' "$TARGET/.gitlab-ci.yml" || true
+    for f in "$TARGET"/.github/workflows/*.yml "$TARGET"/.github/workflows/*.yaml; do
+      [ -f "$f" ] && [ -z "$(manifest_hash "${f#"$TARGET"/}")" ] && sed -n 's/^[[:space:]]*run:[[:space:]]*//p' "$f" || true
+    done
+    [ -f "$TARGET/.pre-commit-config.yaml" ] && sed -n 's/^[[:space:]]*entry:[[:space:]]*//p' "$TARGET/.pre-commit-config.yaml" || true
+  } | {
+    set -f
+    while IFS= read -r c; do
+      for t in $c; do
+        t="${t#[\"\']}"; t="${t%[\"\']}"; t="${t#./}"
+        case "$t" in
+          */*.py|*/*.sh|*/*.js|*/*.ts|*/*.rb)
+            [ -f "$TARGET/$t" ] || continue
+            { grep -qF -- "$t" "$cfg" 2>/dev/null || printf '%s\n' "$all_cmds" | grep -qF -- "$t"; } && continue
+            printf '%s\n' "$t" ;;
+        esac
+      done
+    done
+    set +f
+  } | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ $//'
+}
+
 note_existing_gaps() { # existing repo: say which gates stayed empty and why, so kit-onboard (or a human) can decide
-  local i p u d
+  local i p u d own_scripts=""
   for i in "${!C_PATH[@]}"; do
     p="${C_PATH[$i]}"; d="$TARGET/$p"
     u="$(comp_unused "$i")"
@@ -1319,6 +1442,9 @@ note_existing_gaps() { # existing repo: say which gates stayed empty and why, so
    - [$p · dbt] dbt_project_evaluator is not in packages.yml — cmd_arch stays empty (add the package to turn the layer checks on)"
     fi
   done
+  own_scripts="$(uncovered_ci_scripts)"
+  [ -z "$own_scripts" ] || NOTES="$NOTES
+   - CI/hooks run repo script(s) not in cmd_*: $own_scripts — review and add to cmd_lint in .agent/project.yaml if agents should run them locally"
   return 0
 }
 run_dev_deps() {
@@ -1333,7 +1459,12 @@ run_dev_deps() {
     [ -n "$cmd" ] || continue
     tool="${cmd%% *}"
     if ! command -v "$tool" >/dev/null 2>&1; then note "[$p] '$tool' not installed — run later: (cd $p && $cmd)"; continue; fi
-    if [ "$s" = python ] && [ "$tool" = pip ] && [ -z "${VIRTUAL_ENV:-}" ]; then note "[$p] no virtualenv active — run inside your venv: $cmd"; continue; fi
+    # pip outside a virtualenv writes into the machine's interpreter (and can up/downgrade packages other projects need) —
+    # for every stack and framework that installs through pip (python, dbt, airflow, pyspark …), not only the python stack
+    if [ -z "${VIRTUAL_ENV:-}" ] && printf ' %s' "$cmd" | grep -qE '(^|[[:space:];&|(])(pip3?|python3?[[:space:]]+-m[[:space:]]+pip)[[:space:]]+install([[:space:]]|$)'; then
+      note "[$p] no virtualenv active — dev tools not installed; run inside your venv: (cd $p && $cmd)"; NOTES="$NOTES
+   - [$p] dev tools skipped (no virtualenv active): $cmd"; continue
+    fi
     if [ "$DEPS" = ask ]; then ui_confirm "[$p] install dev tools: $cmd" y || { NOTES="$NOTES
    - [$p] dev tools skipped: $cmd"; continue; }; fi
     say "[$p] $cmd"
@@ -1426,6 +1557,8 @@ setup_hooks() {
   if [ "$mode" = kit ]; then
     [ -z "$mgr" ] || note "hooks: found $mgr — --hooks kit points core.hooksPath at .agent/githooks, so its hooks stop running (use --hooks keep to chain instead)"
     git config core.hooksPath .agent/githooks
+  elif [ $LOCAL_ONLY -eq 1 ] && [ "$HOOKS" = auto ] && [ -n "$mgr" ]; then
+    say "hooks: local-only mode — leaving existing $mgr config untouched (run .agent/scripts/kit-hook pre-commit manually when needed)"
   elif [ "$mgr" = husky ]; then wire_husky
   else
     say "hooks: keeping your ${mgr:-own} hook setup — the kit's checks are chained through .agent/scripts/kit-hook"
@@ -1444,8 +1577,29 @@ git_setup() {
     sed -i.bak 's/^main_branch: main/main_branch: master/' "$cfg" && rm -f "$cfg.bak"; note "main branch is 'master' — project.yaml updated"
   fi
   mb="$(sed -n 's/^main_branch:[[:space:]]*\([^ ]*\).*/\1/p' "$cfg")"; mb="${mb:-main}"
-  if [ "$FLOW" = auto ]; then   # an existing repo that has no develop branch (here or on origin) works trunk-based: do not invent one
-    if [ $has_head -eq 1 ] && ! git show-ref -q --verify refs/heads/develop && ! git show-ref -q --verify refs/remotes/origin/develop; then FLOW=trunk; else FLOW=gitflow; fi
+  if [ "$FLOW" = auto ]; then   # an existing repo that has no active develop branch works trunk-based: do not invent one
+    local has_dev=0 has_orig_dev=0 dref="" mb_ref="$mb" behind=0 ahead=0 local_ahead=0
+    git show-ref -q --verify refs/heads/develop && has_dev=1
+    git show-ref -q --verify refs/remotes/origin/develop && has_orig_dev=1
+    git show-ref -q --verify "refs/heads/$mb" || { git show-ref -q --verify "refs/remotes/origin/$mb" && mb_ref="refs/remotes/origin/$mb"; }
+    if [ $has_head -eq 1 ] && [ $has_dev -eq 0 ] && [ $has_orig_dev -eq 0 ]; then
+      FLOW=trunk
+    elif [ $has_head -eq 1 ]; then
+      dref="refs/heads/develop"; [ $has_orig_dev -eq 1 ] && dref="refs/remotes/origin/develop"
+      behind="$(git rev-list --count "${dref}..${mb_ref}" 2>/dev/null || echo 0)"
+      # no origin: a --no-ff release / hotfix merge into main is not "stale"; only commits made on main count
+      [ $has_orig_dev -eq 1 ] || behind="$(git rev-list --count --first-parent --no-merges "${dref}..${mb_ref}" 2>/dev/null || echo 0)"
+      ahead="$(git rev-list --count "${mb_ref}..${dref}" 2>/dev/null || echo 0)"
+      [ $has_dev -eq 1 ] && local_ahead="$(git rev-list --count "${mb_ref}..refs/heads/develop" 2>/dev/null || echo 0)"
+      if [ "$local_ahead" -eq 0 ] && { { [ $has_orig_dev -eq 0 ] && [ "$behind" -gt 0 ] && [ "$ahead" -eq 0 ]; } || { [ $has_orig_dev -eq 1 ] && [ "$behind" -ge 5 ] && [ "$ahead" -eq 0 ]; }; }; then
+        FLOW=trunk
+        note "found stale 'develop' ($behind commit(s) behind $mb, 0 ahead) — choosing trunk-based (--flow gitflow to keep develop)"
+      else
+        FLOW=gitflow
+      fi
+    else
+      FLOW=gitflow
+    fi
   fi
   if [ "$FLOW" = trunk ]; then
     sed -i.bak "s|^develop_branch:.*|develop_branch: $mb      # trunk-based: tasks branch from and merge into $mb|" "$cfg" && rm -f "$cfg.bak"
@@ -1501,11 +1655,13 @@ pick_interactive() {
       "antigravity — Antigravity (.agents/skills + rules)"
       "dsh — DeepSeek Harness (AGENTS.md + .agent/skills)"
     )
-    local h_sel hv="" h_cnt=0
-    h_sel="$(ui_many "AI coding harnesses (select only what you use to keep root clean)" "claude gemini codex antigravity dsh" "${opts[@]}")"
+    local h_sel hv="" h_cnt=0 h_orig="$HARNESSES"
+    local h_def="dsh"; [ "$HARNESSES" = none ] || h_def="$(printf '%s' "$HARNESSES" | tr ',' ' ')"   # pre-selected: what detect_harnesses found
+    h_sel="$(ui_many "AI coding harnesses (leave empty for clean 1-folder .agent/ root)" "$h_def" "${opts[@]}")"
     h_sel="$(printf '%s\n' $h_sel | awk 'NF && !seen[$0]++')"
     for o in $h_sel; do hv="${hv:+$hv,}$o"; h_cnt=$((h_cnt+1)); done
-    if [ $h_cnt -eq 5 ]; then HARNESSES=all; elif [ -z "$hv" ]; then HARNESSES=none; else HARNESSES="$hv"; fi
+    if [ $h_cnt -eq 5 ]; then HARNESSES=all; elif [ -z "$hv" ] || [ "$hv" = dsh ]; then HARNESSES=none; else HARNESSES="$hv"; fi
+    [ "$HARNESSES" = "$h_orig" ] || HARNESS_WHY=""
   fi
   if [ -z "$CI_FLAG" ]; then
     if ui_confirm "Generate CI/CD workflows & PR/MR templates (--ci auto)?" n; then CI_MODE=auto; else CI_MODE=none; fi
@@ -1515,7 +1671,7 @@ pick_interactive() {
 
 # ---------------------------------------------------------------- commands
 cmd_init() {
-  TARGET=""; PROJECT_NAME=""; LANG_DOCS=vi; YES=0; DEPS=ask; SETUP=ask; TOOLS=ask; GITSETUP=1; HOOKS=auto; PROVIDER=auto; FLOW=auto; HARNESSES=all; CI_MODE=none
+  TARGET=""; PROJECT_NAME=""; LANG_DOCS=vi; YES=0; DEPS=ask; SETUP=ask; TOOLS=ask; GITSETUP=1; HOOKS=auto; PROVIDER=auto; FLOW=auto; HARNESSES=auto; CI_MODE=none; LOCAL_ONLY=0
   local stack_flag="" fw_flag="" mode=auto HARNESS_FLAG="" CI_FLAG=""; MODS_FLAG=""; SERVICES_FLAG=""; PRESET=app
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -1534,6 +1690,7 @@ cmd_init() {
       --install-tools) TOOLS=yes; shift ;;
       --force) FORCE=1; shift ;;
       --no-git) GITSETUP=0; shift ;;
+      --local) LOCAL_ONLY=1; shift ;;
       --provider) PROVIDER="${2:-}"; case "$PROVIDER" in github|gitlab|none|auto) ;; *) die "--provider takes github, gitlab, none or auto" ;; esac; shift 2 ;;
       --ci) CI_MODE="${2:-}"; CI_FLAG=1; case "$CI_MODE" in none|auto) ;; *) die "--ci takes none or auto" ;; esac; shift 2 ;;
       --flow) FLOW="${2:-}"; case "$FLOW" in gitflow|trunk|auto) ;; *) die "--flow takes gitflow, trunk or auto" ;; esac; shift 2 ;;
@@ -1555,6 +1712,7 @@ cmd_init() {
     *) git -C "$TARGET" rev-parse -q --verify HEAD >/dev/null 2>&1 && EXISTING=1 || EXISTING=0 ;;
   esac
   [ $EXISTING -eq 0 ] || repo_snapshot   # before the kit writes a single file
+  if [ "$HARNESSES" = auto ]; then detect_harnesses; HARNESSES="$DETECTED_HARNESSES"; fi
 
   [ -n "$stack_flag" ] && parse_stack_flag "$stack_flag"
   [ -n "$fw_flag" ] && [ ${#C_PATH[@]} -eq 1 ] && { C_FW[0]="$fw_flag"; [ -n "$(fw_dir "${C_STACK[0]}" "$fw_flag")" ] || die "unknown framework $fw_flag"; }
@@ -1575,7 +1733,7 @@ cmd_init() {
   for m in $MODS; do [ -d "$MODULES/$m" ] || die "unknown module '$m' (kit list)"; done
 
   printf '\n' >&2; say "target:     $TARGET"; say "components:"; describe_components
-  say "modules:    ${MODS:-none}"; has_module devops && say "services:   ${SERVICES:-none}"; say "harnesses:  $HARNESSES"; say "ci:         $CI_MODE"; say "docs:       $LANG_DOCS"
+  say "modules:    ${MODS:-none}"; has_module devops && say "services:   ${SERVICES:-none}"; say "harnesses:  $HARNESSES${HARNESS_WHY:+  (auto — $HARNESS_WHY)}"; say "ci:         $CI_MODE"; say "docs:       $LANG_DOCS"
   if [ "$HARNESSES" = all ] || [[ "$HARNESSES" == *","* ]]; then
     note "harnesses '$HARNESSES' creates adapter directories at root (.claude/ .gemini/ .agents/) — pass --harness <single> or --harness none for a leaner root"
   fi
@@ -1610,21 +1768,28 @@ cmd_init() {
   run_tools
   [ "$DEPS" != no ] && run_dev_deps
   [ "$SETUP" != no ] && run_module_setup
+  sync_local_excludes
   report
 }
 
-warn_ignored_kit_files() { # kit files the project's own .gitignore hides would exist on this machine only
-  # every file the kit wrote (and the files it kept), grouped by folder: docs/ ignored as a whole hides ADRs, specs and the BA docs too
-  local ign c
+warn_ignored_kit_files() { # kit files the project's own .gitignore / .git/info/exclude hides would exist on this machine only
+  [ $LOCAL_ONLY -eq 0 ] || return 0
   git -C "$TARGET" rev-parse --git-dir >/dev/null 2>&1 || return 0
-  ign="$( { printf '%s\n' "$RECORDED"; for c in $CONFLICTS; do printf '%s\n' "$c"; done; } | awk 'NF && !seen[$0]++' \
-          | git -C "$TARGET" check-ignore --stdin 2>/dev/null \
-          | awk -F/ '{ k = (NF > 1 ? $1 "/" : $1); if (!seen[k]++) printf " %s", k }' || true)"
-  [ -z "$ign" ] || note "your .gitignore ignores kit files:$ign — they stay on this machine only (teammates and CI never see them). Remove those lines to share the kit with the team, or keep them to use it personally."
+  local ign_raw ign ign_src c
+  ign_raw="$( { printf '%s\n' "$RECORDED"; for c in $CONFLICTS; do printf '%s\n' "$c"; done; } | awk 'NF && !seen[$0]++' \
+              | git -C "$TARGET" check-ignore -v --stdin 2>/dev/null || true)"
+  [ -n "$ign_raw" ] || return 0
+  ign_src="$(printf '%s\n' "$ign_raw" | awk -F'\t' '{ split($1,a,":"); s=a[1]; if (s ~ /info\/exclude$/) s=".git/info/exclude"; if (!seen[s]++) out=(out ? out ", " s : s) } END { print out }')"
+  ign="$(printf '%s\n' "$ign_raw" | awk -F'\t' '{ split($1,a,":"); p=a[3]; if (p ~ /^!/) next; sub(/^\//, "", p); if (p !~ /\*/ && $2 ~ "/" && p !~ /\/$/) { split($2, seg, "/"); if (seg[1] == p) p = p "/" } if (!seen[p]++) printf " %s", p }')"
+  [ -z "$ign" ] || note "your $ign_src ignores kit files:$ign — they stay on this machine only (teammates and CI never see them). Remove those lines to share the kit with the team, or use --local for clean personal setup."
   return 0
 }
 report() {
   say "installed agent-kit $VERSION — $CREATED file(s) created"
+  if [ -n "$SKIPPED_DOCS" ]; then
+    local n_sd; n_sd="$(echo $SKIPPED_DOCS | wc -w | tr -d ' ')"
+    say "kept $n_sd existing doc file(s) under docs/ without cluttering *.kit-new (kit-adopt-scan §10 inventories overlaps)"
+  fi
   if [ -n "$CONFLICTS" ]; then
     note "existing files kept; kit versions written next to them as *.kit-new — merge by hand or ask the agent:"
     for c in $CONFLICTS; do printf '   - %s\n' "$c" >&2; done
@@ -1638,6 +1803,12 @@ report() {
   if [ "$db" = "$mb" ]; then protect="$mb"; else protect="$mb + $db"; fi
   case "$PROVIDER" in gitlab) pr="MR" ;; github) pr="PR" ;; *) pr="review" ;; esac
   printf '\nNext steps\n' >&2
+  if [ $LOCAL_ONLY -eq 1 ]; then
+    printf '  1. Local-only mode active: kit files are excluded in .git/info/exclude (no tracked files modified)\n' >&2
+    printf '  2. Open your agent and say: "run kit-migrate, then kit-onboard"   (from .agent/scripts/kit-adopt-scan)\n' >&2
+    printf '  3. To share with the team later: remove agent-kit lines from .git/info/exclude and re-run without --local\n' >&2
+    return 0
+  fi
   if [ $EXISTING -eq 1 ]; then
     case "$cur" in
       *kit*) printf '  1. you are on %s — keep the kit set-up on this branch until its %s is merged\n' "$cur" "$pr" >&2 ;;
@@ -1649,11 +1820,9 @@ report() {
     printf '  4. Commit: git add -A && git commit -m "chore: add agent-kit" → %s into %s\n' "$pr" "$db" >&2
   else
     printf '  1. cd %s — commit: git add -A && git commit -m "chore: add agent-kit"\n' "$TARGET" >&2
-    if has_module ba && has_module sa; then
-      printf '  2. Open your agent and say: "run kit-ba, then kit-sa, then kit-plan"\n' >&2
-    else
-      printf '  2. Open your agent and say: "run kit-plan" (or fill .agent/context/PROJECT.md, then .agent/scripts/kit-task new)\n' >&2
-    fi
+    local nxt="kit-inception"; has_module ba && nxt="$nxt, then kit-ba"; has_module sa && nxt="$nxt, then kit-sa"
+    has_module data && nxt="$nxt, then kit-data"; nxt="$nxt, then kit-plan"
+    printf '  2. Open your agent and say: "run %s"   (kit-inception: the problem, goals and scope with you → PROJECT.md)\n' "$nxt" >&2
   fi
   if [ "$PROVIDER" != none ]; then
     local req; [ "${CI_MODE:-none}" = auto ] && req="require a $pr + the CI checks" || req="require a $pr + branch protection"
@@ -1685,12 +1854,14 @@ cmd_add() {
   for m in $add; do [ -d "$MODULES/$m" ] || die "unknown module '$m'"; case " $old " in *" $m "*) note "module $m already installed — refreshing files";; esac; new="$new $m"; done
   MODS="$(echo $old $new | tr ' ' '\n' | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ $//')"
   SERVICES="${SERVICES_ADD:-$(yget "$TARGET/.agent/kit.lock" services)}"
+  [ "$(yget "$TARGET/.agent/kit.lock" local_only)" = true ] && LOCAL_ONLY=1 || LOCAL_ONLY=0
   HARNESSES="${HARNESSES:-$(yget "$TARGET/.agent/kit.lock" harnesses)}"; HARNESSES="$(printf '%s' "${HARNESSES:-claude}" | tr -d ' \r')"
   case " $new " in *" devops "*) [ -z "$SERVICES" ] && [ $INTERACTIVE -eq 1 ] && {
       local opts=() o; for o in $(all_services); do opts+=("$(lbl "$o" "$(svc_meta "$o" title)")"); done
       SERVICES="$(ui_many "Docker services for local dev" "postgres" "${opts[@]}")"; } ;; esac
   resolve_provider
   for m in $new; do install_module_files "$m"; done
+  case " $new " in *" openspec "*) for m in $old; do install_module_openspec_files "$m"; done ;; esac
   case " $new " in *" devops "*)
     local i; for i in "${!C_PATH[@]}"; do src="$(comp_dockerfile "$i")"; [ -n "$src" ] && copy_file "$src" "$TARGET/${C_PATH[$i]}/Dockerfile"; done
     generate_compose ;; esac
@@ -1715,6 +1886,7 @@ cmd_add() {
   fi
   [ -f "$TARGET/.agent/kit.lock" ] && { sed -i.bak "s#^modules:.*#modules: $MODS#; s#^services:.*#services: $SERVICES#" "$TARGET/.agent/kit.lock"; rm -f "$TARGET/.agent/kit.lock.bak"; }
   local keep="$MODS"; MODS="$new"; [ "$SETUP" != no ] && run_module_setup; MODS="$keep"
+  sync_local_excludes
   say "added:$new — $CREATED file(s) created"
   [ -n "$CONFLICTS" ] && { note "kept existing files, wrote *.kit-new:"; for c in $CONFLICTS; do printf '   - %s\n' "$c" >&2; done; }
   [ -n "$NOTES" ] && printf '%s\n' "$NOTES" | sed '/^$/d' >&2
@@ -1838,6 +2010,66 @@ migrate_root_layout() { # migrate pre-0.17 root layout (clean root: everything u
   fi
   rmdir "$TARGET/.agents" 2>/dev/null || true
 
+  # 3c. Clean untouched kit files / symlinks for disabled claude or gemini harnesses
+  local p_keys='["codegraph","serena"]' pf
+  if command -v jq >/dev/null 2>&1; then
+    for pf in "$TARGET/.agent/mcp.json" "$TARGET"/.agent/plugins/*/mcp.json; do
+      [ -f "$pf" ] || continue
+      p_keys="$(jq -s '(.[0] + ((.[1].mcpServers // {}) | keys)) | unique' <(printf '%s' "$p_keys") "$pf" 2>/dev/null || printf '%s' "$p_keys")"
+    done
+  fi
+  if [ "$har" != "all" ] && [[ ",$har," != *",claude,"* ]]; then
+    if [ -d "$TARGET/.claude/skills" ]; then
+      for f in "$TARGET/.claude/skills"/*; do
+        [ -L "$f" ] || continue
+        case "$(readlink "$f" 2>/dev/null || true)" in *".agent/skills/"*) rm -f "$f" ;; esac
+      done
+    fi
+    if [ -f "$TARGET/.agent/kit.manifest" ]; then
+      local rel_c cf
+      while IFS= read -r rel_c; do
+        cf="$TARGET/$rel_c"; [ -f "$cf" ] || continue
+        mh="$(manifest_hash "$rel_c")"
+        if [ -n "$mh" ] && [ "$mh" = "$(sha "$cf")" ]; then
+          rm -f "$cf"
+          awk -v r="$rel_c" '$2 != r' "$TARGET/.agent/kit.manifest" > "$TARGET/.agent/kit.manifest.tmp" && mv "$TARGET/.agent/kit.manifest.tmp" "$TARGET/.agent/kit.manifest"
+        fi
+      done < <(awk '!/^#/ && $2 ~ /^\.claude\// {print $2}' "$TARGET/.agent/kit.manifest")
+    fi
+    # Fallback cleanup for kit-generated .claude files when already dropped from kit.manifest
+    for cf in "$TARGET/.claude/CLAUDE.md" "$TARGET"/.claude/agents/*.md "$TARGET"/.claude/rules/stack-*.md "$TARGET/.claude/settings.json"; do
+      [ -f "$cf" ] || continue
+      local rel_c="${cf#"$TARGET"/}" matched=0 mf
+      case "$rel_c" in
+        .claude/CLAUDE.md) cmp -s "$CORE/.claude/CLAUDE.md" "$cf" && matched=1 ;;
+        .claude/agents/*)
+          for mf in "$CORE/.claude/agents/$(basename "$cf")" "$MODULES"/*/files/.claude/agents/"$(basename "$cf")"; do
+            [ -f "$mf" ] && cmp -s "$mf" "$cf" && { matched=1; break; }
+          done ;;
+        .claude/rules/stack-*.md)
+          grep -q 'Before editing these files read and follow `\.agent/rules/stack/' "$cf" 2>/dev/null && matched=1 ;;
+        .claude/settings.json)
+          cmp -s "$CORE/.claude/settings.json" "$cf" && matched=1
+          [ $matched -eq 0 ] && command -v jq >/dev/null 2>&1 && jq -e --slurpfile base "$CORE/.claude/settings.json" '((.permissions.allow // []) - ($base[0].permissions.allow // []) | all(test("kit-"))) and ((.hooks // {} | keys) - ($base[0].hooks // {} | keys) | length == 0)' "$cf" >/dev/null 2>&1 && grep -q 'kit-hook\|guard-bash\.sh\|post-edit\.sh\|stop-gate\.sh' "$cf" 2>/dev/null && matched=1 ;;
+      esac
+      [ $matched -eq 1 ] && rm -f "$cf"
+    done
+    rmdir "$TARGET/.claude/skills" "$TARGET/.claude/rules" "$TARGET/.claude/agents" "$TARGET/.claude" 2>/dev/null || true
+    if [ -f "$TARGET/.mcp.json" ] && command -v jq >/dev/null 2>&1; then
+      jq --argjson ks "$p_keys" 'if .mcpServers then .mcpServers |= with_entries(select(.key as $k | ($ks | index($k)) == null)) else . end | if (.mcpServers // {} | length) == 0 then del(.mcpServers) else . end' "$TARGET/.mcp.json" > "$TARGET/.mcp.json.tmp" 2>/dev/null \
+        && mv "$TARGET/.mcp.json.tmp" "$TARGET/.mcp.json" || rm -f "$TARGET/.mcp.json.tmp"
+      [ -f "$TARGET/.mcp.json" ] && jq -e 'keys | length == 0' "$TARGET/.mcp.json" >/dev/null 2>&1 && rm -f "$TARGET/.mcp.json" || true
+    fi
+  fi
+  if [ "$har" != "all" ] && [[ ",$har," != *",gemini,"* ]] && [ -f "$TARGET/.gemini/settings.json" ] && command -v jq >/dev/null 2>&1; then
+    jq --argjson ks "$p_keys" 'if .mcpServers then .mcpServers |= with_entries(select(.key as $k | ($ks | index($k)) == null)) else . end | if (.mcpServers // {} | length) == 0 then del(.mcpServers) else . end' "$TARGET/.gemini/settings.json" > "$TARGET/.gemini/settings.json.tmp" 2>/dev/null \
+      && mv "$TARGET/.gemini/settings.json.tmp" "$TARGET/.gemini/settings.json" || rm -f "$TARGET/.gemini/settings.json.tmp"
+    if jq -e '(. == {"context":{"fileName":["AGENTS.md","GEMINI.md"]}}) or (. == {"context":{"fileName":["AGENTS.md"]}}) or (. == {})' "$TARGET/.gemini/settings.json" >/dev/null 2>&1; then
+      rm -f "$TARGET/.gemini/settings.json"
+      rmdir "$TARGET/.gemini" 2>/dev/null || true
+    fi
+  fi
+
   # 4. Move CLAUDE.md to .claude/CLAUDE.md (avoid false .kit-new conflict when unmodified)
   if [ -f "$TARGET/CLAUDE.md" ]; then
     mkdir -p "$TARGET/.claude"
@@ -1895,10 +2127,11 @@ migrate_root_layout() { # migrate pre-0.17 root layout (clean root: everything u
 }
 
 cmd_upgrade() {
-  TARGET="."; local dirty_ok=0 mode="" mode_flag=0
+  TARGET="."; local dirty_ok=0 mode="" mode_flag=0 up_harness=""
   while [ $# -gt 0 ]; do case "$1" in
     --allow-dirty) dirty_ok=1; shift ;;
     --mode) mode="${2:-}"; mode_flag=1; case "$mode" in new|existing) ;; *) die "--mode takes new or existing" ;; esac; shift 2 ;;
+    --harness) up_harness="$(printf '%s' "${2:-}" | tr -d ' \r')"; validate_harnesses "$up_harness"; shift 2 ;;
     -h|--help) usage ;; *) TARGET="$1"; shift ;; esac; done
   TARGET="$(cd "$TARGET" && pwd)"; local cfg="$TARGET/.agent/project.yaml" lock="$TARGET/.agent/kit.lock"
   [ -f "$cfg" ] && [ -f "$lock" ] || die "$TARGET is not an agent-kit project (missing .agent/project.yaml or kit.lock)"
@@ -1914,7 +2147,9 @@ cmd_upgrade() {
   fi
   EXISTING=0; [ "$mode" = existing ] && { EXISTING=1; repo_snapshot; }
   say "upgrading $TARGET: kit $from → $VERSION · mode: $mode · modules: $MODS"
-  local HARNESSES; HARNESSES="$(yget "$lock" harnesses | tr -d ' \r')"; HARNESSES="${HARNESSES:-claude}"
+  [ "$(yget "$lock" local_only)" = true ] && LOCAL_ONLY=1 || LOCAL_ONLY=0
+  local HARNESSES; HARNESSES="${up_harness:-$(yget "$lock" harnesses | tr -d ' \r')}"; HARNESSES="${HARNESSES:-claude}"
+  if [ "$HARNESSES" = auto ]; then detect_harnesses; HARNESSES="$DETECTED_HARNESSES"; say "harnesses: $HARNESSES${HARNESS_WHY:+ (auto — $HARNESS_WHY)}"; fi
   migrate_root_layout
   local gi_before=""; [ -f "$TARGET/.gitignore" ] && { gi_before="$(mktemp)"; cp "$TARGET/.gitignore" "$gi_before"; }
   resolve_provider
@@ -1946,6 +2181,7 @@ cmd_upgrade() {
   wire_harnesses; render_playbooks; insert_ci_setup
   chmod +x "$TARGET"/.agent/scripts/* "$TARGET"/.agent/hooks/*.sh "$TARGET"/.agent/githooks/* "$TARGET"/.agent/plugins/*/*.sh "$TARGET"/.githooks/* 2>/dev/null || true
   write_manifest
+  sync_local_excludes
   if [ -n "$gi_before" ]; then cmp -s "$gi_before" "$TARGET/.gitignore" || note ".gitignore: the kit block was updated (only lines your own rules do not already cover)"; rm -f "$gi_before"; fi
   sed -i.bak "s/^kit_version:.*/kit_version: $VERSION/" "$lock" && rm -f "$lock.bak"
   if grep -q '^mode:' "$lock"; then sed -i.bak "s/^mode:.*/mode: $mode/" "$lock" && rm -f "$lock.bak"; else echo "mode: $mode" >> "$lock"; fi

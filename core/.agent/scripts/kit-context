@@ -70,6 +70,15 @@ if [ "${n_lessons:-0}" -gt 60 ]; then
   echo ".agent/rules/project/ (enforced by a tool where possible) and rely on 'kit-context --topic <tag>' to load only the relevant ones."
 fi
 
+if [ -x "$KIT_DIR/scripts/kit-questions" ]; then
+  waiting="$("$KIT_DIR/scripts/kit-questions" 2>/dev/null | sed -n '2,9p' || true)"
+  if [ -n "$waiting" ]; then
+    section "WAITING FOR THE HUMAN (.agent/scripts/kit-questions)"
+    printf '%s\n' "$waiting"
+    echo "Ask the human about these — never answer them yourself (CONFIRMED: and ADR decisions are theirs)."
+  fi
+fi
+
 section "OPEN TASKS"
 for t in "$KIT_TASKS"/TASK-*.md; do
   [ -f "$t" ] || continue

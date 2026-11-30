@@ -46,6 +46,9 @@ compose_override_prod:
 # --- Gates ---
 prepush_checks: lint test    # kit-run steps executed by the pre-push hook
 stop_checks: format_check lint test_fast   # Claude Code Stop hook: fast gates on uncommitted code before the agent ends a turn (none = off; empty cmd_test_fast = skipped)
+require_project_context: true   # kit-task start refuses feature/fix/… tasks while .agent/context/PROJECT.md has TODO (kit-inception / kit-onboard); docs & chore tasks always start
+require_human_decisions: true   # kit-task verify fails when an ADR the task set to accepted/rejected has no decided_by: (only a human runs kit-adr accept|reject)
+audit_log: true                 # .agent/local/audit.jsonl (git-ignored): blocked / asked commands, edits, gate refusals, task steps, decisions — read with kit-audit
 stop_repeat_max: 3           # the same stop-gate failure this many turns in a row → stop patching: rollback or ask the human, write LESSONS.md
 max_file_kb: 2048
 commit_types: feat|fix|chore|docs|style|refactor|perf|test|build|ci|revert|sec

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # agent-kit pre-push: never push to protected branches; run checks before pushing task branches
 source "$(git rev-parse --show-toplevel)/.agent/scripts/lib.sh"
+audit_gate pre-push   # refusals land in .agent/local/audit.jsonl (kit-audit)
 cd "$KIT_ROOT"
 zero=0000000000000000000000000000000000000000
 run_checks=0

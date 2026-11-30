@@ -49,7 +49,7 @@ flowchart LR
 <!-- test coverage per layer, freshness alerts, anomaly checks. -->
 
 ## 7. Governance
-<!-- PII handling, masking, retention, access roles. Links docs/security/PII-REGISTER.md. -->
+<!-- PII handling, masking, retention, access roles. Links docs/security/PII-REGISTER.md when the security plugin is installed. -->
 
 ## 8. Cost
 | Item | Estimate / month | Guardrail |
