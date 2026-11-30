@@ -14,7 +14,9 @@ Roles and hand-offs: `.agent/rules/core/roles.md`. Diagrams: kit-diagram. Write 
 
 ## 1b. Architecture interview — MANDATORY before choosing a style
 The style decision depends on facts only humans know. After reading the inputs, cross out what BA already answered, then ask
-**ONE batch of 4–6 closed questions** (options + your recommended answer + 1-line why). Record Q/A in `SOLUTION.md` §0.
+ONE round of **`questions_per_round`** closed questions (options + your recommended answer + 1-line why). Record every Q/A
+in `SOLUTION.md` §0 as you ask it. Further rounds — on "add more", on a new unknown, on an untouched driver — continue the
+numbering and fill the `Round` column: `.agent/rules/core/questions.md`.
 No human → `ASSUMPTION: <recommended answer>` (blocks `kit-task finish` until CONFIRMED by a human). Pick from:
 | Driver | Question (adapt) | Pushes towards |
 |---|---|---|

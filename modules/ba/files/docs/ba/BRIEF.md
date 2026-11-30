@@ -7,14 +7,18 @@
 ## Phạm vi (in scope) / Ngoài phạm vi (out of scope)
 
 ## Làm rõ nghiệp vụ (Clarifications Q&A)
-<!-- BẮT BUỘC trước khi viết yêu cầu (kit-ba §2): mỗi vòng 3–6 câu đóng (a/b/c hoặc con số) + đáp án đề xuất.
-     Vòng đầu phủ ít nhất A, B, C. Chiều: A Mục tiêu · B Người dùng & quyền · C Phạm vi · D Dữ liệu & quy tắc · E Quy mô & chất lượng · F Bối cảnh & ràng buộc.
+<!-- BẮT BUỘC trước khi viết yêu cầu (kit-ba §2). Luật chung: .agent/rules/core/questions.md
+     Mỗi vòng questions_per_round câu đóng (a/b/c hoặc con số) + đáp án đề xuất; vòng đầu phủ ít nhất A, B, C.
+     NHIỀU VÒNG là bình thường: người nói "hỏi tiếp" / câu trả lời mở ra ẩn số mới → mở vòng kế, ĐÁNH SỐ TIẾP (7, 8, …),
+     ghi số vòng vào cột Vòng, KHÔNG hỏi lại câu đã có đáp án. Ghi câu hỏi vào bảng NGAY KHI HỎI, đừng đợi có đáp án —
+     kit-questions đọc bảng này nên phiên sau biết còn nợ câu nào.
+     Chiều: A Mục tiêu · B Người dùng & quyền · C Phạm vi · D Dữ liệu & quy tắc · E Quy mô & chất lượng · F Bối cảnh & ràng buộc.
      Không có người trả lời → ghi "ASSUMPTION: <đáp án đề xuất>"; chỉ con người đổi thành "CONFIRMED: <đáp án> (ai, ngày)". -->
-| # | Chiều | Câu hỏi (kèm lựa chọn) | Đề xuất | Trả lời | Người trả lời / Ngày |
-|---|---|---|---|---|---|
-| 1 | A | | | | |
-| 2 | B | | | | |
-| 3 | C | | | | |
+| # | Vòng | Chiều | Câu hỏi (kèm lựa chọn) | Đề xuất | Trả lời | Người trả lời / Ngày |
+|---|---|---|---|---|---|---|
+| 1 | 1 | A | | | | |
+| 2 | 1 | B | | | | |
+| 3 | 1 | C | | | | |
 
 ## Giả định & ràng buộc
 ## Rủi ro chính

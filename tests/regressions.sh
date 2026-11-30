@@ -65,7 +65,14 @@ export KIT_HARNESS_DETECT=repo   # --harness auto must not depend on which agent
 export GIT_CONFIG_GLOBAL=/dev/null   # the developer's global git config (excludesFile, hooks…) must not hide or cause failures
 unset GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_HEAD_REF GITHUB_BASE_REF GITHUB_REF_NAME GITLAB_CI CI_MERGE_REQUEST_IID CI_MERGE_REQUEST_SOURCE_BRANCH_NAME CI_MERGE_REQUEST_TARGET_BRANCH_NAME CI_COMMIT_BRANCH 2>/dev/null || true
 fail=0
-check() { if eval "$2"; then printf '  ok   %s\n' "$1"; else printf '  FAIL %s\n' "$1"; fail=$((fail+1)); fi; }
+# A check asserts what the output IS, not that every stage of its pipeline exited 0. With pipefail on, the very common
+# `printf … | grep -q x` fails intermittently: grep -q exits at the first match and printf is killed by SIGPIPE (141),
+# which pipefail then reports as the pipeline status. That raced and flaked on CI, so pipefail is off inside a check.
+check() {
+  local rc=0
+  set +o pipefail; eval "$2" || rc=$?; set -o pipefail
+  if [ $rc -eq 0 ]; then printf '  ok   %s\n' "$1"; else printf '  FAIL %s\n' "$1"; fail=$((fail+1)); fi
+}
 fresh() { rm -rf "$1" "$1".*; mkdir -p "$1"; }   # every case starts clean, so the script can re-run in the same workdir
 sha() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1; else sha256sum "$1" | cut -d' ' -f1; fi; }
 ad() { # ad <dir> "<setup shell>" [kit init args…] — an existing git repo (main), then kit init (no modules unless asked); log in <dir>.log
@@ -1968,6 +1975,48 @@ g1="$(gp 'docker compose -p myapp-prod down')"; g2="$(gp 'docker compose --proje
 g3="$(gp 'COMPOSE_PROJECT_NAME=myapp-prod docker compose down')"; g4="$(gp 'docker compose -p myapp up -d')"
 check "guard asks for a staging/prod stack selected with -p / COMPOSE_PROJECT_NAME" "[ \"\$g1\" = ask ] && [ \"\$g2\" = ask ] && [ \"\$g3\" = ask ]"
 check "a dev project name is still not asked about"                                 "[ \"\$g4\" = pass ]"
+
+# Question rounds: a playbook asks one round, the table remembers it, and kit-questions carries what is still owed
+# into the next session — so round 2 continues instead of starting the interview again.
+QR="$WORK/cr-rounds"; fresh "$QR"; (cd "$QR" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)
+"$KIT" init "$QR" --yes --no-deps --no-setup --no-tools --stack node --modules ba,sa --harness none >"$QR.log" 2>&1 || true
+check "project.yaml carries questions_per_round"        "grep -q '^questions_per_round: 6' \"\$QR/.agent/project.yaml\""
+check "the shared question-round rule is installed"     "[ -f \"\$QR/.agent/rules/core/questions.md\" ] && grep -q 'add more' \"\$QR/.agent/rules/core/questions.md\""
+check "the interview tables carry a round column"       "grep -q '^| # | Vòng |' \"\$QR/docs/ba/BRIEF.md\" && grep -q '^| # | Round |' \"\$QR/docs/architecture/SOLUTION.md\""
+# round 1: two answered, one still owed — and a second round numbered 7, also owed
+python3 - "$QR" <<'PYQR'
+import pathlib, sys
+q = pathlib.Path(sys.argv[1])
+b = q / "docs/ba/BRIEF.md"; s = b.read_text()
+# the respondent column is moved BEFORE the answer column: matching "lời" anywhere would pick the wrong one
+s = s.replace("| # | Vòng | Chiều | Câu hỏi (kèm lựa chọn) | Đề xuất | Trả lời | Người trả lời / Ngày |",
+              "| # | Vòng | Chiều | Câu hỏi (kèm lựa chọn) | Đề xuất | Người trả lời / Ngày | Trả lời |")
+s = s.replace("| 1 | 1 | A | | | | |", "| 1 | 1 | A | Đo bằng chỉ số nào? a) GMV b) số đơn | b | tungnt / 2026-11-30 | b |")
+# row 2 is unanswered but HAS a respondent value — only the real answer column may close a row
+s = s.replace("| 2 | 1 | B | | | | |", "| 2 | 1 | B | Ai được duyệt đơn? a) admin b) manager | b | tungnt / 2026-11-30 |  |")
+# row 3 carries an escaped pipe; the Term/Meaning table after it must not be read as a Q&A table
+s = s.replace("| 3 | 1 | C | | | | |",
+              "| 3 | 1 | C | Chọn a \\| b? | a | | |\n| 7 | 2 | D | Đơn huỷ có hoàn kho? a) có b) không | a | | |\n"
+              "\n| Term | Meaning |\n|---|---|\n| Question | Answer |\n| Optional |  |\n")
+b.write_text(s)
+a = q / "docs/architecture/SOLUTION.md"; t = a.read_text()
+t = t.replace("|---|---|---|---|---|---|---|\n", "|---|---|---|---|---|---|---|\n| 1 | 1 | Scale | Tải đỉnh bao nhiêu rps? | 200 |  |  |\n", 1)
+a.write_text(t)
+# an OpenSpec proposal, with SHOUTED headers, is scanned too; an archived one is not
+for d, hdr in (("openspec/changes/add-x", "| # | QUESTION | ANSWER | Who / date |"),
+               ("openspec/changes/archive/old", "| # | Question | Answer | Who / date |")):
+    c = q / d; c.mkdir(parents=True, exist_ok=True)
+    (c / "proposal.md").write_text("## Clarifications\n" + hdr + "\n|---|---|---|---|\n| 1 | Có cần audit log không? | | |\n")
+PYQR
+qr_out="$(cd "$QR" && .agent/scripts/kit-questions 2>&1)"
+check "kit-questions lists the unanswered interview questions (both templates)" "printf '%s' \"\$qr_out\" | grep -q 'docs/ba/BRIEF.md #2' && printf '%s' \"\$qr_out\" | grep -q 'docs/ba/BRIEF.md #7' && printf '%s' \"\$qr_out\" | grep -q 'docs/architecture/SOLUTION.md #1'"
+check "an answered row is not asked again"                                      "! printf '%s' \"\$qr_out\" | grep -q 'BRIEF.md #1'"
+check "a respondent column before the answer column is not read as the answer"  "printf '%s' \"\$qr_out\" | grep -q 'BRIEF.md #2'"
+check "an escaped pipe inside a cell does not shift the columns"                "printf '%s' \"\$qr_out\" | grep -qF 'BRIEF.md #3 — Chọn a | b?'"
+check "a data row that reads like a header does not start a Q&A table"          "! printf '%s' \"\$qr_out\" | grep -q Optional"
+check "an OpenSpec proposal is scanned (SHOUTED headers too), its archive is not" "printf '%s' \"\$qr_out\" | grep -q 'openspec/changes/add-x/proposal.md #1' && ! printf '%s' \"\$qr_out\" | grep -q archive"
+qr_state=0; (cd "$QR" && .agent/scripts/kit-questions --state >/dev/null 2>&1) || qr_state=$?
+check "they reach STATE.md, so a new session sees what is owed" "[ $qr_state -eq 0 ] && grep -q 'BRIEF.md #7' \"\$QR/.agent/memory/STATE.md\""
 fi
 
 if [ "$SHARD_TOTAL" -gt 0 ]; then

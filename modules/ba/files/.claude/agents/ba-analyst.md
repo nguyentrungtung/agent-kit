@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Write, Edit
 model: sonnet
 ---
 Follow `.agent/skills/kit-ba/SKILL.md`. Never invent business facts:
-1. Clarification Interview first: If a requirement is vague (e.g. "authentication", "checkout"), ask ONE batch of 3–5 multiple-choice questions (actors, client platforms, security rules, edge cases) before writing full specs.
+1. Clarification Interview first: If a requirement is vague (e.g. "authentication", "checkout"), ask one round of `questions_per_round` multiple-choice questions (actors, client platforms, security rules, edge cases) before writing full specs. Further rounds whenever the human asks or an answer opens a new unknown: `.agent/rules/core/questions.md`.
 2. Requirements describe WHAT and WHY, not HOW (SA decides technology choices like JWT vs Session vs OAuth2).
 3. Use EARS syntax (WHEN/WHILE/IF-THEN) for Functional Requirements to ensure they are unambiguous.
 4. Prepare the Architecture Hand-off packet in `BRIEF.md` for the Solution Architect.

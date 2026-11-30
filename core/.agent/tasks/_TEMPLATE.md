@@ -32,7 +32,8 @@ done:
 <!-- Walk EVERY item BEFORE designing and tick it: when the answer is known (from docs or the human), or when it does not apply —
      then tick it too and add "n/a: <why>" after it (e.g. "- [x] Integrations — n/a: no external calls"). An unticked box blocks verify. Add task-specific items as needed;
      removing a standard one only warns.
-     Unknown + blocking → ask the human ONE batch and stop until answered. Unknown + low-risk → "ASSUMPTION: …" line;
+     Unknown + blocking → ask the human one round and stop until answered; open another round when they say "add more" or an answer
+     raises a new unknown (.agent/rules/core/questions.md), continuing the numbering and never re-asking an answered row. Unknown + low-risk → "ASSUMPTION: …" line;
      only a human turns it into "CONFIRMED: <answer> (who, date)" — finish is blocked while any ASSUMPTION is open here or in checked plugin docs. -->
 - [ ] Actor & permission — who, which role, what if unauthorized
 - [ ] Data & validation — fields, types, required, limits, uniqueness, defaults

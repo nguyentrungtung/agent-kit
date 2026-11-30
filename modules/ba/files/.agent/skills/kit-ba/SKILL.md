@@ -24,8 +24,9 @@ human is available (step 5) — never on silent guesses. Technique: with module 
 
 **Protocol (every new project / epic / vague request):**
 1. Read context first (step 1) and cross out what the docs/code already answer — never ask what you can read.
-2. Ask **ONE batch of 3–6 questions** (fewer than 3 only for a one-story change; more than 6 → next round). Pick them from the
-   **6 dimensions** below, highest risk of building the wrong thing first. Cover at least dimensions **A, B, C** in the first round.
+2. Ask ONE round of **`questions_per_round`** questions (`.agent/project.yaml`, default 6) — rounds, numbering and the
+   "add more" trigger are in `.agent/rules/core/questions.md`. Pick them from the **6 dimensions** below, highest risk of
+   building the wrong thing first; cover at least **A, B, C** in round 1. Further rounds are normal, not a failure.
 3. Each question: numbered, **closed** (options a/b/c or a number), with **your recommended answer** and why in ≤ 1 line —
    the human may reply "1a 2 ok 3c". Open questions only for goals.
 4. Record every Q and A in `docs/ba/BRIEF.md` › *Clarifications Q&A* (who, date). Unanswered + blocking → stop and wait.
@@ -34,7 +35,9 @@ human is available (step 5) — never on silent guesses. Technique: with module 
    created from the 0.11 template (`template: 2`; older in-flight tasks are exempt) until a human rewrites each one as `CONFIRMED: <answer> (who, date)`.
    The scan only detects ASSUMPTION markers still present: it does not check CONFIRMED entries, who wrote them or their date — a deleted or
    self-rewritten marker passes, so the human review of the PR is what really confirms an assumption.
-6. Repeat a round after modelling (step 4) if new unknowns appear (exceptions, states, rules).
+6. Open the next round whenever the human says "hỏi tiếp" / "add more", or modelling (step 4) turns up new unknowns
+   (exceptions, states, rules), or a dimension is still untouched. Continue the numbering, fill the `Vòng` column, and
+   never re-ask a row that already has an answer — `.agent/rules/core/questions.md`.
 
 | Dim | Ask about | Example questions (adapt to the domain — do not copy) |
 |---|---|---|

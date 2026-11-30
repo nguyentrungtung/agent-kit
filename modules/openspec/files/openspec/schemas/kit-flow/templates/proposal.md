@@ -8,7 +8,7 @@
 
 ## Clarifications
 <!-- Resolve ambiguity BEFORE specs: actors/permissions, data/validation, edge & error cases, volumes/NFR numbers, integrations, out of scope.
-     Ask the human ONE batch. A blocking question without an answer = stop. Non-blocking guesses are written as ASSUMPTION:. -->
+     Ask the human one round; open another when they ask or an answer opens a new unknown (.agent/rules/core/questions.md). A blocking question without an answer = stop. Non-blocking guesses are written as ASSUMPTION:. -->
 | # | Question | Answer | Who / date |
 |---|---|---|---|
 | 1 | | | |
