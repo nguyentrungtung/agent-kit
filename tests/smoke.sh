@@ -6,6 +6,7 @@ set -euo pipefail
 KIT="$(cd "$(dirname "$0")/.." && pwd)/kit"
 WORK="${1:-$(mktemp -d)}"; mkdir -p "$WORK"; WORK="$(cd "$WORK" && pwd)"
 export GIT_AUTHOR_NAME=kit GIT_AUTHOR_EMAIL=kit@example.invalid GIT_COMMITTER_NAME=kit GIT_COMMITTER_EMAIL=kit@example.invalid
+export KIT_HARNESS_DETECT=repo   # --harness auto must not depend on which agent CLIs this machine has
 JOBS="${KIT_TEST_JOBS:-4}"; case "$JOBS" in ''|*[!0-9]*) JOBS=4 ;; esac; [ "$JOBS" -ge 1 ] || JOBS=1
 fail=0; n=0
 
@@ -16,17 +17,23 @@ case_() { # case_ <name> <preset> <setup-commands>
   rm -rf "$d"
   mkdir -p "$d" && (cd "$d" && eval "$setup") || { echo "  FAIL setup ($name)"; fail=$((fail+1)); return 1; }
   printf '\n== %s (preset %s)\n' "$name" "$preset"
-  if ! "$KIT" init "$d" --preset "$preset" --yes --no-deps --no-setup --no-tools >"$d.log" 2>&1; then echo "  FAIL kit init (see $d.log)"; fail=$((fail+1)); return; fi
+  if ! "$KIT" init "$d" --preset "$preset" --harness all --ci auto --yes --no-deps --no-setup --no-tools >"$d.log" 2>&1; then echo "  FAIL kit init (see $d.log)"; fail=$((fail+1)); return; fi
   n=$((n+1))
   check "project.yaml has commands"        "grep -q '^cmd_lint:' '$d/.agent/project.yaml'"
   check "AGENTS.md playbooks rendered"      "grep -q '^- \`kit-task\`' '$d/AGENTS.md'"
-  check "skills canonical + claude links"   "[ -f '$d/.agent/skills/kit-task/SKILL.md' ] && [ -L '$d/.claude/skills/kit-task' ]"
+  check "skills canonical + all harnesses" "[ -f '$d/.agent/skills/kit-task/SKILL.md' ] && [ -L '$d/.claude/skills/kit-task' ] && [ -L '$d/.agents/skills' ] && grep -q AGENTS.md '$d/.gemini/settings.json'"
   check "claude imports root AGENTS.md"     "grep -q '^@\.\./AGENTS\.md' '$d/.claude/CLAUDE.md'"
-  check "clean root layout"                 "[ ! -e '$d/.agents' ] && [ ! -e '$d/.gemini' ] && [ ! -e '$d/.githooks' ] && [ ! -e '$d/CLAUDE.md' ] && [ ! -e '$d/GLOSSARY.md' ]"
+  check "clean root layout"                 "[ ! -e '$d/.githooks' ] && [ ! -e '$d/CLAUDE.md' ] && [ ! -e '$d/GLOSSARY.md' ]"
   check "manifest written"                  "[ -s '$d/.agent/kit.manifest' ]"
   check "scripts parse"                     "for f in '$d'/.agent/scripts/* '$d'/.agent/hooks/*.sh '$d'/.agent/githooks/*; do bash -n \"\$f\" || exit 1; done"
   check "no unresolved placeholders"        "! grep -rl '{{[A-Z_]*}}' '$d/.agent/project.yaml' '$d/AGENTS.md' '$d/.github/workflows' 2>/dev/null | grep -q ."
   check "ci has runtime setup"              "! grep -q '@@SETUP@@' '$d/.github/workflows/ci.yml'"
+  if [ -f "$d/compose.yaml" ]; then
+    check "compose profile overlays generated" "[ -f '$d/compose/compose.dev.yaml' ] && [ -f '$d/compose/compose.staging.yaml' ] && [ -f '$d/compose/compose.prod.yaml' ] && [ -f '$d/compose/.env.prod.example' ]"
+    if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+      check "compose profiles validate (dev/staging/prod)" "(cd '$d' && .agent/scripts/kit-compose --env dev config -q && .agent/scripts/kit-compose --env staging config -q && .agent/scripts/kit-compose --env prod config -q)"
+    fi
+  fi
   check "kit-trace clean on fresh install"  "(cd '$d' && .agent/scripts/kit-trace >/dev/null 2>&1)"
 }
 
@@ -94,6 +101,16 @@ d="$WORK/harness-opt"; rm -rf "$d"; mkdir -p "$d"; (cd "$d" && touch app.py)
 "$KIT" init "$d" --harness gemini,codex,antigravity --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
 check "multi-harness wires gemini context" "grep -q AGENTS.md '$d/.gemini/settings.json'"
 check "multi-harness wires codex/antigravity skills" "[ -L '$d/.agents/skills' ]"
+check "non-claude harness skips .claude/" "[ ! -e '$d/.claude' ]"
+
+d="$WORK/harness-claude"; rm -rf "$d"; mkdir -p "$d"; (cd "$d" && touch app.py)
+"$KIT" init "$d" --harness claude --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
+check "claude-only skips .agents/ and .gemini/" "[ -L '$d/.claude/skills/kit-task' ] && [ ! -e '$d/.agents' ] && [ ! -e '$d/.gemini' ]"
+check "ci off by default (--ci none)" "[ ! -e '$d/.github' ] && [ ! -e '$d/.gitlab' ] && [ ! -e '$d/.gitlab-ci.kit.yml' ]"
+
+d="$WORK/clean-root-data"; rm -rf "$d"; mkdir -p "$d"; (cd "$d" && touch app.py)
+"$KIT" init "$d" --preset data --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
+check "default clean-root data preset keeps only .agent/ (+ AGENTS.md) at root" "[ -d '$d/.agent' ] && [ -f '$d/AGENTS.md' ] && [ ! -e '$d/.claude' ] && [ ! -e '$d/.agents' ] && [ ! -e '$d/.gemini' ] && [ ! -e '$d/.mcp.json' ] && [ ! -e '$d/openspec' ] && [ ! -e '$d/.codegraph' ]"
 
 printf '\n%d project(s) installed, %d failure(s) — workdir %s\n' "$n" "$fail" "$WORK"
 [ $fail -eq 0 ]

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # agent-kit pre-commit: protected-branch guard, secrets/forbidden files, large files, quick lint
 source "$(git rev-parse --show-toplevel)/.agent/scripts/lib.sh"
+audit_gate pre-commit   # refusals land in .agent/local/audit.jsonl (kit-audit)
 cd "$KIT_ROOT"
 
 branch="$(current_branch)"

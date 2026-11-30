@@ -7,7 +7,8 @@ description: Plan requirements into executable work — group deliverables (and 
 ## 1. Read
 `PROJECT.md` (goals), existing architecture/spec docs (`AGENTS.md §1b`, `docs/README.md`) + ADRs,
 `kit-task list`, `STATE.md`. Run any installed upstream analysis plugins first if requirements/architecture have open gaps.
-Gate before planning: `.agent/scripts/kit-trace` has 0 errors, and `kit-trace assumptions` is shown to the human — every
+Gate before planning: `.agent/context/PROJECT.md` has no `TODO` (else **kit-inception** for a new project, **kit-onboard** for existing code),
+`.agent/scripts/kit-trace` has 0 errors, and `kit-trace assumptions` is shown to the human — every
 assumption that changes scope is CONFIRMED first (plans built on guesses multiply the error into every task).
 
 ## 2. Milestones

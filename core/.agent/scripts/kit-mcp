@@ -72,7 +72,11 @@ cmd_status() {
   [ -z "$targets" ] || info "targets:$targets"
   local unsynced=0 har
   har="$(sed -n 's/^harnesses:[[:space:]]*//p' "$KIT_DIR/kit.lock" 2>/dev/null | head -n1 | tr -d ' \r')"
-  if { [ "$har" = all ] || [[ ",${har:-claude}," == *",claude,"* ]]; } && { [ ! -f "$KIT_ROOT/.mcp.json" ] || ! jq -e --argjson s "$srvs" '(.mcpServers // {}) as $m | ($s | keys) | all(.[]; $m[.] != null)' "$KIT_ROOT/.mcp.json" >/dev/null 2>&1; }; then
+  har="${har:-claude}"
+  if { [ "$har" = all ] || [[ ",$har," == *",claude,"* ]]; } && { [ ! -f "$KIT_ROOT/.mcp.json" ] || ! jq -e --argjson s "$srvs" '(.mcpServers // {}) as $m | ($s | keys) | all(.[]; $m[.] != null)' "$KIT_ROOT/.mcp.json" >/dev/null 2>&1; }; then
+    unsynced=1
+  fi
+  if { [ "$har" = all ] || [[ ",$har," == *",gemini,"* ]]; } && { [ ! -f "$KIT_ROOT/.gemini/settings.json" ] || ! jq -e --argjson s "$srvs" '(.mcpServers // {}) as $m | ($s | keys) | all(.[]; $m[.] != null)' "$KIT_ROOT/.gemini/settings.json" >/dev/null 2>&1; }; then
     unsynced=1
   fi
   [ $unsynced -eq 0 ] || info "run .agent/scripts/kit-mcp sync to sync enabled MCP servers into harness config"

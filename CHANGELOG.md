@@ -1,0 +1,162 @@
+# Changelog — agent-kit
+
+Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
+
+## 0.21.0 — Mỗi môi trường là một Compose project riêng (ADR-0001)
+
+> **Lưu ý nâng cấp:**
+> - `kit-compose` giờ truyền `-p <project>`: **dev giữ tên trần**, `staging`/`prod` thành `<project>-staging` / `<project>-prod`.
+>   Trước đây cả ba dùng chung một project, nên `--env staging up` **stop + recreate container của dev** và dùng chung named volume với dev.
+> - **dev không cần migrate** — tên không đổi. `docker compose` gõ tay ở gốc repo đọc `name:` của base nên ra **đúng tên project đó**,
+>   không sinh stack thứ hai; nhưng đó chỉ là chuyện tên: `build:`, `ports:` và mount nằm ở overlay dev mà `docker compose` trần không gộp,
+>   nên **vẫn chạy dev bằng `kit-run up` / `kit-compose --env dev`**.
+>   Nếu bạn từng chạy `--env staging|prod` trên project dùng chung thì nên `docker compose -p <project> down` một lần trước khi dùng tên mới,
+>   nếu không sẽ tồn tại hai stack.
+> - Tên project đọc từ `compose_project:` trong `.agent/project.yaml`, để trống thì lấy slug của `name:` — **đổi `name:` là stack đổi tên theo**.
+>   Docker không tự migrate: `kit-compose` nhớ tên đã dùng ở `.agent/local/compose-project.<env>` và in sẵn lệnh `docker compose -p <tên-cũ> down`;
+>   `kit-doctor` cũng báo. `kit upgrade` thêm key `compose_project:` (để trống) vào `project.yaml`.
+> - `kit-compose project` in ra tên project đang hiệu lực; `kit-compose profiles` thêm cột `project=`.
+
+- Quyết định và các phương án đã cân nhắc: **`docs/adr/0001-compose-project-name-per-environment.md`** (`-p` ở wrapper thay vì `name:` trong overlay —
+  `-p` thắng mọi `name:` trong file nên đúng cả với repo mang compose sẵn có, với môi trường không có overlay, và dự án đã cài nhận fix qua
+  `kit upgrade` mà không phải sửa file compose nào).
+- **Nhật ký (`.agent/local/audit.jsonl`) che thêm 3 dạng secret không có `=`/`:` sau tên key:** cờ CLI tách bằng dấu cách
+  (`mysql --password 'my db pass'`), `curl -u user:pass`, và tham số định danh (`aws configure set aws_secret_access_key 'AB CD EF'`).
+  Chỉ nhận định danh **có `_` hoặc `-`**, nên `docker run -u 1000`, `kubectl get secret my-secret` và chữ "secret" trong câu văn giữ nguyên.
+
+## 0.20.1 — Sửa theo review: giữ file người dùng đã sửa, che secret trong nhật ký, thống nhất phát hiện layout compose
+
+> **Lưu ý nâng cấp:**
+> - `kit init --local` **không còn sửa** `.claude/settings.json` nếu file đó đã được git theo dõi (`--local` hứa `git status` sạch, mà
+>   `.git/info/exclude` không ẩn được file đã tracked). Kit in ra hướng dẫn merge tay; muốn có runtime hook của Claude Code thì cài lại không dùng `--local`.
+> - Tắt một harness (`--harness none` …) giờ **chỉ xoá file còn y nguyên bản của kit**. File bạn đã sửa được giữ lại và liệt kê để tự xoá.
+> - Khi repo có **nhiều Compose project độc lập** (ví dụ `compose.yaml` ở root và `platform/compose/core.yml`), `kit init` không còn đoán:
+>   `compose_base` để trống kèm thông báo, bạn tự khai `compose_dir` / `compose_base` cho đúng một stack. File compose trong `tests/`,
+>   `examples/`, `fixtures/`, `docs/` … không còn bị nhận vào `compose_base`.
+> - `.agent/scripts/kit-compose --env dev` giờ tự nhận `compose.override.yaml` khi chưa khai `compose_override_dev` (đúng như `docker compose` vẫn làm);
+>   `staging`/`prod` **không** kế thừa file này.
+> - `require_project_context: true` giờ chặn task feature/fix cả khi `.agent/context/PROJECT.md` **không tồn tại** (trước đây chỉ chặn khi còn `TODO`).
+> - `modules/openspec/setup.sh` báo lỗi khi `harnesses:` trong `kit.lock` không có harness nào được hỗ trợ; chỉ `harnesses: none` mới là bỏ qua có chủ ý.
+> - `kit-doctor` báo ✗ khi dự án `--local` mất các dòng loại trừ trong `.git/info/exclude` (trước đây luôn báo OK).
+
+- **An toàn file người dùng:** `kit upgrade`/`kit init` khi tắt harness chỉ xoá `.claude/*` khi so khớp **toàn bộ nội dung** với bản kit ship
+  (trước đây một câu văn của kit trong `stack-*.md`, hoặc hình dạng `settings.json`, cũng đủ để xoá file đã có rule riêng của bạn).
+- **Nhật ký (`.agent/local/audit.jsonl`):**
+  - Secret trong ngoặc kép có dấu cách giờ bị che toàn bộ (`PASSWORD='hunter two three'`, `psql "password=my long secret"` — trước đây lọt nguyên văn);
+    metadata bình thường của lệnh vẫn giữ.
+  - `guard-bash` hỏi người cả khi agent ghi/xoá nhật ký bằng interpreter (`python3 -c …write_text()`, `node -e …writeFileSync`), xét theo từng
+    đoạn pipeline nên đọc nhật ký (`tail audit.jsonl | python3 -m json.tool`, `cat`, `jq`, `kit-audit`) vẫn tự do.
+- **Phát hiện layout Compose dùng chung một nguồn sự thật** (`kit-compose profiles`): `kit-ops-lint` và `kit-adopt-scan` không còn giữ bản sao hẹp hơn,
+  nên overlay nằm dưới `compose_dir` đã khai, hoặc base `compose.yaml` tự phát hiện, không còn bị bỏ qua / báo thiếu sai.
+- **`kit.lock`:** chạy lại `kit init` trên dự án đã có `project.yaml` giờ vẫn ghi `harnesses:` đã chọn, nên `kit upgrade` sau đó không xoá adapter vừa cài.
+- **Lệnh & gate:**
+  - `kit-board --json --timeline TASK-NNN` trả JSON (trước đây mất `--json` nếu đặt trước `--timeline`).
+  - `kit-adr` ghi/đọc `decided_by:` như một YAML scalar — tên có `#` không còn bị cắt.
+  - `kit-doctor` không còn tách `&&` bên trong tham số đã trích dẫn (`bash -c 'true && true'` không còn bị báo thiếu lệnh).
+  - `kit-daily` phân biệt "đọc nhật ký lỗi" với "0 sự kiện"; `kit-context` nói rõ khi danh sách việc chờ người bị cắt ở 8 dòng;
+    `kit-questions --state` không còn chết vì SIGPIPE trước khi ghi `STATE.md`.
+  - `session-start` đọc `source` bằng JSON parser (JSON có newline không còn bị ghi nhầm thành `startup`).
+  - `kit-task start --worktree` mang `PROJECT.md` đã điền (chưa commit) sang worktree mới.
+  - `kit-dq cite` xét trọn một list item (citation xuống dòng vẫn hợp lệ) và nhận cả bullet `+` lẫn `1)`; `kit-dq query` băm đúng bản SQL vừa chạy.
+  - `kit-task verify` (module `data`) kiểm lại báo cáo phân tích khi query được trích dẫn thay đổi, không chỉ khi file báo cáo đổi.
+  - Plugin doctor của `devops` báo rõ khi thiếu CLI `docker compose` thay vì im lặng.
+
+## 0.20.0 — Harness tự nhận diện, phân tích đề bài cho dự án mới, người quyết + nhật ký agent, preset data dùng được ngay
+
+> **Lưu ý nâng cấp:** dự án cài mới có gate `require_project_context: true` — `kit-task start` từ chối task feature/fix khi `.agent/context/PROJECT.md`
+> còn `TODO` (chạy `kit-inception` hoặc `kit-onboard` trước; task `docs`/`chore` không bị chặn). `kit upgrade` thêm key này với giá trị `false`, nên việc đang dở không bị chặn.
+> Mặc định `--harness` đổi sang `auto`.
+> Gate thứ hai `require_human_decisions: true` (dự án nâng cấp nhận `false`): `kit-task verify` đánh trượt ADR mà task đổi sang `accepted`/`rejected` nhưng thiếu `decided_by:`.
+> Template ADR có thêm `decided_by:` và `decided:`. `audit_log: true` bật nhật ký cục bộ `.agent/local/audit.jsonl`.
+
+- **Playbook `kit-inception` (core, mọi preset):** dự án mới đi từ ý tưởng → một lượt câu hỏi đóng có đáp án đề xuất → `PROJECT.md` (mục tiêu đo được, phạm vi không làm, câu hỏi mở), `GLOSSARY`, ADR cho lựa chọn khó đảo ngược → bàn giao `kit-ba` / `kit-sa` / `kit-data` / `kit-plan` (cái nào đang cài). `AGENTS.md` §0, "Next steps" của `kit init`, `kit-plan`, `kit-doctor` đều trỏ tới nó.
+- **Playbook `kit-analysis` (module `data`):** câu hỏi → định nghĩa metric (catalog) → giả thuyết → query chỉ-đọc ở `analysis/<topic>/` → báo cáo `docs/data/analysis/` (`kit-new analysis "<câu hỏi>"`). Chống bịa số: `kit-dq query` lưu kết quả kèm sha256 của query (từ chối lệnh ghi và kết quả dài hơn `analysis_max_rows`, mặc định 200 — chỉ số tổng hợp); `kit-dq cite` bắt mỗi bullet dưới `## Findings` trích ≥ 1 query tồn tại, đã chạy và chưa sửa sau khi chạy. `kit-task verify` chạy `cite` trên các báo cáo phân tích mà task thay đổi.
+- **Người quyết, agent đề xuất:**
+  - Hook (`guard-files`, `guard-bash`) hỏi người khi agent định tự ghi `CONFIRMED:` hoặc đổi ADR sang `accepted`/`rejected`, qua Edit/Write/MultiEdit hay shell (`sed -i`, `>`, `perl -i` …), và khi gọi `kit-adr accept|reject` dưới bất kỳ dạng nào.
+  - Lệnh mới **`kit-adr list|accept|reject`** (người chạy) ghi `status`, `decided_by` (mặc định `git user.name`), `decided`, ghi chú tuỳ chọn, cập nhật DECISIONS.md và ghi sự kiện `adr`.
+  - `kit-task verify` có gate "decisions" và cảnh báo ADR của task còn `proposed`.
+  - Playbook `kit-adr` và `rules/core/workflow.md` viết lại theo quy tắc này.
+- **`kit-questions`:** gom mọi việc chờ người (câu hỏi §2 chưa trả lời, `ASSUMPTION:` chưa xác nhận trong task và `docs/`, ADR `proposed`) từ mọi task đang mở trên mọi nhánh. Với task đang làm, phần chưa commit cũng được tính, kể cả trong worktree riêng.
+  - `--state` ghi vào `STATE.md` giữa marker và giữ dòng người tự viết; `--check` trả exit 1 khi còn việc mở; `--json`.
+  - `kit-context` (đầu phiên) in mục "WAITING FOR THE HUMAN"; `kit-handoff` chạy `--state`.
+- **Nhật ký agent `.agent/local/audit.jsonl`** (git-ignore, mọi worktree ghi chung vào log của worktree chính, che giá trị giống secret, cắt giá trị dài, xoay vòng ở 2 MB) ghi các sự kiện:
+  - lệnh bị chặn / phải hỏi người (`blocked` / `asked`);
+  - git hook từ chối commit/push (`gate_blocked`, mọi harness);
+  - gate `require_project_context`;
+  - file agent sửa (`edited`), file check fail, stop gate chặn, phiên agent bắt đầu;
+  - các bước `kit-task` (new / start / checkpoint / rollback / review / verify pass-fail / finish / merged / revert / abandon);
+  - quyết định ADR.
+- **`kit-audit`** đọc nhật ký:
+  - lọc theo `--task` / `--event` / `--since` / `--last`, hoặc `--json`;
+  - `summary` đếm theo loại và theo task;
+  - `timeline TASK-NNN` (= `kit-board --timeline`) gộp progress log, restore point, commit trên nhánh task và sự kiện audit theo thời gian, gom các lần sửa file liên tiếp thành một dòng.
+  - `kit-daily` thêm mục "Guardrails & decisions": chỉ số đếm và quyết định ADR, không có lệnh hay đường dẫn.
+- **`kit-doctor`** không còn báo "PROJECT.md still has TODOs" chỉ vì comment của template có chữ TODO.
+- **`--harness auto` là mặc định** (thay cho `none` của bản đang phát triển và `all` của 0.19.0): nhận harness mà repo đã có (`.claude/`, `CLAUDE.md`, `.gemini/`, `GEMINI.md`, `.codex/`, `.agents/rules/`) hoặc CLI có trên PATH (`claude`, `gemini`, `codex`; `KIT_HARNESS_DETECT=repo` để bỏ qua PATH); không thấy gì → `none`. `kit upgrade --harness auto` thêm adapter cho dự án đã cài. `kit doctor` cảnh báo khi Claude Code / Gemini CLI có trên máy mà dự án thiếu adapter.
+- **Preset:** `data` = `data`; `platform` = `devops security eng-skills`; `minimal` = chỉ core; `codegraph` không còn nằm trong preset nào (thêm bằng `--modules`/`kit add codegraph`). README cập nhật theo, và `regressions.sh` so bảng preset trong README với `kit list`.
+- **Preset `data` không còn trỏ vào lệnh không tồn tại:** `kit-data`, `kit-da`, agent `data-engineer`, `rules/data/governance.md`, `data-deploy.md` và `release.md` chỉ nhắc `kit-new change`, `mp-grilling`, `docs/ba/`, `PII-REGISTER.md`, `kit-sec-scan`, `kit-new runbook` kèm điều kiện "when the … plugin is installed", và nêu cách làm khi thiếu plugin (task + `docs/data/` mang scope/AC; PII ghi trong data contract).
+- **`kit add openspec` mang theo schema của module đã cài** (ví dụ `data-flow` của `data`) — trước đây chỉ có `kit-flow`.
+- **`kit init --yes` không còn `pip install` vào Python toàn cục:** dev deps qua pip (stack `python`, `dbt`, framework `airflow`/`pyspark`) chỉ cài khi đang ở trong virtualenv; ngoài venv thì bỏ qua và in lệnh để chạy sau.
+- **Siết guardrail (rà soát trước phát hành):**
+  - `kit-dq` chỉ chạy **một** câu lệnh: `;` được kiểm trên SQL thô, nên cú pháp quote riêng của từng dialect (MySQL/Spark `` ` ``, Postgres `$$`, T-SQL `[…]`) không còn giấu được câu lệnh ghi thứ hai. Một `;` nằm trong string literal cũng bị từ chối. Comment `/* … */` và `''` trong string được chấp nhận.
+  - `guard-files` so cả dòng chứa `CONFIRMED:`: đổi câu trả lời, hoặc đổi câu hỏi mà câu trả lời đó trả lời, đều phải hỏi người; dời dòng, tick checkbox, căn lại bảng thì không.
+  - `guard-bash` hỏi cả khi ghi qua `perl -0pi` / `-p -i`, `sed -n -i`, `[g]awk -i inplace`, `| sponge`, `dd of=`, và với mọi lời gọi `kit-adr` không phải `list` / `--help` (kể cả có quote hay wrapper). Đọc file (`cat` / `ls` / `grep` …/kit-adr) và `2>/dev/null`, `2>&1` không còn bị hỏi.
+  - Lệnh `.agent/scripts/kit-…` có tham số trong quote lại được tin cậy như trước. Trước đó `kit-new adr "… .env …"` bị chặn và `kit-task checkpoint "deploy …"` bị hỏi, vì biến `$1` bị reset.
+  - Status ADR viết có quote (`status: "accepted"`) vẫn được tính là một quyết định ở hook, `kit-task verify`, `kit-questions` và `kit-adr`.
+  - Nhật ký `.agent/local/audit.jsonl`: agent không được Edit/Write; xoá, cắt cụt hay ghi đè từ shell phải hỏi người.
+  - `kit-task finish` chạy được với `--local` (khi `.agent/` nằm trong `.git/info/exclude`).
+  - Trên repo không có remote, `kit init` giữ gitflow khi develop chỉ chậm hơn main do một lần merge release/hotfix `--no-ff`; chỉ commit làm thẳng trên main mới bị coi là develop đã cũ.
+  - `kit-adr` ghi đúng cột Status trong DECISIONS.md khi title có `|`. `kit-dq cite` không còn nhận nhầm `docs/data/analysis/x.sql` là `analysis/x.sql`.
+  - `kit-audit` / `kit-adr` báo lỗi rõ khi option thiếu giá trị; `kit-audit timeline` vẫn hiện commit của task đã merge và xoá nhánh (qua tag `kit/<id>/merged`); log xoay vòng dưới khoá.
+  - `kit-dq cite` và `kit-questions` bỏ qua nội dung trong fenced code block; `kit-dq cite` nhận tiêu đề `## 1. Findings`.
+- **Test:** `regressions.sh` quét mọi playbook/rule/checklist đã cài của preset `data`, `platform`, `minimal` — mọi `.agent/scripts/…`, `kit-new <kind>`, `kit-…`/`mp-…` phải tồn tại hoặc nằm trên dòng/mục có điều kiện.
+
+## 0.19.0 — Model-Agnostic Defaults, Lean DE Preset, CI Opt-In & Compose Profiles
+- **Model-agnostic mặc định:** `kit init` đổi mặc định `--harness` sang `all` (kèm chọn trong menu tương tác, kiểm tra hợp lệ `--harness`, không cài `.claude/` khi không chọn `claude`, xử lý đúng `harnesses: none` trong `openspec` và `kit-mcp`). Cảnh báo rõ khi tạo nhiều thư mục harness ở root.
+- **CI/CD mặc định tắt (`--ci none|auto`):** mặc định `none` giữ sạch repo khỏi workflow/template CI sinh thêm mà vẫn giữ `git_provider` cho `kit-task`; truyền `--ci auto` để bật.
+- **Preset `data` tinh gọn cho DE:** chỉ cài `data`, `openspec`, `codegraph` (bỏ `ba`, `sa`, `devops`, `security`, `eng-skills` thiên về app/software).
+- **Cải tiến `kit-adopt-scan` / `kit-migrate` / `kit-onboard`:** bổ sung §10 kiểm tra trùng lặp (`Overwrite/Keep · Merge all · Kit-only`), audit độ tươi của docs so với codebase, và bước hỏi xác nhận trước khi xoá cấu trúc cũ.
+- **Docker Compose theo Profile (`kit-compose`):** hỗ trợ cơ chế `base` + overlay `dev`/`staging`/`prod` (giống `application-{profile}.yml` của Spring) cho cả single-file Web (`compose.yaml` + `compose/compose.{dev,staging,prod}.yaml`) lẫn multi-base DE (`compose_dir`, `compose_base` trong `project.yaml`). Kèm whitelist `.env.*.example`, guard hook hỏi duyệt khi đụng `staging`/`prod`, và `kit-ops-lint` kiểm tra `config` đủ 3 profile + env key parity.
+- **Tài liệu:** rút gọn `README.md` theo nhóm trọng tâm và tách lịch sử nâng cấp sang `CHANGELOG.md`.
+
+## 0.18.0 — Core-Plugin Decoupling, Unified MCP & Parallel Execution
+- **Tách lõi khỏi plugin (`core/` vs `modules/`):** `core/` không còn phụ thuộc cứng vào module tuỳ chọn. Mỗi module tự khai báo qua extension slots trong `.agent/plugins/<module>/` (`tools.tsv`, `doctor.sh`, `task.sh`, `context.sh`, `new-*.sh`, `ci-*.sh`, `claude-permissions.json`, `guard-files.rules`, `trace-paths`, `mcp.json`, `agent-summary.md`).
+- **Dynamic `AGENTS.md`:** `kit init`, `kit add`, `kit upgrade` tự render mục plugin và playbook đang bật vào `AGENTS.md` theo đúng danh sách module đã cài (cài tối thiểu `--modules none` sẽ không còn nhắc tới skill/lệnh không tồn tại).
+- **Unified MCP Registry:** chuẩn hoá khai báo MCP vào `.agent/mcp.json` và quản lý đồng bộ sang harness (`.mcp.json`, `.gemini/settings.json`) qua `.agent/scripts/kit-mcp status|sync`.
+- **Thực thi song song:** thêm `kit-board --ready` (lọc task hết phụ thuộc, sẵn sàng chạy song song), playbook `kit-parallel`, và test runner song song `tests/run-all.sh`.
+
+## 0.17.0 — Clean Root Layout & Multi-Harness
+- **Làm sạch thư mục gốc dự án:** gom toàn bộ file nội bộ của kit vào `.agent/` (`.agent/githooks/`, `.agent/skills/`, `.agent/config/`, `.agent/context/agents/`) và `.claude/` (`.claude/CLAUDE.md` import `@../AGENTS.md`, `docs/GLOSSARY.md`). `kit upgrade` tự động di chuyển bố cục cũ từ bản < 0.17 và không tạo `.kit-new` giả.
+- **Hỗ trợ đa harness (`--harness`):** cấu hình đồng bộ cho `claude`, `gemini` (`.gemini/settings.json`), `codex` / `antigravity` (`.agents/skills`, `.agents/rules/`), `dsh`, hoặc `all`.
+
+## 0.16.0 — Vòng phản hồi nhanh (Inner-loop Hooks)
+- Thêm hook `PostToolUse` (`.agent/hooks/post-edit.sh`) kiểm tra từng file ngay khi agent sửa; `kit upgrade` gộp hook vào `.claude/settings.json` và thêm khoá `check_file_<đuôi>` trống (in gợi ý — điền theo công cụ của dự án; dự án mới nhận sẵn giá trị mặc định).
+- Thêm bước `test_fast` (`cmd_test_fast`, trống = bỏ qua); dự án mới có `stop_checks: format_check lint test_fast`, dự án nâng cấp giữ giá trị cũ; thêm `stop_repeat_max` (mặc định `3`).
+- Sub-agent `code-reviewer`, `qa-engineer`, `data-engineer`, `devops-engineer` dùng `model: inherit` thay vì ghim `sonnet`.
+- `kit-task new --help` in hướng dẫn dùng thay vì tạo nhầm file task.
+
+## 0.15.0 — Deploy an toàn
+- Không có gate mới.
+- Module `data` thêm `.agent/checklists/data-deploy.md` (ngưỡng rollback, tạm dừng lịch, baseline, đối soát trước/sau).
+- Mẫu runbook (module `devops`) thêm mục **Prerequisites and access** và **Stop and roll back when**; `release.md` yêu cầu chốt ngưỡng rollback trước khi deploy.
+
+## 0.14.0 — Gitflow Guard & Nhánh chuẩn
+- CI (`kit-ci guard`) kiểm tên nhánh theo `<type>/<TASK-NNN>-<kebab-case>` và hướng merge (vào `main` chỉ từ `release/*`, `hotfix/*`).
+- Thêm loại nhánh `bugfix/`, `feat/`, `ci/`, `perf/`…; thêm `staging_branch`, `branch_types`, `branch_max_len` vào `project.yaml`.
+- Project nâng cấp nhận `gitflow_enforce: warn` (cảnh báo) để tránh làm kẹt nhánh đang mở; project mới mặc định `block`. Nhánh từ bot (Dependabot, Renovate, nút Revert) được miễn qua `branch_exempt_regex`.
+
+## 0.13.0 — Áp dụng vào repo có sẵn (`--mode existing`)
+- `kit init` trên repo đã có commit mặc định chạy chế độ `--mode existing` (`--mode new` để cài đầy đủ) và lưu `mode:` vào `kit.lock`.
+- `kit upgrade` nhớ lệnh kit đã sinh trong `.agent/kit.cmds`: `cmd_*` chưa chỉnh sửa sẽ cập nhật theo kit mới, `cmd_*` đã sửa được giữ nguyên.
+- Thêm `kit upgrade --mode existing`, playbook `kit-migrate` và `.agent/scripts/kit-adopt-scan`.
+
+## 0.12.0 — Hỗ trợ GitLab & Tích hợp hook manager có sẵn
+- Tự nhận Git host (`--provider github|gitlab|none|auto`), hỗ trợ `.gitlab-ci.yml` / `.gitlab-ci.kit.yml`, MR/issue templates, `glab mr create`, và `kit-task sync` / `pull` với `GITLAB_TOKEN`.
+- Tách logic CI chung vào `.agent/scripts/kit-ci` để GitHub Actions và GitLab CI dùng chung một bộ luật.
+- Hỗ trợ `--hooks auto|kit|keep` (giữ Husky, lefthook, pre-commit framework và chain qua `.agent/scripts/kit-hook`).
+- Tách module `perf` khỏi `devops`. Repo có sẵn chưa có `develop` mặc định dùng trunk-based.
+
+## 0.11.0 — Anti-drift Gates & Traceability
+- Thêm versioning cho task (`template: 2` trong frontmatter) để không làm kẹt task đang làm dở trước nâng cấp.
+- Thêm `.agent/scripts/kit-trace` (bắt id UC/US/BR/FR/ADR bị bịa, story thiếu AC, `ASSUMPTION:` chưa thành `CONFIRMED:`).
+- Chuyển skeleton framework sang `.agent/stack/<stack>/skeletons/<framework>/`.

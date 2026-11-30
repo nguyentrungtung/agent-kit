@@ -1,1 +1,1 @@
-- **Data engineering (`data`):** Pipelines, contracts, data quality (`dq/`) and catalog in `docs/data/` (`kit-data`, `kit-da`, `kit-catalog`, `kit-new contract`).
+- **Data engineering (`data`):** Pipelines, contracts, data quality (`dq/`) and catalog in `docs/data/` (`kit-data`, `kit-da`, `kit-catalog`, `kit-new contract`). Analysis: `kit-analysis` — every finding in `docs/data/analysis/` cites a saved query (`kit-dq query` / `kit-dq cite`, checked by `kit-task verify`).

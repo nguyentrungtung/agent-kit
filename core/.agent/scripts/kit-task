@@ -119,8 +119,26 @@ cmd_new() {
     if grep -qE '^- \[ \] Actor' "$f"; then warn "your .agent/tasks/_TEMPLATE.md predates 0.11 — merge .agent/tasks/_TEMPLATE.md.kit-new into it (checklist added to $id for now)"
     else warn "your .agent/tasks/_TEMPLATE.md predates 0.11 and $id has no '## 2. Clarifications' heading the checklist could go under — copy the 8 items from _TEMPLATE.md.kit-new by hand"; fi
   fi
+  audit_event task action=new task="$id" type="$type" title="$title"
   info "created $f"
   echo "$id"
+}
+
+require_project_context() { # require_project_context <type> — product work starts only once PROJECT.md says what the project is for
+  case "$1" in docs|chore) return 0 ;; esac                    # inception / onboard / migrate tasks fill it
+  [ "$(cfg require_project_context false)" = true ] || return 0  # projects upgraded from < 0.20 get false
+  local pm="$KIT_DIR/context/PROJECT.md"
+  if [ ! -f "$pm" ]; then   # a missing charter is not a finished one — the gate is on, so it must stop the task
+    audit_event gate_blocked gate=project_context task_type="$1" reason=missing
+    die "$(printf '%s\n  %s\n  %s' ".agent/context/PROJECT.md does not exist — a $1 task would have no goal to trace back to." \
+      "New project: run the kit-inception playbook (a docs task). Existing code: kit-onboard (kit-migrate first if it has old agent rules)." \
+      "Deliberately skipping it: set require_project_context: false in .agent/project.yaml.")"
+  fi
+  perl -0pe 's/<!--.*?-->//gs' "$pm" | grep -qw TODO || return 0
+  audit_event gate_blocked gate=project_context task_type="$1"
+  die "$(printf '%s\n  %s\n  %s' ".agent/context/PROJECT.md still has TODO — a $1 task would have no goal to trace back to." \
+    "New project: run the kit-inception playbook (a docs task). Existing code: kit-onboard (kit-migrate first if it has old agent rules)." \
+    "Deliberately skipping it: set require_project_context: false in .agent/project.yaml.")"
 }
 
 cmd_start() {
@@ -131,6 +149,7 @@ cmd_start() {
   local type base br
   type="$(fm_get "$f" type)"; type="${type:-feature}"
   base="$(base_for_type "$type")"
+  require_project_context "$type"
   git show-ref --verify -q "refs/heads/$base" || die "base branch '$base' missing (run install or: git branch $base $(main_branch))"
   if [ $wt -eq 1 ]; then start_worktree "$id" "$f" "$type" "$base"; return; fi
   require_clean_code
@@ -153,6 +172,7 @@ cmd_start() {
   run_task_plugins start_stage "$id" "$f" "$ch" || true
   git commit -q -m "chore($id): start task" || true
   info "on $br — restore point kit/$id/base created"
+  audit_event task action=start task="$id" branch="$br"
   run_task_plugins start_info "$id" "$f" "$ch" || true
   local tags; tags="$(norm_tags_re "$(fm_get "$f" tags)")"
   if [ -n "$tags" ] && [ -f "$KIT_DIR/memory/LESSONS.md" ]; then
@@ -187,10 +207,20 @@ start_worktree() { # start_worktree <id> <task-file> <type> <base>
   else git worktree add -q -b "$br" "$path" "$from"; git -C "$path" tag -f "kit/$id/base" >/dev/null; fi
   rel="${f#"$KIT_ROOT"/}"
   [ -f "$path/$rel" ] || { mkdir -p "$(dirname "$path/$rel")"; cp "$f" "$path/$rel"; }
+  # require_project_context ran against THIS checkout; the worktree was created from the base branch, where a charter
+  # that was filled in but not committed yet does not exist. Carry it over in that direction only (complete here,
+  # still TODO there), so the task does not start in a worktree without the context its gate just approved.
+  local ppm="$KIT_ROOT/.agent/context/PROJECT.md" wpm="$path/.agent/context/PROJECT.md"
+  if [ -f "$ppm" ] && [ -f "$wpm" ] && ! perl -0pe 's/<!--.*?-->//gs' "$ppm" | grep -qw TODO \
+     && perl -0pe 's/<!--.*?-->//gs' "$wpm" | grep -qw TODO; then
+    cp "$ppm" "$wpm"
+    info "carried the completed .agent/context/PROJECT.md into the worktree (it is not committed on $base yet)"
+  fi
   fm_set "$path/$rel" status in-progress; fm_set "$path/$rel" branch "$br"
   fm_set "$path/$rel" worktree "../$(basename "$path")"; fm_set "$path/$rel" started "$(today)"
   log_progress "$path/$rel" "started in worktree ../$(basename "$path") on $br (base: $from)"
-  ( cd "$path" && git add -A .agent/tasks && git commit -q -m "chore($id): start task (worktree)" ) || true
+  audit_event task action=start task="$id" branch="$br" worktree="$(basename "$path")"
+  ( cd "$path" && git add -A .agent/tasks .agent/context && git commit -q -m "chore($id): start task (worktree)" ) || true
   info "worktree ready: $path  (branch $br, restore point kit/$id/base)"
   info "next: cd $path && .agent/scripts/kit-run install   — then open a NEW agent session in that folder"
   echo "$path"
@@ -222,6 +252,7 @@ cmd_checkpoint() {
   git add -A
   git commit -q -m "chore($id): checkpoint $n - $msg" || die "commit blocked (see hook output above)"
   git tag -f "kit/$id/cp-$n" >/dev/null
+  audit_event task action=checkpoint task="$id" cp="cp-$n" msg="$msg"
   if [ "$(cfg push_checkpoints true)" = true ] && has_remote; then
     if git push -q -u "$(remote)" "$(current_branch)" 2>/dev/null; then info "pushed backup to $(remote)"; else warn "push failed (offline?) — checkpoint is local only"; fi
   fi
@@ -258,6 +289,7 @@ cmd_rollback() {
   git reset -q --hard "$tag"
   local f; f="$(task_file "$id")"
   [ -f "$f" ] && log_progress "$f" "ROLLBACK to $tag (previous HEAD saved as $backup)"
+  audit_event task action=rollback task="$id" to="$tag" backup="$backup"
   info "rolled back to $tag. Previous state kept in branch $backup"
 }
 
@@ -326,6 +358,7 @@ cmd_review() { # cmd_review "<summary>" — log the latest code review; the summ
   [ -z "$dirty" ] || die "commit (or stash) code changes before recording the review — the reviewer saw only committed code:
 $(printf '%s\n' "$dirty" | sed 's/^/  /' | head -n 10)"
   log_progress "$(task_file "$id")" "Review: $msg [code $(code_fingerprint)]"   # verify: code changed after the review → stale
+  audit_event task action=review task="$id" summary="$msg"
   info "review recorded in $(basename "$(task_file "$id")")"
 }
 
@@ -447,8 +480,34 @@ $(printf '%s\n' "$bad_ref" | sed 's/^/      /' | head -n 10)"
       fi
     fi ;;
   esac
+  # decisions: an ADR this task moved to accepted / rejected must name the human who decided (kit-adr accept|reject writes it)
+  if [ "$(cfg require_human_decisions false)" = true ]; then
+    local abase adrs a st0 st1 by undecided="" pending="" nd=0
+    abase="$(task_base_commit "$id" "$type" 2>/dev/null || true)"
+    if [ -n "$abase" ]; then
+      adrs="$( { git -c core.quotePath=false diff --name-only "$abase" -- docs/adr 2>/dev/null; git -c core.quotePath=false ls-files --others --exclude-standard -- docs/adr; } | sort -u | grep -E '^docs/adr/[0-9]+-[^/]*\.md$' || true)"
+      for a in $adrs; do
+        [ -f "$a" ] || continue
+        st1="$(adr_status "$a")"
+        case "$st1" in
+          accepted|rejected) ;;
+          proposed) pending="$pending ${a##*/}"; continue ;;
+          *) continue ;;
+        esac
+        st0="$(git show "$abase:$a" 2>/dev/null | adr_status_norm || true)"
+        [ "$st0" = "$st1" ] && continue
+        nd=$((nd+1))
+        by="$(fm_get "$a" decided_by | sed -E 's/(^|[[:space:]]+)#.*$//; s/[[:space:]]+$//')"
+        [ -n "$by" ] || undecided="$undecided ${a##*/}"
+      done
+      if [ -n "$undecided" ]; then gate no "decisions: ADR set to accepted/rejected with no 'decided_by:' —$undecided. Only a human decides: .agent/scripts/kit-adr accept|reject <NNNN>"
+      elif [ $nd -gt 0 ]; then gate ok "decisions: every ADR this task accepted/rejected names the human who decided"; fi
+      [ -z "$pending" ] || printf '  %s!%s decisions: still proposed —%s. The human accepts or rejects them (kit-adr), or the PR review does\n' "$c_yel" "$c_off" "$pending"
+    fi
+  fi
   run_task_plugins verify "$id" "$f" "$change" || bad=1
-  [ $bad -eq 0 ] || return 1
+  if [ $bad -ne 0 ]; then audit_event task action=verify task="$id" result=fail; return 1; fi
+  audit_event task action=verify task="$id" result=pass
   info "gates OK"
 }
 
@@ -464,7 +523,9 @@ cmd_finish() {
   br="$(current_branch)"; title="$(fm_get "$f" title)"
   fm_set "$f" status review
   log_progress "$f" "finished, PR to $base"
-  git add -A "$KIT_TASKS"; git commit -q -m "chore($id): ready for review" || true
+  audit_event task action=finish task="$id" target="$base"
+  git add -A "$KIT_TASKS" 2>/dev/null || true   # --local installs keep .agent/ in .git/info/exclude: nothing to add
+  git diff --cached --quiet || git commit -q -m "chore($id): ready for review" || true
   if ! has_remote; then warn "no remote: merge manually → git checkout $base && git merge --no-ff $br"; return; fi
   git push -q -u "$(remote)" "$br"
   local body prov; prov="$(git_provider)"; body="$(mktemp)"
@@ -503,6 +564,7 @@ cmd_merged() {
   local c; c="$(find_merge_commit "$id")"
   [ -n "$c" ] || die "no commit mentioning $id on $(develop_branch)/$(main_branch) first-parent history — is the PR merged and pulled?"
   git tag -f "kit/$id/merged" "$c" >/dev/null
+  audit_event task action=merged task="$id" commit="$(git rev-parse --short "$c")"
   info "tagged kit/$id/merged → $(git log -1 --format='%h %s' "$c")"
 }
 
@@ -515,6 +577,7 @@ cmd_revert() {
   local br="revert/$id-$(date +%Y%m%d%H%M)"
   git checkout -q -b "$br"
   if [ "$(git rev-list --parents -n1 "$c" | wc -w)" -gt 2 ]; then git revert --no-edit -m 1 "$c"; else git revert --no-edit "$c"; fi
+  audit_event task action=revert task="$id" branch="$br"
   info "revert commit created on $br. Run checks, then push + PR to $base (kit-task finish is for TASK branches; use: git push -u origin $br)"
 }
 
@@ -523,6 +586,7 @@ cmd_abandon() {
   local br backup; br="$(current_branch)"; backup="backup/$id-abandoned-$(date +%Y%m%d-%H%M%S)"
   git add -A && git commit -q -m "chore($id): wip before abandon" 2>/dev/null || true
   git branch -m "$br" "$backup"
+  audit_event task action=abandon task="$id" backup="$backup"
   git checkout -q "$(base_for_type "$(fm_get "$(task_file "$id")" type)")"
   info "abandoned. Work kept in $backup; task file on this branch is untouched (status unchanged)"
 }

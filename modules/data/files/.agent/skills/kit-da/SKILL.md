@@ -20,7 +20,7 @@ dbt `.yml` of the tables you touch. Missing or wrong there → fix it with **kit
 
 ## 1. Question and scope
 Which dataset (layer: bronze/silver/gold), which consumer and decision, what "right" means for them (from the data contract in
-`docs/data/contracts/` and `docs/ba/`). Unknown rule → ask, do not guess the threshold.
+`docs/data/contracts/`, and `docs/ba/` when the `ba` plugin is installed). Unknown rule → ask, do not guess the threshold.
 
 ## 2. Profile before judging (one query per question, aggregated)
 Row count per day/partition, null and blank rate per column, distinct counts, min/max, top values, length distribution of codes,

@@ -5,19 +5,32 @@ lang="$(sed -n 's/^docs_language:[[:space:]]*\([a-z]*\).*/\1/p' .agent/project.y
 case "$lang" in vi) language="Vietnamese" ;; en|"") language="English" ;; *) language="$lang" ;; esac
 [ -f openspec/config.yaml ] && sed -i.bak "s/{{DOCS_LANGUAGE}}/$language/" openspec/config.yaml && rm -f openspec/config.yaml.bak
 
-harnesses="$(sed -n 's/^harnesses:[[:space:]]*//p' .agent/kit.lock 2>/dev/null | head -n1 | tr -d ' ')"
+harnesses="$(sed -n 's/^harnesses:[[:space:]]*//p' .agent/kit.lock 2>/dev/null | head -n1 | tr -d ' \r')"
 harnesses="${harnesses:-claude}"
 if [ "$harnesses" = all ]; then
   tools="claude,codex,gemini,antigravity,dsh"
+elif [ "$harnesses" = none ]; then
+  tools="none"
 else
-  tools=""
+  tools=""; unknown=""
   IFS=',' read -r -a _hs <<< "$harnesses"
   for h in "${_hs[@]}"; do
-    case "$h" in claude|gemini|dsh|codex|antigravity) tools="${tools:+$tools,}$h" ;; esac
+    case "$h" in
+      claude|gemini|dsh|codex|antigravity) tools="${tools:+$tools,}$h" ;;
+      "") ;;
+      *) unknown="${unknown:+$unknown,}$h" ;;
+    esac
   done
-  tools="${tools:-claude}"
+  # Only an explicit `harnesses: none` means "skip OpenSpec". An unrecognised list is a broken lock, and skipping
+  # silently leaves the project without OpenSpec while init reports success.
+  if [ -z "$tools" ]; then
+    echo "OpenSpec setup: no supported harness in 'harnesses: $harnesses'${unknown:+ (unknown: $unknown)} — fix harnesses in .agent/kit.lock (claude, codex, gemini, antigravity, dsh, all), or set it to 'none' to skip OpenSpec on purpose." >&2
+    exit 1
+  fi
+  [ -z "$unknown" ] || echo "OpenSpec setup: ignoring unknown harness(es): $unknown" >&2
 fi
 tools="${KIT_OPENSPEC_TOOLS:-$tools}"
+[ "$tools" != "none" ] || exit 0
 keep_dot_agents=0
 case ",$tools," in *,codex,*|*,antigravity,*|*,all,*) keep_dot_agents=1 ;; esac
 

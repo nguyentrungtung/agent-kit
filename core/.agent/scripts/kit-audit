@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# kit-audit — what the agents did, what was stopped, what the human decided (.agent/local/audit.jsonl, git-ignored, per machine)
+#   kit-audit [--task ID] [--event E[,E…]] [--since YYYY-MM-DD] [--last N] [--json]   list events, oldest first (default: last 50)
+#   kit-audit summary [--since YYYY-MM-DD]       counts per event (blocked / asked / gate_blocked / task / adr …) and per task
+#   kit-audit timeline <TASK-ID> [--json]        one task's history in time order: progress log, restore points, commits,
+#                                                guardrail events, edits, verify runs and decisions
+#   kit-audit path                               print the log file
+# Events: blocked · asked (agent hooks) · gate_blocked (git hooks, kit-task gates) · edited · check_failed · stop_blocked ·
+# session_start · task (new/start/checkpoint/rollback/review/verify/finish/merged/revert/abandon) · adr (accepted/rejected).
+# The log is local and append-only from kit's side; the durable record of a task is its file, its commits and its tags.
+source "$(dirname "$0")/lib.sh"
+cd "$KIT_ROOT"
+LOG="$(audit_file "$KIT_ROOT")"
+
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
+
+# events <task> <events-csv> <since> → matching JSON lines from the rotated + current log, oldest first
+events() {
+  local f
+  for f in "$LOG.1" "$LOG"; do if [ -f "$f" ]; then cat "$f"; fi; done |
+    T="$1" E="$2" S="$3" perl -MJSON::PP -ne '
+      my $e = eval { JSON::PP->new->decode($_) } or next;
+      next if $ENV{T} ne "" && ($e->{task} // "") ne $ENV{T};
+      next if $ENV{E} ne "" && !grep { $_ eq ($e->{event} // "") } split /,/, $ENV{E};
+      next if $ENV{S} ne "" && substr($e->{ts} // "", 0, 10) lt $ENV{S};
+      print'
+}
+
+# detail line of one event (text output)
+render() {
+  perl -MJSON::PP -ne '
+    my $e = eval { JSON::PP->new->decode($_) } or next;
+    my $ts = $e->{ts} // ""; $ts =~ s/T/ /; $ts = substr($ts, 0, 16);
+    my $ev = $e->{event} // "?"; my $d;
+    if ($ev eq "blocked" || $ev eq "asked") { $d = sprintf "%s %s — %s", $e->{tool} // "", $e->{target} // "", $e->{reason} // "" }
+    elsif ($ev eq "gate_blocked") { $d = sprintf "%s — %s", $e->{gate} // "", $e->{reason} // "" }
+    elsif ($ev eq "task") { $d = join " ", grep { length } map { $e->{$_} // "" } qw(action cp to result summary msg title target backup) }
+    elsif ($ev eq "adr") { $d = sprintf "%s %s by %s%s", $e->{adr} // "", $e->{action} // "", $e->{by} // "?", ($e->{note} ? " — $e->{note}" : "") }
+    elsif ($ev eq "edited" || $ev eq "check_failed") { $d = ($e->{path} // "") . ($e->{check} ? " ($e->{check})" : "") }
+    else { $d = join " ", map { "$_=$e->{$_}" } grep { !/^(ts|event|branch|task|actor)$/ } sort keys %$e }
+    $d = substr($d, 0, 220) . "..." if length $d > 220;
+    printf "%s  %-13s %-9s %s\n", $ts, $ev, $e->{task} // "-", $d'
+}
+
+cmd_list() {
+  local task="" ev="" since="" last=50 json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --task) [ $# -ge 2 ] || die "--task requires a value"; task="$2"; shift 2 ;;
+      --event) [ $# -ge 2 ] || die "--event requires a value"; ev="$2"; shift 2 ;;
+      --since) [ $# -ge 2 ] || die "--since requires YYYY-MM-DD"; since="$2"; shift 2 ;;
+      --last) [ $# -ge 2 ] || die "--last requires a number"; last="$2"; shift 2 ;;
+      --json) json=1; shift ;;
+      TASK-*) task="$1"; shift ;;
+      *) die "unknown option $1 (see: kit-audit --help)" ;;
+    esac
+  done
+  case "$last" in ''|*[!0-9]*) die "--last needs a number" ;; esac
+  if [ ! -f "$LOG" ] && [ ! -f "$LOG.1" ]; then
+    [ $json -eq 1 ] && { echo '[]'; return; }
+    info "no audit events yet (${LOG#"$KIT_ROOT"/})"; return
+  fi
+  if [ $json -eq 1 ]; then events "$task" "$ev" "$since" | tail -n "$last" | perl -ne 'chomp; push @l, $_; END { print "[", join(",", @l), "]\n" }'; return; fi
+  events "$task" "$ev" "$since" | tail -n "$last" | render
+}
+
+cmd_summary() {
+  local since=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --since) [ $# -ge 2 ] || die "--since requires YYYY-MM-DD"; since="$2"; shift 2 ;;
+      *) die "unknown option $1 (see: kit-audit --help)" ;;
+    esac
+  done
+  events "" "" "$since" | S="$since" perl -MJSON::PP -ne '
+    my $e = eval { JSON::PP->new->decode($_) } or next; my $k = $e->{event} // "?";
+    $k .= ":" . $e->{action} if ($k eq "task" || $k eq "adr") && $e->{action};
+    $k .= ":" . $e->{result} if $k eq "task:verify" && $e->{result};
+    $n{$k}++; $t{$e->{task}}{$k}++ if $e->{task};
+    END {
+      print "events", ($ENV{S} ? " since $ENV{S}" : ""), ":\n"; printf "  %-22s %d\n", $_, $n{$_} for sort keys %n;
+      print "  (none)\n" unless %n;
+      if (%t) { print "per task (blocked / asked / gate_blocked / verify fail):\n";
+        for my $id (sort keys %t) { my $h = $t{$id}; printf "  %-9s %d / %d / %d / %d\n", $id, map { $h->{$_} // 0 } qw(blocked asked gate_blocked task:verify:fail) ; } }
+    }'
+}
+
+cmd_timeline() {
+  local id="" json=0
+  while [ $# -gt 0 ]; do case "$1" in --json) json=1; shift ;; TASK-*) id="$1"; shift ;; *) die "usage: kit-audit timeline TASK-NNN [--json]" ;; esac; done
+  [ -n "$id" ] || die "usage: kit-audit timeline TASK-NNN [--json]"
+  local name c="" br base
+  tl="$(mktemp)"; trap 'rm -f "$tl"' EXIT   # global: the EXIT trap runs after this function returned
+  for name in $(task_names_all); do case "${name##*/}" in "$id"-*|"$id".md) c="$(task_view "$name")"; break ;; esac; done
+  [ -n "$c" ] || [ -n "$(git tag -l "kit/$id/*")" ] || [ -n "$(events "$id" "" "" | head -n1)" ] || die "no task $id (no task file, tags or audit events)"
+  # 1) the task's own progress log (start, checkpoints, review, rollback, finish — written by kit-task)
+  # (kit-task writes the newest entry first — reversed here so the stable sort keeps them in order within a minute)
+  printf '%s\n' "$c" | awk '/^## Progress log/ {p=1; next} /^## / {p=0} p' |
+    awk '{ l[NR] = $0 } END { for (i = NR; i > 0; i--) print l[i] }' |
+    sed -nE 's/^- ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}) — (.*)$/\1:00\tlog\t\2/p' >> "$tl"
+  # 2) restore points and the merge tag
+  git for-each-ref --format='%(creatordate:format:%Y-%m-%d %H:%M:%S)	tag	%(refname:short)' "refs/tags/kit/$id/" >> "$tl" 2>/dev/null || true
+  # 3) commits on the task branch since its base (checkpoint commits are already in the progress log)
+  br="$(fmv "$c" branch)"; [ -n "$br" ] || br="$(task_branch "$id")"
+  base="$(git rev-parse -q --verify "refs/tags/kit/$id/base" 2>/dev/null || true)"
+  local end_ref=""
+  if [ -n "$br" ] && git rev-parse -q --verify "$br" >/dev/null 2>&1; then end_ref="$br"
+  elif git rev-parse -q --verify "refs/tags/kit/$id/merged^2" >/dev/null 2>&1; then end_ref="refs/tags/kit/$id/merged^2"
+  elif git rev-parse -q --verify "refs/tags/kit/$id/merged" >/dev/null 2>&1; then end_ref="refs/tags/kit/$id/merged"; fi
+  if [ -n "$end_ref" ] && [ -n "$base" ]; then
+    git log --reverse --date=format:'%Y-%m-%d %H:%M:%S' --format='%ad	commit	%h %s (%an)' "$base..$end_ref" 2>/dev/null \
+      | grep -vE '	commit	[0-9a-f]+ chore\([^)]*\): (checkpoint [0-9]+ - |start task)' >> "$tl" || true
+  fi
+  # 4) audit events of this task; lifecycle steps already in the progress log are skipped, runs of edits are folded
+  events "$id" "" "" | perl -MJSON::PP -ne '
+    my $e = eval { JSON::PP->new->decode($_) } or next;
+    my $ts = $e->{ts} // ""; $ts =~ s/T/ /; $ts = substr($ts, 0, 19); my $ev = $e->{event} // "";
+    if ($ev eq "edited") { if (@ed && substr($ed[0][0], 0, 13) eq substr($ts, 0, 13)) { push @ed, [$ts, $e->{path}] } else { flush(); @ed = ([$ts, $e->{path}]) } next }
+    flush();
+    next if $ev eq "task" && ($e->{action} // "") =~ /^(start|checkpoint|rollback|review|finish)$/;
+    my $d;
+    if ($ev eq "blocked" || $ev eq "asked") { $d = "$ev: " . ($e->{reason} // "") . " [" . ($e->{target} // "") . "]" }
+    elsif ($ev eq "gate_blocked") { $d = "git $e->{gate} refused: " . ($e->{reason} // "") }
+    elsif ($ev eq "task") { $d = join " ", grep { length } map { $e->{$_} // "" } qw(action result title backup) }
+    elsif ($ev eq "adr") { $d = "$e->{adr} $e->{action} by $e->{by}" }
+    elsif ($ev eq "check_failed") { $d = "file check failed: $e->{path}" }
+    elsif ($ev eq "stop_blocked") { $d = "stop gate: $e->{steps} failed (" . ($e->{repeat} // 1) . "x)" }
+    elsif ($ev eq "session_start") { $d = "agent session " . ($e->{source} // "startup") }
+    else { $d = $ev }
+    $d = substr($d, 0, 200) . "..." if length $d > 200;
+    print "$ts\t$ev\t$d\n";
+    sub flush { return unless @ed; my %s; my @p = grep { !$s{$_}++ } map { $_->[1] } @ed;
+      my $l = join(", ", @p[0 .. ($#p < 4 ? $#p : 4)]) . (@p > 5 ? " +" . (@p - 5) . " more" : "");
+      print "$ed[0][0]\tedited\t" . scalar(@ed) . " edit(s): $l\n"; @ed = () }
+    END { flush() }' >> "$tl"
+  if [ $json -eq 1 ]; then
+    sort -s -t"$(printf '\t')" -k1,1 "$tl" | ID="$id" perl -MJSON::PP -ne 'chomp; my ($t, $s, $x) = split /\t/, $_, 3; push @r, { ts => $t, source => $s, text => $x };
+      END { print JSON::PP->new->canonical->encode({ task => $ENV{ID}, events => \@r // [] }), "\n" }'
+    return
+  fi
+  # Sorted on the local wall clock: only audit events carry an offset — progress-log, tag and commit times do not — so
+  # across a daylight-saving change two events within the repeated hour can still be shown in the wrong order.
+  printf '%s%s timeline%s %s\n' "$c_grn" "$id" "$c_off" "$(fmv "$c" title)"
+  [ -s "$tl" ] || { echo "  (nothing recorded yet)"; return; }
+  sort -s -t"$(printf '\t')" -k1,1 "$tl" | awk -F'\t' '{ printf "  %s  %-12s %s\n", substr($1, 1, 16), $2, $3 }'
+}
+
+case "${1:-}" in
+  timeline) shift; cmd_timeline "$@" ;;
+  summary) shift; cmd_summary "$@" ;;
+  path) echo "$LOG" ;;
+  -h|--help|help) usage 0 ;;
+  list) shift; cmd_list "$@" ;;
+  *) cmd_list "$@" ;;
+esac

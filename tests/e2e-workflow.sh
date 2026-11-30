@@ -6,6 +6,7 @@ KIT="$(cd "$(dirname "$0")/.." && pwd)/kit"
 SP="${E2E_WORK:-$(mktemp -d)}"
 P="$SP/e2e-$(date +%s)"; mkdir -p "$P/src"; cd "$P"
 export GIT_AUTHOR_NAME=kit GIT_AUTHOR_EMAIL=kit@example.invalid GIT_COMMITTER_NAME=kit GIT_COMMITTER_EMAIL=kit@example.invalid
+export KIT_HARNESS_DETECT=repo   # --harness auto must not depend on which agent CLIs this machine has
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 
 printf '{"name":"e2e","version":"1.0.0","type":"module","scripts":{"test":"echo ok"}}\n' > package.json
@@ -99,6 +100,7 @@ printf '# Tasks\n\n## 1. Greeting function (TASK-001)\n\n- [ ] 1.1 Write failing
 
 step "task linked to change; start carries planning docs"
 T=.agent/scripts/kit-task
+perl -0pi -e 's/\bTODO\b/x/g' .agent/context/PROJECT.md   # kit-inception's charter (feature tasks start only once it is filled)
 $T new "Hàm chào theo tên" --change add-greeting --priority P1 >/dev/null
 $T start TASK-001 | tail -1
 F=$(ls .agent/tasks/TASK-001-*.md)

@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# kit-adr — decisions are made by a human, and the ADR records who and when
+#   kit-adr list [--json]                                  every ADR with its status (proposed first) and who decided
+#   kit-adr accept <NNNN|ADR-NNNN> [--by "<name>"] [--note "<why>"]   a HUMAN accepts the decision
+#   kit-adr reject <NNNN|ADR-NNNN> [--by "<name>"] [--note "<why>"]   a HUMAN rejects it
+# accept / reject set `status:`, `decided_by:` (default: git user.name) and `decided:` in the ADR, update its row in
+# .agent/memory/DECISIONS.md and log the decision in .agent/local/audit.jsonl. Agents create ADRs (kit-new adr) and leave
+# them `proposed`; Claude Code asks the human before this command runs, and kit-task verify (require_human_decisions: true)
+# fails a task whose ADR was set to accepted/rejected without `decided_by:`.
+source "$(dirname "$0")/lib.sh"
+cd "$KIT_ROOT"
+ADR_DIR="docs/adr"
+
+usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
+
+adr_file() { # adr_file <NNNN|ADR-NNNN|N> → path
+  local n="${1#ADR-}"; n="${n#adr-}"
+  case "$n" in ''|*[!0-9]*) die "not an ADR number: $1 (expected NNNN or ADR-NNNN)" ;; esac
+  n="$(printf '%04d' "$((10#$n))")"
+  local f; f="$(ls "$ADR_DIR/$n"-*.md 2>/dev/null | head -n1 || true)"
+  [ -n "$f" ] || die "no ADR $n in $ADR_DIR/ (see: kit-adr list)"
+  printf '%s' "$f"
+}
+status_of() { fm_get "$1" status | tr -d "\r\"'" | sed -E 's/(^|[[:space:]]+)#.*$//; s/[[:space:]]+$//' | tr '[:upper:]' '[:lower:]'; }
+# decided_by is written and read as one YAML scalar: a double-quoted one keeps every character (a name may contain
+# a '#'), a plain one may carry a trailing comment. Stripping '#' unconditionally renamed "Pat #1" to "Pat".
+yaml_scalar() { # yaml_scalar <value> → the value as a YAML scalar, quoted only when it has to be
+  case "$1" in
+    ''|*'#'*|*:*|*'"'*|*\\*|' '*|*' ') printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+decided_by_of() {
+  fm_get "$1" decided_by | tr -d '\r' | perl -lpe '
+    s/^\s+//;
+    if (s/\A"((?:[^"\\]|\\.)*)".*\z/$1/) { s/\\(.)/$1/g }
+    else { s/(^|\s+)#.*\z//; s/\s+\z// }
+  '
+}
+
+cmd_list() {
+  local json=0 f; [ "${1:-}" = --json ] && json=1
+  local rows=""
+  for f in "$ADR_DIR"/[0-9]*.md; do
+    [ -f "$f" ] || continue
+    case "$f" in */0000-*) continue ;; esac
+    rows="$rows$(printf '%s\t%s\t%s\t%s\t%s' "$(fm_get "$f" id)" "$(status_of "$f")" "$(decided_by_of "$f")" \
+      "$(fm_get "$f" title)" "$f")
+"
+  done
+  if [ $json -eq 1 ]; then
+    printf '%s' "$rows" | perl -MJSON::PP -ne 'chomp; next unless length; my @c = split /\t/, $_, -1;
+      push @r, { id => $c[0], status => $c[1], decided_by => ($c[2] eq "" ? undef : $c[2]), title => $c[3], file => $c[4] };
+      END { print JSON::PP->new->canonical->encode(\@r // []), "\n" }'
+    return
+  fi
+  [ -n "$rows" ] || { info "no ADRs yet (create one: .agent/scripts/kit-new adr \"<title>\")"; return; }
+  printf '%s' "$rows" | awk -F'\t' '{ k = ($2 ~ /^proposed/) ? 0 : 1; print k "\t" $0 }' | sort -t"$(printf '\t')" -k1,1 -k2,2 | cut -f2- |
+    awk -F'\t' '{ by = ($3 != "") ? "  (by " $3 ")" : ""; printf "  %-9s %-10s %s%s\n", $1, $2, $4, by }'
+}
+
+cmd_decide() { # cmd_decide <accepted|rejected> <id> [--by n] [--note t]
+  local st="$1"; shift
+  local id="" by="" note=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --by) [ $# -ge 2 ] || die "--by requires a name"; by="$2"; shift 2 ;;
+      --note) [ $# -ge 2 ] || die "--note requires text"; note="$2"; shift 2 ;;
+      -*) die "unknown option $1" ;;
+      *) id="$1"; shift ;;
+    esac
+  done
+  [ -n "$id" ] || usage
+  local f old; f="$(adr_file "$id")"; old="$(status_of "$f")"
+  [ -n "$by" ] || by="$(git config user.name 2>/dev/null || true)"
+  [ -n "$by" ] || die "who decides? pass --by \"<name>\" (no git user.name set)"
+  local cur_by; cur_by="$(decided_by_of "$f")"
+  case "$old" in
+    "$st") die "$(basename "$f") is already $st${cur_by:+ (decided_by: $cur_by)}" ;;
+    superseded*) die "$(basename "$f") is '$old' — decide on the ADR that superseded it" ;;
+  esac
+  ST="$st" BY="$(yaml_scalar "$by")" D="$(today)" perl -0pi -e '
+    my ($st, $by, $d) = @ENV{qw(ST BY D)};
+    s/\r\n?/\n/g;
+    if (/\A---\n(.*?)\n---\n/s) {
+      my $fm = $1; my $orig = $fm;
+      $fm =~ s/^status:[^\n]*/status: $st/m or $fm .= "\nstatus: $st";
+      $fm =~ s/^decided_by:[^\n]*/decided_by: $by/m or $fm =~ s/^(status:[^\n]*)/$1\ndecided_by: $by/m;
+      $fm =~ s/^decided:[^\n]*/decided: $d/m or $fm =~ s/^(decided_by:[^\n]*)/$1\ndecided: $d/m;
+      s/\A---\n\Q$orig\E\n---\n/---\n$fm\n---\n/s;
+    }' "$f"
+  [ "$(status_of "$f")" = "$st" ] || die "could not set the status in $f (no front matter?) — edit it by hand"
+  if [ -n "$note" ]; then printf '\n> %s %s by %s: %s\n' "$(today)" "$st" "$by" "$note" >> "$f"; fi
+  local dec="$KIT_DIR/memory/DECISIONS.md" num; num="$(basename "$f" | cut -d- -f1)"
+  if [ -f "$dec" ]; then
+    # Status is the 2nd-to-last column: a title may contain "|"
+    N="ADR-$num" ST="$st" perl -pi -e 'if (/^\|\s*\Q$ENV{N}\E\s*\|/) { my @c = split /\|/, $_, -1; $c[$#c - 2] = " $ENV{ST} " if @c > 5; $_ = join "|", @c }' "$dec"
+  fi
+  audit_event adr action="$st" adr="ADR-$num" by="$by" previous="${old:-none}" file="$f" note="$note"
+  info "ADR-$num $st by $by ($f) — commit it with the task (or as a docs change)"
+}
+
+case "${1:-}" in
+  list) shift; cmd_list "$@" ;;
+  accept) shift; cmd_decide accepted "$@" ;;
+  reject) shift; cmd_decide rejected "$@" ;;
+  -h|--help|help) usage 0 ;;
+  *) usage ;;
+esac

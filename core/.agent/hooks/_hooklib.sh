@@ -20,14 +20,28 @@ json_get() {
 # re <perl-regex> <text> — portable regex test (BSD grep lacks -P)
 re() { P="$1" T="$2" perl -e 'exit(($ENV{T} =~ /$ENV{P}/) ? 0 : 1)'; }
 
+# audit trail (.agent/local/audit.jsonl, read with .agent/scripts/kit-audit) — a missing library never breaks a hook
+_hook_lib_audit="$(dirname "${BASH_SOURCE[0]}")/../scripts/lib-audit.sh"
+if [ -f "$_hook_lib_audit" ]; then source "$_hook_lib_audit"; else audit_event() { :; }; fi
+hook_audit() { # hook_audit <blocked|asked> <reason> — what the agent tried (tool + command / path) and why it was stopped
+  local tool target
+  tool="$(json_get tool_name)"; target="$(json_get tool_input.command)"
+  [ -n "$target" ] || target="$(json_get tool_input.file_path)"
+  [ -n "$target" ] || target="$(json_get tool_input.notebook_path)"
+  [ -n "$target" ] || target="$(json_get tool_input.path)"
+  audit_event "$1" actor=agent hook="$(basename "$0" .sh)" tool="$tool" target="$target" reason="$2" || true
+}
+
 deny() {
   printf 'BLOCKED by agent-kit guardrail: %s\n' "$1" >&2
   [ -n "${2:-}" ] && printf 'Do this instead: %s\n' "$2" >&2
+  hook_audit blocked "$1"
   exit 2
 }
 
 ask() {
   local reason="$1"
+  hook_audit asked "$reason"
   if command -v jq >/dev/null 2>&1; then
     jq -cn --arg r "agent-kit: $reason" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"ask",permissionDecisionReason:$r}}'
   else

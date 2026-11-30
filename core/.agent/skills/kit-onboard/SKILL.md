@@ -1,6 +1,6 @@
 ---
 name: kit-onboard
-description: Onboard an EXISTING codebase into agent-kit — analyze the repo, fill PROJECT/ARCHITECTURE/CONVENTIONS/GLOSSARY, verify project commands, record a baseline. Use when .agent/context/PROJECT.md still has TODOs or the user says "onboard this project".
+description: Onboard an EXISTING codebase into agent-kit — analyze the repo, fill PROJECT/ARCHITECTURE/CONVENTIONS/GLOSSARY, verify project commands, record a baseline. Use when .agent/context/PROJECT.md still has TODOs on a repo that already has code, or the user says "onboard this project". A new project without code uses kit-inception instead.
 ---
 # kit-onboard — make an existing project agent-ready
 
@@ -8,9 +8,10 @@ Goal: after this, any fresh session can work correctly by reading `.agent/` only
 
 ## Steps
 1. **Branch:** `kit-task new "Onboard project into agent-kit" --type docs` → `kit-task start <id>`.
-2. **Survey cheaply** (delegate to the `explorer` sub-agent if available; ask it for a ≤ 80-line summary):
-   - README, build files, CI config, Dockerfiles, `.env.example`/config loaders, folder tree (depth 3), entry points, test layout.
+2. **Survey & reverse-engineer cheaply** (delegate to the `explorer` sub-agent if available; ask it for a ≤ 80-line summary):
+   - README, build files, CI config (`.gitlab-ci.yml` / `.github/workflows/`), Dockerfiles/Compose, `.env.example`/config loaders, folder tree (depth 3), entry points, DAGs/pipelines/dbt models & serving contracts (if data repo), and test layout.
    - Prefer installed code-intelligence / LSP tools (`kit-mcp status`) or `git ls-files | head` / grep over opening whole files. Never open `.env`.
+   - Cross-check existing docs against what the code actually does today (flag any stale/contradicted doc before copying facts into `.agent/context/`).
 3. **Fill context files** (in `docs_language`, concise, link to paths):
    - `.agent/context/PROJECT.md` — description, goals, users, constraints, current stage. Unknown business facts → write them under "Open questions", do not invent.
    - `.agent/context/ARCHITECTURE.md` — modules table with paths and allowed dependencies, data stores, integrations, mermaid diagram.

@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# kit-compose [--env <dev|staging|prod>] <config|up|down|ps|logs|profiles|files|project> [args...]
+# Spring-style Docker Compose profile runner: merges base compose file(s) + environment overlay + .env.<env>,
+# and runs each environment as its OWN Compose project so staging/prod never touch the dev containers/volumes.
+# Reads layout from .agent/project.yaml (compose_project, compose_dir, compose_base, compose_env_dir,
+# compose_default_env, compose_override_<env>). Single-file app compose and multi-base DE directories both work.
+source "$(dirname "$0")/lib.sh"
+cd "$KIT_ROOT"
+
+usage() {
+  sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+env_name="${KIT_ENV:-$(cfg compose_default_env dev)}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --env)
+      [ $# -ge 2 ] || die "--env requires a value (e.g. dev, staging, prod)"
+      env_name="$2"; shift 2 ;;
+    --env=*)
+      env_name="${1#*=}"; shift ;;
+    -h|--help)
+      [ $# -eq 1 ] && usage 0 || break ;;
+    *)
+      break ;;
+  esac
+done
+[ $# -ge 1 ] || usage 1
+case "$env_name" in
+  ''|*[!a-z0-9_-]*) die "invalid compose environment '$env_name' (use lowercase a-z, 0-9, -, _)" ;;
+esac
+
+sub="$1"; shift
+
+cdir="$(cfg compose_dir "")"
+if [ -z "$cdir" ]; then
+  if [ -d platform/compose ]; then cdir="platform/compose"
+  elif [ -d infra/compose ]; then cdir="infra/compose"
+  else cdir="."
+  fi
+fi
+cdir="${cdir%/}"
+[ -n "$cdir" ] || cdir="."
+
+compose_project() { # compose_project <env> → the Docker Compose project name for that environment
+  local p
+  p="$(cfg compose_project "")"
+  [ -n "$p" ] || p="$(cfg name "$(basename "$KIT_ROOT")")"
+  p="$(ascii_slug "$p" 40)"   # Docker wants [a-z0-9][a-z0-9_-]*
+  [ -n "$p" ] || p=kit
+  # dev keeps the bare name, so a hand-typed `docker compose up` and `kit-compose --env dev` stay one stack.
+  # Every other environment is suffixed: without it they share dev's container and volume names, and
+  # `--env staging up` reconciles (stops, recreates) the dev containers and reads/writes dev data.
+  case "$1" in dev) printf '%s' "$p" ;; *) printf '%s-%s' "$p" "$1" ;; esac
+}
+
+remember_project() { # warn when the project was renamed — Docker keeps the old stack running under the old name
+  local st="$KIT_DIR/local/compose-project.$env_name" prev
+  mkdir -p "$KIT_DIR/local" 2>/dev/null || return 0
+  prev="$(cat "$st" 2>/dev/null || true)"
+  if [ -n "$prev" ] && [ "$prev" != "$project" ]; then
+    warn "compose project for '$env_name' is now '$project' (was '$prev'). The containers and volumes of '$prev' still exist and are no longer managed here — stop them with:  docker compose -p $prev down   (add -v to drop their volumes)"
+  fi
+  printf '%s\n' "$project" > "$st" 2>/dev/null || true
+}
+
+resolve_path() { # resolve_path <rel_or_root_path> — checks as-is from KIT_ROOT, then under $cdir
+  local p="$1"
+  [ -n "$p" ] || return 1
+  if [ -f "$p" ]; then printf '%s\n' "$p"
+  elif [ "$cdir" != "." ] && [ -f "$cdir/$p" ]; then printf '%s\n' "$cdir/$p"
+  else return 1
+  fi
+}
+
+base_cfg="$(cfg compose_base "")"
+base_files=()
+if [ -n "$base_cfg" ]; then
+  for b in $base_cfg; do
+    if f="$(resolve_path "$b")"; then
+      base_files+=("$f")
+    else
+      die "compose_base file not found: '$b' (compose_dir='$cdir')"
+    fi
+  done
+else
+  for cand in "$cdir/compose.yaml" "$cdir/compose.yml" "$cdir/docker-compose.yml" "$cdir/docker-compose.yaml" compose.yaml compose.yml docker-compose.yml; do
+    cand="${cand#./}"
+    if [ -f "$cand" ]; then
+      base_files+=("$cand")
+      break
+    fi
+  done
+fi
+
+overlay_candidates() { # overlay_candidates <env> — overlay paths for <env>, most specific first.
+  # compose.override.* is listed for dev ONLY: plain `docker compose` merges it automatically (so a repo adopted from
+  # `docker compose up` keeps its host ports and source mounts), and it holds dev-only settings no server may inherit.
+  local en="$1"
+  printf '%s\n' "$cdir/compose/compose.${en}.yaml" "$cdir/compose/compose.${en}.yml" \
+    "$cdir/compose.${en}.yaml" "$cdir/compose.${en}.yml" \
+    "$cdir/env/${en}.yaml" "$cdir/env/${en}.yml"
+  [ "$en" = dev ] && printf '%s\n' "$cdir/compose.override.yaml" "$cdir/compose.override.yml" \
+    "compose.override.yaml" "compose.override.yml"
+  return 0
+}
+find_overlay() { # find_overlay <env> → the first overlay that exists (empty + status 1 when there is none)
+  local cand
+  while IFS= read -r cand; do
+    cand="${cand#./}"
+    [ -f "$cand" ] && { printf '%s\n' "$cand"; return 0; }
+  done < <(overlay_candidates "$1")
+  return 1
+}
+
+ovr_cfg="$(cfg "compose_override_${env_name}" "")"
+ovr_file=""
+if [ -n "$ovr_cfg" ]; then
+  ovr_file="$(resolve_path "$ovr_cfg")" || die "compose_override_${env_name} file not found: '$ovr_cfg'"
+else
+  ovr_file="$(find_overlay "$env_name" || true)"
+fi
+
+edir="$(cfg compose_env_dir "")"
+if [ -z "$edir" ]; then
+  if [ -f "compose/.env.${env_name}" ] || [ -f "compose/.env.${env_name}.example" ]; then edir="compose"
+  elif [ "$cdir" = "platform/compose" ] && { [ -f "platform/.env.${env_name}" ] || [ -f "platform/.env.${env_name}.example" ] || [ -f "platform/.env" ] || [ -f "platform/.env.example" ]; }; then edir="platform"
+  elif [ "$cdir" != "." ] && { [ -f "$cdir/.env.${env_name}" ] || [ -f "$cdir/.env.${env_name}.example" ]; }; then edir="$cdir"
+  else edir="."
+  fi
+fi
+edir="${edir%/}"
+[ -n "$edir" ] || edir="."
+
+find_env_file() { # find_env_file <env_name> <allow_example: 0|1>
+  local en="$1" allow_ex="$2" f has_per_env=0
+  [ -f "$edir/.env.${en}.example" ] || [ -f ".env.${en}.example" ] && has_per_env=1
+  for f in "$edir/.env.${en}" ".env.${en}"; do
+    f="${f#./}"
+    [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
+  done
+  if [ "$has_per_env" -eq 0 ]; then
+    for f in "$edir/.env" ".env"; do
+      f="${f#./}"
+      [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
+    done
+  fi
+  if [ "$allow_ex" = 1 ]; then
+    for f in "$edir/.env.${en}.example" "$edir/.env.example" ".env.${en}.example" ".env.example"; do
+      f="${f#./}"
+      [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
+    done
+  fi
+  return 1
+}
+
+project="$(compose_project "$env_name")"
+
+if [ "$sub" = project ]; then   # used by kit-doctor and by humans checking which stack they are about to touch
+  printf '%s\n' "$project"
+  exit 0
+fi
+
+if [ "$sub" = profiles ]; then
+  [ ${#base_files[@]} -gt 0 ] || { echo "no compose_base found"; exit 0; }
+  printf 'compose_dir: %s\nbase: %s\nenv_dir: %s\ndefault_env: %s\n' "$cdir" "${base_files[*]}" "$edir" "$(cfg compose_default_env dev)"
+  shared_warn=""; shared_env=""
+  for p in dev staging prod; do
+    oc="$(cfg "compose_override_$p" "")"
+    of=""
+    if [ -n "$oc" ]; then of="$(resolve_path "$oc" 2>/dev/null || true)"
+    else of="$(find_overlay "$p" || true)"
+    fi
+    ef="$(find_env_file "$p" 1 || true)"
+    note_env=""
+    if [ "$p" != dev ] && { [ "$ef" = "$edir/.env" ] || [ "$ef" = ".env" ]; }; then
+      note_env=" (shared fallback!)"
+      shared_warn="${shared_warn:+$shared_warn }$p"
+      shared_env="$ef"
+    fi
+    printf '  %-8s project=%-24s overlay=%-32s env=%s%s\n' "$p" "$(compose_project "$p")" "${of:-(none)}" "${ef:-(none)}" "$note_env"
+  done
+  [ -z "$shared_warn" ] || warn "$shared_warn fall back to shared '$shared_env' — add per-env .env.<env> files (and profile overlays) so staging/prod stay isolated from dev"
+  exit 0
+fi
+
+[ ${#base_files[@]} -gt 0 ] || die "no compose base files found (set compose_base in .agent/project.yaml)"
+
+allow_ex=0
+case "$sub" in
+  config|files|ps|logs) allow_ex=1 ;;
+esac
+env_file="$(find_env_file "$env_name" "$allow_ex" || true)"
+
+if [ -z "$env_file" ]; then
+  if [ -f "$edir/.env.${env_name}.example" ] || [ -f ".env.${env_name}.example" ] || [ -f "$edir/.env.example" ] || [ -f ".env.example" ]; then
+    die "missing env file for '$env_name' — ask a human to create '${edir}/.env.${env_name}' from its .example template"
+  fi
+fi
+
+# -p wins over a `name:` inside any compose file, so this holds for the kit's own base and for a repo that
+# brought its own compose files (verified: `docker compose -p x config` reports name: x over name: in the file)
+compose_args=(-p "$project")
+for f in "${base_files[@]}"; do compose_args+=(-f "$f"); done
+[ -z "$ovr_file" ] || compose_args+=(-f "$ovr_file")
+[ -z "$env_file" ] || compose_args+=(--env-file "$env_file")
+
+if [ "$sub" = files ]; then
+  printf '%s\n' "${compose_args[@]}"
+  exit 0
+fi
+
+command -v docker >/dev/null 2>&1 || die "docker is required for kit-compose"
+# only record (and warn about) the project name for commands that actually touch a stack: remembering it after a
+# plain `config` would later claim containers exist for a project that was never started
+case "$sub" in up|down|start|stop|restart|run|exec|create|rm|kill|build|pull) remember_project ;; esac
+exec docker compose "${compose_args[@]}" "$sub" "$@"

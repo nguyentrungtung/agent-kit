@@ -61,6 +61,7 @@ fi
 in_shard() { local n="$1"; [ "$SHARD_TOTAL" -le 1 ] && return 0; [ $(( (n - 1) % SHARD_TOTAL + 1 )) -eq "$SHARD_IDX" ]; }
 
 export GIT_AUTHOR_NAME=kit GIT_AUTHOR_EMAIL=kit@example.invalid GIT_COMMITTER_NAME=kit GIT_COMMITTER_EMAIL=kit@example.invalid
+export KIT_HARNESS_DETECT=repo   # --harness auto must not depend on which agent CLIs this machine has
 export GIT_CONFIG_GLOBAL=/dev/null   # the developer's global git config (excludesFile, hooks…) must not hide or cause failures
 unset GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_HEAD_REF GITHUB_BASE_REF GITHUB_REF_NAME GITLAB_CI CI_MERGE_REQUEST_IID CI_MERGE_REQUEST_SOURCE_BRANCH_NAME CI_MERGE_REQUEST_TARGET_BRANCH_NAME CI_COMMIT_BRANCH 2>/dev/null || true
 fail=0
@@ -76,6 +77,7 @@ commit_all() { (cd "$1" && git add -A && git -c core.hooksPath=/dev/null commit 
 yv() { sed -n "s/^$2:[[:space:]]*\([^ #]*\).*/\1/p" "$1/.agent/project.yaml" | head -n1; }
 pv() { sed -n "s/^$2:[[:space:]]*//p" "$1/.agent/project.yaml" | head -n1; }   # whole value (yv stops at the first space)
 hp() { git -C "$1" config --get core.hooksPath 2>/dev/null || true; }
+fill_project() { perl -0pi -e 's/(<!--.*?-->)|\bTODO\b/defined $1 ? $1 : "x"/gse' "$1/.agent/context/PROJECT.md"; }   # what kit-inception / kit-onboard leave (the template comment, which says "TODO", stays)
 
 # ---------------------------------------------------------------- 1. upgrade keeps customised skeletons
 if in_shard 1; then
@@ -180,6 +182,7 @@ d="$WORK/legacy"; fresh "$d"
 (cd "$d" && git init -q && printf '{"name":"x","version":"1.0.0"}\n' > package.json)
 "$KIT" init "$d" --stack node --modules none --yes --no-deps --no-setup --no-tools >"$d.log" 2>&1
 perl -pi -e 's/^kit_version:.*/kit_version: 0.10.0/' "$d/.agent/project.yaml"   # the project was installed with 0.10 …
+perl -ni -e 'print unless /^require_project_context:/' "$d/.agent/project.yaml"   # … so it has no require_project_context key either
 out="$(cd "$d" && git add -A && git commit -qm "chore: init" --no-verify && git branch develop && git checkout -q develop \
   && .agent/scripts/kit-task new "Old task" >/dev/null && f="$(ls .agent/tasks/TASK-001-*.md)" \
   && perl -0pi -e 's/^template: 2\n//m; s/^- \[ \] [A-Z][^\n]*\n//mg; s/(## 2\. Clarifications\n)/$1None\n/' "$f" \
@@ -361,14 +364,21 @@ printf '\n== kit init in an existing repo: Git host, flow, hooks, configs and fi
 
 # --- Git host: a self-hosted GitLab whose URL does not say "gitlab", recognised by its pipeline file
 A="$WORK/ad-gitlab"
-ad "$A" 'printf "stages: [test]\nt:\n  script: [echo]\n" > .gitlab-ci.yml && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify && git remote add origin https://git.example.cloud/data/lakehouse.git && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node
+ad "$A" 'printf "stages: [test]\nt:\n  script: [echo]\n" > .gitlab-ci.yml && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify && git remote add origin https://git.example.cloud/data/lakehouse.git && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --ci auto
 check "pipeline file → git_provider: gitlab"        "[ \"\$(yv \"\$A\" git_provider)\" = gitlab ]"
 check "no .github/ in a GitLab repo"                "[ ! -e \"\$A/.github\" ]"
 check "MR + issue templates installed"              "[ -f \"\$A/.gitlab/merge_request_templates/Default.md\" ] && [ -f \"\$A/.gitlab/issue_templates/task.md\" ]"
 check "your .gitlab-ci.yml is untouched"            "git -C \"\$A\" diff --quiet HEAD -- .gitlab-ci.yml && [ -z \"\$(git -C \"\$A\" status --porcelain .gitlab-ci.yml)\" ]"
 check "runtime provider agrees"                     "[ \"\$(cd \"\$A\" && . .agent/scripts/lib.sh && git_provider)\" = gitlab ]"
-A="$WORK/ad-github"; ad "$A" 'git remote add origin git@github.com:acme/app.git && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node
+A="$WORK/ad-github"; ad "$A" 'git remote add origin git@github.com:acme/app.git && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --ci auto
 check "github remote → github files only"           "[ \"\$(yv \"\$A\" git_provider)\" = github ] && [ -f \"\$A/.github/workflows/ci.yml\" ] && [ ! -e \"\$A/.gitlab\" ]"
+A="$WORK/ad-ci-default"
+ad "$A" 'printf "stages: [test]\nt:\n  script: [echo]\n" > .gitlab-ci.yml && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify && git remote add origin https://git.example.cloud/data/lakehouse.git && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node
+check "default --ci none sets git_provider without creating CI templates" "[ \"\$(yv \"\$A\" git_provider)\" = gitlab ] && [ ! -e \"\$A/.gitlab\" ] && [ ! -e \"\$A/.gitlab-ci.kit.yml\" ] && [ ! -e \"\$A/.github\" ]"
+commit_all "$A"; "$KIT" upgrade "$A" >"$A.up.log" 2>&1
+check "upgrade preserves --ci none without adding CI templates" "[ ! -e \"\$A/.gitlab\" ] && [ ! -e \"\$A/.gitlab-ci.kit.yml\" ] && [ ! -e \"\$A/.github\" ]"
+A="$WORK/ad-ci-multi"; ad "$A" 'mkdir -p api web && printf "[project]\nname=\"a\"\n" > api/pyproject.toml && printf "{\"name\":\"w\",\"version\":\"1\"}\n" > web/package.json' --stack python:api,node:web --provider gitlab
+check "multi-stack GitLab with --ci none emits no kit-quality image note" "! grep -q 'need another image' \"\$A.log\""
 A="$WORK/ad-none"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --provider none
 check "--provider none installs no host files"      "[ \"\$(yv \"\$A\" git_provider)\" = none ] && [ ! -e \"\$A/.github\" ] && [ ! -e \"\$A/.gitlab\" ]"
 rc=0; "$KIT" init "$WORK/ad-bad" --provider svn >/dev/null 2>&1 || rc=$?
@@ -377,12 +387,12 @@ check "--provider rejects other values"             "[ $rc -ne 0 ]"
 # --- flow: trunk-based when an existing repo has no develop; gitflow when it has one or is brand new
 A="$WORK/ad-trunk"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack node
 check "existing repo without develop → trunk"       "[ \"\$(yv \"\$A\" develop_branch)\" = main ] && ! git -C \"\$A\" show-ref -q --verify refs/heads/develop"
-commit_all "$A"; tip="$(git -C "$A" rev-parse main)"
+fill_project "$A"; commit_all "$A"; tip="$(git -C "$A" rev-parse main)"
 (cd "$A" && .agent/scripts/kit-task new "Trunk task" >/dev/null && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1)
 check "kit-task start branches from main"           "[ \"\$(git -C \"\$A\" rev-parse --abbrev-ref HEAD)\" = feature/TASK-001-trunk-task ] && [ \"\$(git -C \"\$A\" merge-base HEAD main)\" = \"$tip\" ]"
 A="$WORK/ad-flow-develop"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify && git branch develop' --stack node
 check "a develop branch → gitflow as before"        "[ \"\$(yv \"\$A\" develop_branch)\" = develop ]"
-commit_all "$A"; (cd "$A" && git checkout -q develop && git merge -q --ff-only main); dtip="$(git -C "$A" rev-parse develop)"
+fill_project "$A"; commit_all "$A"; (cd "$A" && git checkout -q develop && git merge -q --ff-only main); dtip="$(git -C "$A" rev-parse develop)"
 (cd "$A" && .agent/scripts/kit-task new "Null ngay tiep nhan" --type bug >/dev/null && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1)
 (cd "$A" && .agent/scripts/kit-task new "测试任务" >/dev/null 2>&1)
 check "a title with no Latin letters still gives a valid slug" "ls \"\$A\"/.agent/tasks/TASK-002-task.md >/dev/null 2>&1"
@@ -402,19 +412,49 @@ A="$WORK/ad-dup"
 ad "$A" 'mkdir -p ingestion/docker platform/compose && printf "[project]\nname=\"i\"\n" > ingestion/pyproject.toml && printf "line-length = 99\n" > ruff.toml && printf "FROM python:3.12\n" > ingestion/docker/Dockerfile && printf "services:\n  app: {}\n" > platform/compose/core.yml' --stack python:ingestion --modules devops
 check "root ruff.toml → no second ruff.toml in ingestion/" "[ ! -e \"\$A/ingestion/ruff.toml\" ] && grep -q 'not adding a second' \"\$A.log\""
 check "own Dockerfile kept, no generic one added"    "[ ! -e \"\$A/ingestion/Dockerfile\" ] && grep -q 'generic Dockerfile is not added' \"\$A.log\""
-check "own compose file (core.yml in compose/) → no compose.yaml generated" "[ ! -e \"\$A/compose.yaml\" ] && grep -q 'not generating a second compose.yaml' \"\$A.log\""
+check "own compose file (core.yml in compose/) → no compose.yaml generated" "[ ! -e \"\$A/compose.yaml\" ] && grep -q 'not generating a second compose.yaml' \"\$A.log\" && [ \"\$(yv \"\$A\" compose_dir)\" = 'platform/compose' ] && [ \"\$(yv \"\$A\" compose_base)\" = 'core.yml' ]"
 check "cmd_up / down / logs left empty"              "[ -z \"\$(yv \"\$A\" cmd_up)\" ] && [ -z \"\$(yv \"\$A\" cmd_down)\" ]"
 A="$WORK/ad-nodup"; ad "$A" 'mkdir -p ingestion && printf "[project]\nname=\"i\"\n" > ingestion/pyproject.toml' --stack python:ingestion --modules devops
-check "without them the kit's own files are added"   "[ -f \"\$A/ingestion/ruff.toml\" ] && [ -f \"\$A/ingestion/Dockerfile\" ] && [ -f \"\$A/compose.yaml\" ] && [ -n \"\$(yv \"\$A\" cmd_up)\" ]"
+check "without them the kit's own files are added (base + dev/staging/prod compose)" "[ -f \"\$A/ingestion/ruff.toml\" ] && [ -f \"\$A/ingestion/Dockerfile\" ] && [ -f \"\$A/compose.yaml\" ] && [ -f \"\$A/compose/compose.dev.yaml\" ] && [ -f \"\$A/compose/compose.prod.yaml\" ] && [ -f \"\$A/compose/.env.prod.example\" ] && grep -q 'kit-compose' \"\$A/.agent/project.yaml\""
+check "gitignore keeps .env.*.example while ignoring .env.dev/.env.prod" "git -C \"\$A\" check-ignore -q compose/.env.dev && git -C \"\$A\" check-ignore -q compose/.env.prod && ! git -C \"\$A\" check-ignore -q compose/.env.dev.example && ! git -C \"\$A\" check-ignore -q compose/.env.prod.example"
+f_dev="$(cd "$A" && .agent/scripts/kit-compose --env dev files | tr '\n' ' ')"
+f_prd="$(cd "$A" && .agent/scripts/kit-compose --env prod files | tr '\n' ' ')"
+# dev gets a real compose/.env.dev at init (so `kit-run up` works); prod has only its template, which `config` accepts
+check "kit-compose resolves base + profile overlay + the dev env file / the prod .example" "printf '%s' \"\$f_dev\" | grep -q -- '-f compose.yaml -f compose/compose.dev.yaml --env-file compose/.env.dev ' && printf '%s' \"\$f_prd\" | grep -q -- '-f compose.yaml -f compose/compose.prod.yaml --env-file compose/.env.prod.example'"
+up_prd_rc=0; (cd "$A" && .agent/scripts/kit-compose --env prod up >/dev/null 2>&1) || up_prd_rc=$?
+check "kit-compose refuses up when real .env.prod is absent" "[ $up_prd_rc -ne 0 ]"
+ops_ok_rc=0; ops_ok_out="$(cd "$A" && PATH="/nonexistent:/usr/bin:/bin" .agent/scripts/kit-ops-lint 2>&1)" || ops_ok_rc=$?
+printf '%s\n' 'DEV_ONLY_VAR=1' >> "$A/compose/.env.dev.example"
+ops_fail_rc=0; ops_fail_out="$(cd "$A" && PATH="/nonexistent:/usr/bin:/bin" .agent/scripts/kit-ops-lint 2>&1)" || ops_fail_rc=$?
+check "kit-ops-lint enforces .env.*.example parity across profiles" "[ $ops_ok_rc -eq 0 ] && printf '%s\n' \"\$ops_ok_out\" | grep -q 'env parity (compose/.env.prod.example)' && [ $ops_fail_rc -ne 0 ] && printf '%s\n' \"\$ops_fail_out\" | grep -q 'DEV_ONLY_VAR'"
+
+# Symfony config/services.yaml must NOT be misdetected as Docker Compose
+A_SYM="$WORK/sym-services"; fresh "$A_SYM"
+(cd "$A_SYM" && git init -q -b main && mkdir -p config && printf '{"require":{"symfony/framework-bundle":"^7"}}\n' > composer.json && touch symfony.lock && printf "services:\n  _defaults:\n    autowire: true\n    autoconfigure: true\n" > config/services.yaml && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify)
+"$KIT" init "$A_SYM" --preset app --yes --no-deps --no-setup --no-tools >"$A_SYM.log" 2>&1
+check "Symfony config/services.yaml not misdetected as Docker Compose" "[ -f \"\$A_SYM/compose.yaml\" ] && [ \"\$(yv \"\$A_SYM\" compose_base)\" = 'compose.yaml' ]"
+
+# DE multi-base compose + secrets-scan .env.*.sample/.template
+A_DE="$WORK/de-compose"; fresh "$A_DE"
+(cd "$A_DE" && git init -q -b main && mkdir -p platform/compose ingestion && printf "[project]\nname=\"i\"\n" > ingestion/pyproject.toml \
+  && printf "services:\n  minio:\n    image: minio/minio:latest\n" > platform/compose/core.yml && printf "services:\n  spark:\n    image: spark:3.5\n" > platform/compose/spark.yml \
+  && printf "services:\n  pg-local:\n    image: postgres:15\n" > platform/compose/local-serving.override.yml && printf "ENV=1\n" > platform/.env.example \
+  && printf "ENV=dev\n" > platform/.env.dev.sample \
+  && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify)
+"$KIT" init "$A_DE" --preset data --harness codex --yes --no-deps --no-setup --no-tools >"$A_DE.log" 2>&1
+de_files="$(cd "$A_DE" && .agent/scripts/kit-compose --env dev files | tr '\n' ' ')"
+check "DE repo auto-wires multi-base compose_base + local-serving override without devops module" "printf '%s' \"\$de_files\" | grep -q -- '-f platform/compose/core.yml -f platform/compose/spark.yml -f platform/compose/local-serving.override.yml --env-file platform/.env.example'"
+sec_de_rc=0; (cd "$A_DE" && .agent/scripts/kit-secrets-scan --all >/dev/null 2>&1) || sec_de_rc=$?
+check "kit-secrets-scan permits .env.*.sample/.example templates" "[ $sec_de_rc -eq 0 ]"
 for pr in data app; do   # presets pick modules, so these two run kit init without --modules none
   A="$WORK/ad-perf-$pr"; fresh "$A"; (cd "$A" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)
   "$KIT" init "$A" --yes --no-deps --no-setup --no-tools --stack node --preset "$pr" >"$A.log" 2>&1 || true
 done
 check "app preset: k6 perf smoke + cmd_perf"         "[ -f \"\$WORK/ad-perf-app/perf/smoke.js\" ] && grep -q '^cmd_perf:[[:space:]]*if ' \"\$WORK/ad-perf-app/.agent/project.yaml\""
-check "data preset: no perf files, cmd_perf empty"   "[ ! -e \"\$WORK/ad-perf-data/perf\" ] && ! grep -q '^cmd_perf:[[:space:]]*if ' \"\$WORK/ad-perf-data/.agent/project.yaml\""
+check "data preset: lean DE modules only (no perf/ba/sa/security)" "[ ! -e \"\$WORK/ad-perf-data/perf\" ] && ! grep -q '^cmd_perf:[[:space:]]*if ' \"\$WORK/ad-perf-data/.agent/project.yaml\" && [ -d \"\$WORK/ad-perf-data/.agent/plugins/data\" ] && [ ! -d \"\$WORK/ad-perf-data/.agent/plugins/ba\" ] && [ ! -d \"\$WORK/ad-perf-data/.agent/plugins/sa\" ] && [ ! -d \"\$WORK/ad-perf-data/.agent/plugins/security\" ]"
 
 # --- the repo's own .gitignore may hide kit files: say so
-A="$WORK/ad-ignored"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json && printf "AGENTS.md\n.claude/\n" > .gitignore' --stack node
+A="$WORK/ad-ignored"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json && printf "AGENTS.md\n.claude/\n" > .gitignore' --stack node --harness claude
 check "ignored kit files are reported at install"    "grep -q 'ignores kit files' \"\$A.log\""
 out="$(cd "$A" && .agent/scripts/kit-doctor 2>&1 || true)"
 check "kit-doctor reports them too"                  "printf '%s\n' \"\$out\" | grep -q 'ignores kit files'"
@@ -472,7 +512,7 @@ rm -rf "$A/ingestion/.venv"
 check "kit upgrade (twice) does not bring skipped configs back" "[ ! -e \"\$A/ingestion/mypy.ini\" ] && [ ! -e \"\$A/transform/.sqlfluff\" ]"
 
 # --- .claude/settings.json: the first backup is the user's original and survives later merges
-A="$WORK/ex-settings"; ad "$A" 'mkdir -p .claude && printf "{\"permissions\":{\"allow\":[\"Bash(make ORIGINAL)\"]}}\n" > .claude/settings.json && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack node
+A="$WORK/ex-settings"; ad "$A" 'mkdir -p .claude && printf "{\"permissions\":{\"allow\":[\"Bash(make ORIGINAL)\"]}}\n" > .claude/settings.json && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack node --harness claude
 jq '.permissions.allow += ["Bash(make mine)"]' "$A/.claude/settings.json" > "$A/s.tmp" && mv "$A/s.tmp" "$A/.claude/settings.json"
 "$KIT" upgrade "$A" --allow-dirty >/dev/null 2>&1 || true
 check "settings.json.bak-kit still holds the original" "jq -e '.permissions.allow == [\"Bash(make ORIGINAL)\"]' \"\$A/.claude/settings.json.bak-kit\" >/dev/null && grep -q 'make mine' \"\$A/.claude/settings.json\""
@@ -490,7 +530,7 @@ check "…but is offered again when the kit's version changes" "[ -f \"\$A/AGENT
 # --- kit-migrate: kit-adopt-scan inventories old agent rules, links into them, secrets in docs, hidden files, own CI checks
 printf '\n== kit-adopt-scan: inventory for kit-migrate (read-only, values never printed)\n'
 A="$WORK/ex-migrate"
-ad "$A" 'mkdir -p agent docs/nghiep-vu docs/tham-chieu tools/checks \
+ad "$A" 'mkdir -p agent docs/nghiep-vu docs/tham-chieu docs/conventions tools/checks \
   && printf "# Rules\nSee agent/rules-security.md and agent/project.md\n" > AGENTS.md && printf "# Security\nnever log tokens\n" > agent/rules-security.md \
   && printf "# Project\n" > agent/project.md && printf "Read agent/rules-security.md first\n" > docs/nghiep-vu/flow.md \
   && printf "{\"client_secret\": \"Zq8vK2mN4pR7sT1w\"}\n" > docs/tham-chieu/api.postman_collection.json \
@@ -500,7 +540,7 @@ ad "$A" 'mkdir -p agent docs/nghiep-vu docs/tham-chieu tools/checks \
   && printf "print(1)\n" > tools/checks/check_registry.py \
   && printf "stages: [test]\nchecks:\n  stage: test\n  script:\n    - python3 tools/checks/check_registry.py --token glpat-SeCrEt0123456789\n" > .gitlab-ci.yml \
   && printf "AGENTS.md\nagent/\ndocs/\n" > .gitignore && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json \
-  && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack node
+  && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack node --ci auto --harness claude
 before="$(git -C "$A" status --porcelain | sort)"
 scan="$(cd "$A" && .agent/scripts/kit-adopt-scan 2>/dev/null || true)"
 sec() { printf '%s\n' "$scan" | awk -v h="## $1." 'index($0, h) == 1 {f=1; next} /^## / {f=0} f'; }
@@ -518,6 +558,7 @@ check "§6 .kit-new left to merge"                    "sec 6 | grep -q 'AGENTS.m
 check "§7 kit pipeline not included yet"             "sec 7 | grep -q 'NOT included'"
 check "§8 CI check no cmd_* covers"                  "sec 8 | grep -q 'tools/checks/check_registry.py'"
 check "§8 never prints the CI command (tokens)"       "! printf '%s\n' \"\$scan\" | grep -q 'glpat-SeCrEt'"
+check "§10 detects overlapping conventions folder"     "sec 10 | grep -q 'docs/conventions.*Overwrite/Keep'"
 check "report saved in .agent/local (ignored)"       "[ -f \"\$A/.agent/local/adopt-scan.md\" ] && git -C \"\$A\" check-ignore -q .agent/local/adopt-scan.md"
 check "read-only: git status unchanged"              "[ \"\$(git -C \"\$A\" status --porcelain | sort)\" = \"\$before\" ]"
 check "kit-migrate skill installed for every harness" "[ -f \"\$A/.agent/skills/kit-migrate/SKILL.md\" ] && [ -L \"\$A/.claude/skills/kit-migrate\" ] && grep -q '\`kit-migrate\`' \"\$A/AGENTS.md.kit-new\""
@@ -526,7 +567,17 @@ check "doctor points at kit-migrate"                 "printf '%s\n' \"\$out\" | 
 check "init next steps name kit-migrate"             "grep -q 'run kit-migrate, then kit-onboard' \"\$A.log\""
 A="$WORK/ex-clean"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack node
 scan="$(cd "$A" && .agent/scripts/kit-adopt-scan 2>/dev/null || true)"
-check "clean repo: nothing to migrate"               "sec 1 | grep -q 'None found' && sec 2 | grep -q '^None' && sec 4 | grep -q 'Nothing found'"
+check "clean repo: nothing to migrate (including §10)"   "sec 1 | grep -q 'None found' && sec 2 | grep -q '^None' && sec 4 | grep -q 'Nothing found' && sec 10 | grep -q 'No overlapping'"
+# §10 freshness audit flags stale docs dir & survives unborn HEAD (0 commits)
+A_STALE="$WORK/ex-stale"; fresh "$A_STALE"
+(cd "$A_STALE" && git init -q -b main && mkdir -p docs/legacy src && echo "old" > docs/legacy/a.md && git add -A && GIT_AUTHOR_DATE="2024-01-01T00:00:00Z" GIT_COMMITTER_DATE="2024-01-01T00:00:00Z" git -c core.hooksPath=/dev/null commit -qm "docs: old" --no-verify && echo "code" > src/app.py && git add -A && git -c core.hooksPath=/dev/null commit -qm "feat: code" --no-verify)
+"$KIT" init "$A_STALE" --stack python --modules none --yes --no-deps --no-setup --no-tools >"$A_STALE.log" 2>&1
+scan_stale="$(cd "$A_STALE" && .agent/scripts/kit-adopt-scan 2>/dev/null || true)"
+check "§10 flags doc dirs older than codebase changes"    "printf '%s\n' \"\$scan_stale\" | awk '/^## 10\\./{f=1;next}/^## /{f=0}f' | grep -q 'docs/legacy/.*2024-01-01'"
+A_UNBORN="$WORK/ex-unborn"; fresh "$A_UNBORN"; (cd "$A_UNBORN" && git init -q -b main && mkdir -p docs/old && echo "x" > docs/old/a.md)
+"$KIT" init "$A_UNBORN" --stack python --modules none --yes --no-deps --no-setup --no-tools >"$A_UNBORN.log" 2>&1
+unborn_rc=0; (cd "$A_UNBORN" && .agent/scripts/kit-adopt-scan >/dev/null 2>&1) || unborn_rc=$?
+check "kit-adopt-scan survives unborn HEAD (0 commits)" "[ $unborn_rc -eq 0 ]"
 
 A="$WORK/ex-new"; ad "$A" "$EX_SETUP" --stack python:ingestion,dbt:transform --mode new
 check "--mode new: full set-up in an existing repo"  "grep -q '^cmd_typecheck:.*mypy' \"\$A/.agent/project.yaml\" && [ -f \"\$A/ingestion/mypy.ini\" ]"
@@ -596,7 +647,7 @@ else printf '  skip kit-dq (sqlite3 not installed)\n'; fi
 
 # ---------------------------------------------------------------- kit-catalog + kit-doc-coverage (module data)
 printf '\n== kit-catalog / kit-doc-coverage: which data to use, and how much of it is documented\n'
-A="$WORK/catalog"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --modules data
+A="$WORK/catalog"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --modules data --harness claude
 check "lakehouse decisions + failure modes shipped"   "[ -f \"\$A/.agent/rules/data/lakehouse.md\" ] && grep -q 'lakehouse.md' \"\$A/.agent/skills/kit-data/SKILL.md\""
 check "catalog templates + kit-catalog skill installed" "for f in README entities metrics rules; do [ -f \"\$A/docs/data/catalog/\$f.md\" ] || exit 1; done && [ -L \"\$A/.claude/skills/kit-catalog\" ] && grep -q 'docs/data/catalog' \"\$A/.agent/skills/kit-da/SKILL.md\""
 mkdir -p "$A/transform/target"; printf 'name: "lake"\nprofile: lake\n' > "$A/transform/dbt_project.yml"
@@ -749,17 +800,17 @@ rc=0; out="$(cd "$r" && GITHUB_ACTIONS=true GITHUB_EVENT_NAME=pull_request GITHU
 check "GitHub PR variables are read"                "[ $rc -ne 0 ] && printf '%s\n' \"\$out\" | grep -q \"branch 'wip/gh'\""
 
 printf '\n== GitLab pipeline: installed with the stack image and setup; your own .gitlab-ci.yml is never edited\n'
-A="$WORK/gl-new"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --provider gitlab
+A="$WORK/gl-new"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --provider gitlab --ci auto
 check "no pipeline yet → .gitlab-ci.yml is installed" "[ -f \"\$A/.gitlab-ci.yml\" ] && [ ! -e \"\$A/.gitlab-ci.kit.yml\" ]"
 check "image and setup are filled in, no placeholder left" "grep -q 'image: node:22' \"\$A/.gitlab-ci.yml\" && grep -q -- '- corepack enable' \"\$A/.gitlab-ci.yml\" && ! grep -q '@@' \"\$A/.gitlab-ci.yml\""
 check "all four jobs are defined (valid YAML)"      "ruby -ryaml -e 'd = YAML.load_file(ARGV[0]); exit(%w[kit-guard kit-quality kit-sast kit-deps].all? { |j| d.key?(j) } ? 0 : 1)' \"\$A/.gitlab-ci.yml\""
 check "every gate goes through kit-ci"              "grep -q 'kit-ci guard' \"\$A/.gitlab-ci.yml\" && grep -q 'kit-ci task-gates' \"\$A/.gitlab-ci.yml\" && grep -q 'kit-ci api' \"\$A/.gitlab-ci.yml\""
 commit_all "$A"; (cd "$A" && "$KIT" upgrade . --allow-dirty >"$A.up.log" 2>&1 || true)
 check "upgrade keeps the pipeline stable"           "[ -z \"\$(git -C \"\$A\" status --porcelain)\" ] && [ ! -e \"\$A/.gitlab-ci.yml.kit-new\" ]"
-A="$WORK/gl-own"; ad "$A" 'printf "stages: [test]\nmine:\n  script: [echo mine]\n" > .gitlab-ci.yml && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node
+A="$WORK/gl-own"; ad "$A" 'printf "stages: [test]\nmine:\n  script: [echo mine]\n" > .gitlab-ci.yml && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --ci auto
 check "own pipeline untouched, kit's written beside it" "grep -q 'echo mine' \"\$A/.gitlab-ci.yml\" && ! grep -q kit-guard \"\$A/.gitlab-ci.yml\" && grep -q 'kit-guard' \"\$A/.gitlab-ci.kit.yml\" && grep -q 'local: .gitlab-ci.kit.yml' \"\$A.log\""
 for stk in python go; do   # every stack resolves to a real image
-  B="$WORK/gl-$stk"; ad "$B" 'printf "[project]\nname=\"x\"\n" > pyproject.toml; printf "module x\n" > go.mod' --stack $stk --provider gitlab
+  B="$WORK/gl-$stk"; ad "$B" 'printf "[project]\nname=\"x\"\n" > pyproject.toml; printf "module x\n" > go.mod' --stack $stk --provider gitlab --ci auto
   check "$stk stack image in the pipeline"          "grep -qE '^  image: (python:3.12|golang:1.23)\$' \"\$B/.gitlab-ci.yml\""
 done
 
@@ -772,7 +823,7 @@ GIT_CONFIG_GLOBAL="$GX/config" "$KIT" init "$A" --yes --no-deps --no-setup --no-
 check "a global excludesFile does not drop .env from the repo" "sed -n '/^# >>> agent-kit/,/^# <<< agent-kit/p' \"\$A/.gitignore\" | grep -qx '.env'"
 A="$WORK/rv-anchored"; ad "$A" 'printf "/.env\n/secrets/\n" > .gitignore && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node
 check "root-anchored /.env does not stand in for .env at any depth" "git -C \"\$A\" check-ignore -q svc/.env && git -C \"\$A\" check-ignore -q svc/secrets/x"
-A="$WORK/rv-glmulti"; ad "$A" 'mkdir -p api web && printf "[project]\nname=\"a\"\n" > api/pyproject.toml && printf "{\"name\":\"w\",\"version\":\"1\"}\n" > web/package.json' --stack python:api,node:web --provider gitlab
+A="$WORK/rv-glmulti"; ad "$A" 'mkdir -p api web && printf "[project]\nname=\"a\"\n" > api/pyproject.toml && printf "{\"name\":\"w\",\"version\":\"1\"}\n" > web/package.json' --stack python:api,node:web --provider gitlab --ci auto
 check "GitLab: no node setup in the python image, guard has no stack setup" "! grep -q 'corepack enable' \"\$A/.gitlab-ci.yml\" && awk '/^kit-guard:/,/^kit-quality:/' \"\$A/.gitlab-ci.yml\" | grep -vq 'pip install' && grep -q 'need another image' \"\$A.log\""
 A="$WORK/rv-gradle"; ad "$A" 'printf "plugins { id \"java\" }\n" > build.gradle && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack java-gradle
 check "existing Gradle repo: no gates for plugins it lacks" "[ -z \"\$(yv \"\$A\" cmd_format_check)\" ] && [ -z \"\$(yv \"\$A\" cmd_lint)\" ] && [ -z \"\$(yv \"\$A\" cmd_audit)\" ] && [ -z \"\$(yv \"\$A\" cmd_arch)\" ] && grep -qE '^cmd_test: (./gradlew|gradle) ' \"\$A/.agent/project.yaml\" && grep -q 'does not use: spotless' \"\$A.log\""
@@ -782,7 +833,7 @@ A="$WORK/rv-ts"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\",\"devDepende
 check "existing TypeScript repo keeps its typecheck gate" "grep -q '^cmd_typecheck: npx --no-install tsc --noEmit' \"\$A/.agent/project.yaml\""
 A="$WORK/rv-dbt"; ad "$A" 'printf "name: t\nprofile: t\n" > dbt_project.yml && printf "t:\n  outputs:\n    ci:\n      type: duckdb\n" > profiles.yml && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack dbt
 check "existing dbt repo without packages.yml: no evaluator gate" "[ -z \"\$(yv \"\$A\" cmd_arch)\" ] && grep -q 'dbt_project_evaluator is not in packages.yml' \"\$A.log\""
-A="$WORK/rv-hint"; ad "$A" 'printf "stages: [test]\nmine:\n  script: [echo mine]\n" > .gitlab-ci.yml && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --provider gitlab
+A="$WORK/rv-hint"; ad "$A" 'printf "stages: [test]\nmine:\n  script: [echo mine]\n" > .gitlab-ci.yml && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --provider gitlab --ci auto
 check "new project: gitflow_enforce: block"          "grep -q '^gitflow_enforce: block' \"\$A/.agent/project.yaml\""
 sed -i.bak '/^gitflow_enforce:/d; /^branch_exempt_regex:/d' "$A/.agent/project.yaml" && rm -f "$A/.agent/project.yaml.bak"   # = installed by 0.13
 commit_all "$A"; "$KIT" upgrade "$A" >"$A.up.log" 2>&1 || true
@@ -831,7 +882,7 @@ fi
 if in_shard 6; then
 printf '\n== inner loop: file check after each edit, same failure 3 turns, test_fast, kit-task new --help\n'
 A="$WORK/il-new"; fresh "$A"; (cd "$A" && git init -q -b main)
-"$KIT" init "$A" --yes --no-deps --no-setup --no-tools --modules none --stack python >"$A.log" 2>&1
+"$KIT" init "$A" --yes --no-deps --no-setup --no-tools --modules none --stack python --harness claude >"$A.log" 2>&1
 check "new python project: per-file check and PostToolUse hook installed" "[ \"\$(pv \"\$A\" check_file_py)\" = 'ruff format --check --force-exclude -q {file} && ruff check --force-exclude -q {file}' ] && [ -x \"\$A/.agent/hooks/post-edit.sh\" ] && jq -e '.hooks.PostToolUse[0].matcher == \"Edit|Write|MultiEdit\"' \"\$A/.claude/settings.json\" >/dev/null"
 check "new project: Stop gate runs test_fast; empty cmd_test_fast is skipped" "grep -q '^stop_checks: format_check lint test_fast' \"\$A/.agent/project.yaml\" && printf '%s' \"\$(cd \"\$A\" && .agent/scripts/kit-run test_fast 2>&1)\" | grep -q 'skip.*test_fast'"
 A="$WORK/il-uv"; fresh "$A"; (cd "$A" && git init -q -b main && printf '[project]\nname="x"\n' > pyproject.toml && : > uv.lock)
@@ -912,7 +963,7 @@ A="$WORK/il-biome"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\",\"devDepe
 check "existing repo with prettier but no eslint: no per-file check that would call eslint" "! grep -E '^check_file_ts:' \"\$A/.agent/project.yaml\" | grep -q eslint"
 
 A="$WORK/il-up"; fresh "$A"; (cd "$A" && git init -q -b main)
-"$KIT" init "$A" --yes --no-deps --no-setup --no-tools --modules none --stack python >"$A.log" 2>&1
+"$KIT" init "$A" --yes --no-deps --no-setup --no-tools --modules none --stack python --harness claude >"$A.log" 2>&1
 sed -i.bak '/^check_file_/d; /^# Checked right after/d; /^cmd_test_fast:/d' "$A/.agent/project.yaml" && rm -f "$A/.agent/project.yaml.bak"
 jq 'del(.hooks.PostToolUse)' "$A/.claude/settings.json" > "$A/s.tmp" && mv "$A/s.tmp" "$A/.claude/settings.json"; rm -f "$A/.agent/hooks/post-edit.sh"; grep -v ' .agent/hooks/post-edit.sh$' "$A/.agent/kit.manifest" > "$A/m.tmp" && mv "$A/m.tmp" "$A/.agent/kit.manifest"   # = a 0.15 install
 commit_all "$A"; "$KIT" upgrade "$A" >"$A.up.log" 2>&1 || true
@@ -978,7 +1029,7 @@ check "upgrade leaves root clean" "[ ! -e \"\$A/.agents\" ] && [ ! -e \"\$A/.git
 
 # Conflicting custom files on upgrade are preserved (never silently deleted)
 UP3="$WORK/up-conflict"; fresh "$UP3"; (cd "$UP3" && git init -q -b main)
-"$KIT" init "$UP3" --yes --no-deps --no-setup --no-tools --modules none --stack node >"$UP3.log" 2>&1
+"$KIT" init "$UP3" --yes --no-deps --no-setup --no-tools --modules none --stack node --harness claude >"$UP3.log" 2>&1
 printf '@AGENTS.md\n# USER CUSTOM ROOT\n' > "$UP3/CLAUDE.md"
 printf '{"threshold": 5}\n' > "$UP3/.jscpd.json"
 commit_all "$UP3"
@@ -1008,6 +1059,7 @@ check "guard-files blocks macOS case-variant secret/guardrail" "[ \"\$(gf Read '
 check "guard-files blocks Grep/Glob on secrets/ and .ssh/"     "[ \"\$(gf_path Grep 'secrets/')\" = 2 ] && [ \"\$(gf_path Glob 'secrets')\" = 2 ] && [ \"\$(gf_path Grep '.ssh/')\" = 2 ] && [ \"\$(gf_path Grep '.ssh')\" = 2 ]"
 check "guard-files asks on case-variant CI workflow Write"     "gf_out Write '.GitHub/workflows/evil.yml' | grep -q 'editing CI workflow'"
 check "guard-files blocks Read of traversal .env"              "[ \"\$(gf Read 'src/../.env')\" = 2 ]"
+check "guard-files allows .env.*.example templates while blocking .env.prod/.env.dev" "[ \"\$(gf Read 'compose/.env.dev.example')\" = 0 ] && [ \"\$(gf Read 'compose/.env.prod.example')\" = 0 ] && [ \"\$(gf Read 'compose/.env.dev')\" = 2 ] && [ \"\$(gf Read 'compose/.env.prod')\" = 2 ]"
 check "guard-files allows normal source file Edit"             "[ \"\$(gf Edit './src/app.ts')\" = 0 ]"
 
 check "guard-bash blocks kit-* multiline injection"            "[ \"\$(gb \$'.agent/scripts/kit-task status\\ncat .env')\" = 2 ]"
@@ -1024,12 +1076,15 @@ check "guard-bash blocks '->.agent/...' unquoted redirect"     "[ \"\$(gb 'echo 
 check "guard-bash blocks git global flags (-c quoted, --git-dir, -C.) on main" "[ \"\$(gb 'git -c \"user.name=John Doe\" commit -m x')\" = 2 ] && [ \"\$(gb 'git --git-dir .git commit -m x')\" = 2 ] && [ \"\$(gb 'git -C. commit -m x')\" = 2 ] && [ \"\$(gb 'git -C . push --force')\" = 2 ] && [ \"\$(gb 'git -C . reset --hard')\" = 2 ] && [ \"\$(gb 'git -C . -C . commit -m x')\" = 2 ]"
 check "guard-bash blocks wrapped/subshell/nested git commands" "[ \"\$(gb 'env git push --force')\" = 2 ] && [ \"\$(gb 'command git commit -m x')\" = 2 ] && [ \"\$(gb '(git reset --hard)')\" = 2 ] && [ \"\$(gb 'bash -c \"git push --force\"')\" = 2 ] && [ \"\$(gb 'echo \$(git reset --hard)')\" = 2 ] && [ \"\$(gb 'echo \`git commit -m x\`')\" = 2 ]"
 check "guard-bash allows prefixed ./ kit-task & checkpoint with '->' + prod" "[ \"\$(gb './.agent/scripts/kit-task checkpoint \"docs: prod -> staging\"')\" = 0 ] && [ \"\$(gb '.agent/scripts/kit-task checkpoint \"vercel --prod\"')\" = 0 ]"
+gb_out() { jq -cn --arg cmd "$1" '{tool_name:"Bash",tool_input:{command:$cmd}}' | CLAUDE_PROJECT_DIR="$G2" "$G2/.agent/hooks/guard-bash.sh" 2>&1 || true; }
+check "guard-bash allows .env.*.example + dev/config compose while blocking .env.prod and asking on prod up" "[ \"\$(gb 'cat compose/.env.prod.example')\" = 0 ] && [ \"\$(gb 'cat compose/.env.prod')\" = 2 ] && [ \"\$(gb '.agent/scripts/kit-compose --env prod config')\" = 0 ] && [ -z \"\$(gb_out '.agent/scripts/kit-compose --env prod config')\" ] && printf '%s' \"\$(gb_out '.agent/scripts/kit-compose --env prod up -d')\" | grep -q 'staging/production' && printf '%s' \"\$(gb_out '.agent/scripts/kit-compose --env \"staging\" down')\" | grep -q 'staging/production' && printf '%s' \"\$(gb_out '.agent/scripts/kit-compose down -v')\" | grep -q 'destroys local Docker'"
 
 T="$WORK/db-auth-project"; fresh "$T"; (cd "$T" && git init -q -b main)
 "$KIT" init "$T" --yes --no-deps --no-setup --no-tools --modules none --stack node >"$T.log" 2>&1
 mkdir -p "$T/docs/adr"
 echo '# 0001' > "$T/docs/adr/0001-unrelated.md"
 echo '# 0002' > "$T/docs/adr/0002-auth-flow.md"
+fill_project "$T"
 (cd "$T" && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify && git checkout -qb develop)
 # Clean LESSONS.md: kit-task start must NOT echo HTML comment tags as relevant lessons
 t0id="$(cd "$T" && .agent/scripts/kit-task new "Clean start check" --type feat --tags '[auth]' | tail -n1)"
@@ -1085,16 +1140,22 @@ cat > "$OS/bin/openspec" <<'EOS'
 #!/usr/bin/env bash
 [ "${1:-}" = "--version" ] && { echo "2.1.1"; exit 0; }
 if [ "${1:-}" = "init" ]; then
-  mkdir -p .agents/skills/openspec-propose .claude/skills openspec/specs openspec/changes/archive
-  printf -- "---\nname: openspec-propose\ndescription: propose\n---\n" > .agents/skills/openspec-propose/SKILL.md
-  printf '{"target":"shared"}' > .agents/skills/.openspec-target
-  ln -sfn ../../.agents/skills/openspec-propose .claude/skills/openspec-propose
+  mkdir -p openspec/specs openspec/changes/archive
+  if printf '%s\n' "$*" | grep -qE -- '--tools (all|[^ ]*(claude|codex|gemini|antigravity|dsh))'; then
+    mkdir -p .agents/skills/openspec-propose
+    printf -- "---\nname: openspec-propose\ndescription: propose\n---\n" > .agents/skills/openspec-propose/SKILL.md
+    printf '{"target":"shared"}' > .agents/skills/.openspec-target
+    if printf '%s\n' "$*" | grep -qE -- '--tools (all|[^ ]*claude)'; then
+      mkdir -p .claude/skills
+      ln -sfn ../../.agents/skills/openspec-propose .claude/skills/openspec-propose
+    fi
+  fi
   exit 0
 fi
 exit 0
 EOS
 chmod +x "$OS/bin/openspec"
-"$KIT" init "$OS" --preset app --yes --no-deps --no-setup --no-tools >"$OS.log" 2>&1
+"$KIT" init "$OS" --preset app --harness claude --yes --no-deps --no-setup --no-tools >"$OS.log" 2>&1
 (cd "$OS" && PATH="$OS/bin:$PATH" "$ROOT/modules/openspec/setup.sh" >/dev/null 2>&1)
 check "openspec setup with harnesses=claude keeps .agents absent at root" "[ ! -e \"\$OS/.agents\" ]"
 check "openspec setup relocates openspec skills into .agent/skills & removes .openspec-target" "[ -f \"\$OS/.agent/skills/openspec-propose/SKILL.md\" ] && [ ! -e \"\$OS/.agent/skills/.openspec-target\" ]"
@@ -1110,7 +1171,7 @@ check "openspec setup with codex removes .openspec-target & keeps .agents/skills
 
 # migrate_root_layout also moves legacy docs/agents/ into .agent/context/agents/
 UP2="$WORK/up-agents"; fresh "$UP2"; (cd "$UP2" && git init -q -b main)
-"$KIT" init "$UP2" --preset app --yes --no-deps --no-setup --no-tools >"$UP2.log" 2>&1
+"$KIT" init "$UP2" --preset app --harness all --yes --no-deps --no-setup --no-tools >"$UP2.log" 2>&1
 mkdir -p "$UP2/docs/agents"
 mv "$UP2/.agent/context/agents"/* "$UP2/docs/agents/" && rmdir "$UP2/.agent/context/agents"
 sed -i.bak 's# \.agent/context/agents/# docs/agents/#g' "$UP2/.agent/kit.manifest" && rm -f "$UP2/.agent/kit.manifest.bak"
@@ -1147,7 +1208,7 @@ check "upgrade migrates pre-0.17 cmd_dup with comment & CRLF" "grep -qF -- '--co
 # ---------------------------------------------------------------- Core-Plugin decoupling & Unified MCP (0.18.0)
 printf '\n== core-plugin decoupling, dynamic AGENTS.md, and unified MCP registry (0.18)\n'
 P0="$WORK/core-only"; fresh "$P0"; (cd "$P0" && git init -q -b main && printf '{"name":"p0","version":"1.0.0"}\n' > package.json)
-"$KIT" init "$P0" --stack node --modules none --yes --no-deps --no-setup --no-tools >"$P0.log" 2>&1
+"$KIT" init "$P0" --stack node --modules none --harness claude --yes --no-deps --no-setup --no-tools >"$P0.log" 2>&1
 check "core-only install has no plugins dir content" "[ ! -d \"\$P0/.agent/plugins\" ] || [ -z \"\$(ls -A \"\$P0/.agent/plugins\")\" ]"
 check "core-only AGENTS.md has no ghost kit-ba/openspec/mp- refs" "grep -q 'Core-only install' \"\$P0/AGENTS.md\" && ! grep -qE 'kit-ba|kit-sa|openspec/specs|mp-code-review' \"\$P0/AGENTS.md\""
 check "core-only settings.json excludes module scripts" "! grep -qE 'kit-openspec|kit-diagrams|kit-ops-lint|kit-sec-scan' \"\$P0/.claude/settings.json\""
@@ -1209,7 +1270,7 @@ check "upgrade removes stale .agent/mcp.json when last MCP plugin is removed" "[
 
 # Security/edge-case hardening from 0.18 review
 check "settings.json gates kit-mcp sync with ask while allowing status only" "! jq -e '.permissions.allow[] | select(. == \"Bash(.agent/scripts/kit-mcp:*)\")' \"\$P0/.claude/settings.json\" >/dev/null && jq -e '.permissions.allow[] | select(. == \"Bash(.agent/scripts/kit-mcp status)\")' \"\$P0/.claude/settings.json\" >/dev/null && jq -e '.permissions.ask[] | select(. == \"Bash(.agent/scripts/kit-mcp sync)\")' \"\$P0/.claude/settings.json\" >/dev/null"
-kit_force_rc=0; (cd "$P0" && "$KIT" init "$P0" --stack node --modules ba --force --yes --no-deps --no-setup --no-tools >/dev/null 2>&1) || kit_force_rc=$?
+kit_force_rc=0; (cd "$P0" && "$KIT" init "$P0" --stack node --modules ba --harness claude --force --yes --no-deps --no-setup --no-tools >/dev/null 2>&1) || kit_force_rc=$?
 check "kit init --force retains .claude/settings.json in kit.manifest" "[ $kit_force_rc -eq 0 ] && grep -q '  \.claude/settings\.json$' \"\$P0/.agent/kit.manifest\""
 
 # openspec doctor.sh survives broken openspec shim (non-zero --version) under set -e
@@ -1245,7 +1306,7 @@ check "kit-mcp cleans up temp files when destination JSON is invalid" "[ ! -e \"
 
 # kit-board --ready filters to runnable todo tasks + kit-parallel skill installed
 B_RDY="$WORK/board-ready"; fresh "$B_RDY"; (cd "$B_RDY" && git init -q -b main && touch app.py)
-"$KIT" init "$B_RDY" --stack python --modules none --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
+"$KIT" init "$B_RDY" --stack python --modules none --harness claude --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
 (cd "$B_RDY" && git add -A && git -c core.hooksPath=/dev/null commit -qm 'chore: init' --no-verify && git branch develop && git checkout -q develop \
   && .agent/scripts/kit-task new "Ready A" --priority P1 >/dev/null \
   && .agent/scripts/kit-task new "Blocked B" --priority P1 >/dev/null \
@@ -1260,6 +1321,653 @@ b_html_rc=0; (cd "$B_RDY" && .agent/scripts/kit-board --ready --html >/dev/null 
 check "kit-board --ready handles quoted/commented/CRLF deps and excludes done/blocked tasks" "printf '%s' \"\$b_json\" | jq -e '(.tasks | map(.id) | sort) == [\"TASK-001\",\"TASK-004\"]' >/dev/null && printf '%s\n' \"\$b_txt\" | grep -q 'READY TODO (2)' && printf '%s\n' \"\$b_txt\" | grep -q 'TASK-001' && ! printf '%s\n' \"\$b_txt\" | grep -q 'TASK-002'"
 check "kit-board rejects --ready with --html and keeps --help clean" "[ $b_html_rc -ne 0 ] && ! (cd \"\$B_RDY\" && .agent/scripts/kit-board --help | grep -q 'lib\.sh')"
 check "kit-parallel skill wired into AGENTS.md and .claude/skills" "[ -f \"\$B_RDY/.agent/skills/kit-parallel/SKILL.md\" ] && [ -L \"\$B_RDY/.claude/skills/kit-parallel\" ] && grep -q 'kit-parallel' \"\$B_RDY/AGENTS.md\""
+
+# Clean 1-folder (.agent/) default + explicit --harness all + upgrade --harness none cleanup
+H_DEF="$WORK/harness-def"; fresh "$H_DEF"; (cd "$H_DEF" && git init -q -b main && touch app.py)
+"$KIT" init "$H_DEF" --stack python --preset data --yes --no-deps --no-setup --no-tools >"$H_DEF.log" 2>&1
+check "default kit init keeps clean root (.agent/ + AGENTS.md only, no harness/openspec/codegraph dirs)" "grep -q '^harnesses: none\$' \"\$H_DEF/.agent/kit.lock\" && [ -d \"\$H_DEF/.agent\" ] && [ -f \"\$H_DEF/AGENTS.md\" ] && [ ! -e \"\$H_DEF/.claude\" ] && [ ! -e \"\$H_DEF/.agents\" ] && [ ! -e \"\$H_DEF/.gemini\" ] && [ ! -e \"\$H_DEF/.mcp.json\" ] && [ ! -e \"\$H_DEF/openspec\" ] && [ ! -e \"\$H_DEF/.codegraph\" ]"
+
+H_ALL="$WORK/harness-all"; fresh "$H_ALL"; (cd "$H_ALL" && git init -q -b main && touch app.py)
+"$KIT" init "$H_ALL" --stack python --harness all --yes --no-deps --no-setup --no-tools >"$H_ALL.log" 2>&1
+check "explicit --harness all wires claude/gemini/codex/antigravity" "grep -q '^harnesses: all\$' \"\$H_ALL/.agent/kit.lock\" && [ -L \"\$H_ALL/.claude/skills/kit-task\" ] && [ -L \"\$H_ALL/.agents/skills\" ] && grep -q AGENTS.md \"\$H_ALL/.gemini/settings.json\""
+commit_all "$H_ALL"
+"$KIT" upgrade "$H_ALL" --harness none >"$H_ALL.clean.log" 2>&1
+check "kit upgrade --harness none cleans removed .claude/.agents/.gemini back to .agent/" "grep -q '^harnesses: none\$' \"\$H_ALL/.agent/kit.lock\" && [ ! -e \"\$H_ALL/.claude\" ] && [ ! -e \"\$H_ALL/.agents\" ] && [ ! -e \"\$H_ALL/.gemini\" ]"
+
+H_CDX="$WORK/harness-codex"; fresh "$H_CDX"; (cd "$H_CDX" && git init -q -b main && touch app.py)
+"$KIT" init "$H_CDX" --stack python --preset app --harness codex --yes --no-deps --no-setup --no-tools >"$H_CDX.log" 2>&1
+"$KIT" add serena --dir "$H_CDX" --yes >"$H_CDX.add.log" 2>&1
+check "codex-only init (with ba/sa/devops/security) & kit add omit .claude/ completely" "[ ! -e \"\$H_CDX/.claude\" ] && [ -L \"\$H_CDX/.agents/skills\" ] && [ -f \"\$H_CDX/.agent/skills/kit-ba/SKILL.md\" ]"
+
+H_NONE="$WORK/harness-none"; fresh "$H_NONE"; mkdir -p "$H_NONE/bin"; cp "$OS/bin/openspec" "$H_NONE/bin/openspec"; (cd "$H_NONE" && git init -q -b main && echo '{}' > package.json)
+"$KIT" init "$H_NONE" --preset app --harness none --yes --no-deps --no-setup --no-tools >"$H_NONE.log" 2>&1
+(cd "$H_NONE" && PATH="$H_NONE/bin:$PATH" "$ROOT/modules/openspec/setup.sh" >/dev/null 2>&1)
+check "harness=none keeps .claude/.agents/.gemini absent even after openspec setup" "grep -q '^harnesses: none\$' \"\$H_NONE/.agent/kit.lock\" && [ ! -e \"\$H_NONE/.claude\" ] && [ ! -e \"\$H_NONE/.agents\" ] && [ ! -e \"\$H_NONE/.gemini\" ]"
+
+bad_h_rc=0; "$KIT" init "$H_NONE" --harness claud --yes --no-deps --no-setup --no-tools >/dev/null 2>&1 || bad_h_rc=$?
+check "unknown --harness token fails cleanly" "[ $bad_h_rc -ne 0 ]"
+
+# Legacy install without harnesses: in kit.lock falls back to claude on kit upgrade & kit add
+H_LEG="$WORK/harness-legacy"; fresh "$H_LEG"; (cd "$H_LEG" && git init -q -b main && touch app.py)
+"$KIT" init "$H_LEG" --stack python --harness claude --yes --no-deps --no-setup --no-tools >"$H_LEG.log" 2>&1
+sed -i.bak '/^harnesses:/d' "$H_LEG/.agent/kit.lock" && rm -f "$H_LEG/.agent/kit.lock.bak"
+commit_all "$H_LEG"
+"$KIT" upgrade "$H_LEG" >"$H_LEG.up.log" 2>&1
+check "upgrade without harnesses: in kit.lock falls back to claude cleanly" "grep -q '^harnesses: claude\$' \"\$H_LEG/.agent/kit.lock\" && [ ! -e \"\$H_LEG/.agents\" ] && [ ! -e \"\$H_LEG/.gemini\" ]"
+
+# --- STACK-DATA real-world adoption fixes (kit-doctor compound cmds, --local, docs/ hygiene, adopt-scan, stale develop, compose profiles)
+printf '\n== STACK-DATA adoption lessons: doctor compound cmd, --local, docs/ cleanup, scan FP, stale develop, compose profiles\n'
+SD="$WORK/sd-adopt"; fresh "$SD"
+( cd "$SD" && git init -q -b main && mkdir -p ingestion transform docs/data docs/daily platform/compose tools/checks \
+  && printf "[project]\nname=\"i\"\n" > ingestion/pyproject.toml && touch ingestion/uv.lock \
+  && printf "name: t\n" > transform/dbt_project.yml \
+  && printf "# Repo README\n" > docs/README.md \
+  && printf "# Sources\n" > docs/data/SOURCES.md \
+  && printf "def find_by_email(self, email: str) -> None:\n    pass\n| email | string | desc |\nphone: \"example_placeholder\" # kit:allow-secret\n" > docs/skeleton.md \
+  && printf "print(1)\n" > tools/checks/check_serving.py \
+  && printf "stages: [lint, test]\ncheck:\n  stage: lint\n  script:\n    - uv run --no-project python tools/checks/check_serving.py --token glpat-SeCrEt999\n" > .gitlab-ci.yml \
+  && printf "services:\n  core:\n    image: postgres:16\n" > platform/compose/core.yml \
+  && printf "A=1\n" > platform/.env && printf "A=example\n" > platform/.env.example \
+  && printf "*.pyc\n.env\n" > .gitignore \
+  && printf "repos:\n  - repo: local\n    hooks: []\n" > .pre-commit-config.yaml \
+  && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify \
+  && git branch develop \
+  && echo "c2" > c.txt && git add c.txt && git -c core.hooksPath=/dev/null commit -qm c2 --no-verify \
+  && echo "c3" > c2.txt && git add c2.txt && git -c core.hooksPath=/dev/null commit -qm c3 --no-verify )
+"$KIT" init "$SD" --preset data --local --yes --no-deps --no-setup --no-tools >"$SD.log" 2>&1
+check "--local keeps git status clean (no modified .gitignore or untracked kit files)" "[ -z \"\$(git -C \"\$SD\" status --porcelain)\" ] && [ \"\$(git -C \"\$SD\" diff --name-only)\" = '' ] && grep -q '^local_only: true\$' \"\$SD/.agent/kit.lock\""
+# --local keeps .agent/ in .git/info/exclude, so kit-task finish must not die on `git add` of the ignored task file
+LF="$WORK/local-finish"; fresh "$LF"
+( cd "$LF" && git init -q -b main && git config user.name T && git config user.email t@example.com \
+  && printf '{"name":"x","version":"1.0.0"}\n' > package.json && git add -A && git -c core.hooksPath=/dev/null commit -qm "chore: init" )
+"$KIT" init "$LF" --stack node --modules none --harness none --local --yes --no-deps --no-setup --no-tools >"$LF.log" 2>&1 || true
+perl -pi -e 's/^cmd_test:.*/cmd_test:/' "$LF/.agent/project.yaml" 2>/dev/null || true   # finish runs kit-run check: no npm needed here
+lf_rc=0; lf_out="$(cd "$LF" && git checkout -q -b develop && .agent/scripts/kit-task new "Tidy readme" --type chore >/dev/null 2>&1 \
+  && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1 && f="$(ls .agent/tasks/TASK-001-*.md)" \
+  && perl -0pi -e 's/(## 1\. Understand\n(?:<!--.*?-->\n)?)/$1Source: readme request (T, 2026-11-30)\n/s; s/^- \[ \] (.*)$/- [x] $1 — n\/a: chore/mg; s/(## 3\. Solution\n(?:<!--.*?-->\n)?)/$1Edit README only.\n/s; s/(## 7\. Result\n(?:<!--.*?-->\n)?)/$1README tidied.\n/s' "$f" \
+  && .agent/scripts/kit-task finish 2>&1)" || lf_rc=$?
+check "--local: kit-task finish completes although .agent/ is git-ignored" "[ $lf_rc -eq 0 ] && printf '%s' \"\$lf_out\" | grep -q 'no remote: merge manually'"
+check "existing docs kept without *.kit-new or unrequested docs/qa/TEST-PLAN.md" "[ ! -e \"\$SD/docs/README.md.kit-new\" ] && [ ! -e \"\$SD/docs/data/SOURCES.md.kit-new\" ] && [ ! -e \"\$SD/docs/qa/TEST-PLAN.md\" ] && grep -q 'Repo README' \"\$SD/docs/README.md\""
+check "stale local develop behind main picks trunk-based flow" "[ \"\$(yv \"\$SD\" develop_branch)\" = main ] && grep -q \"stale 'develop'\" \"\$SD.log\""
+# …but a --no-ff release merge into main (with a commit made on the release branch) is gitflow working as intended
+GF="$WORK/gf-release"; fresh "$GF"
+( cd "$GF" && git init -q -b main && git config user.name T && git config user.email t@example.com \
+  && printf '{"name":"x","version":"1.0.0"}\n' > package.json && git add -A && git -c core.hooksPath=/dev/null commit -qm "chore: init" \
+  && git branch develop && git checkout -q -b release/1.0 develop && echo 1.0 > VERSION && git add -A \
+  && git -c core.hooksPath=/dev/null commit -qm "chore: bump 1.0" && git checkout -q main && git -c core.hooksPath=/dev/null merge -q --no-ff --no-edit release/1.0 )
+"$KIT" init "$GF" --stack node --modules none --harness none --yes --no-deps --no-setup --no-tools >"$GF.log" 2>&1 || true
+check "local develop behind main only by a --no-ff release merge keeps gitflow" "[ \"\$(yv \"\$GF\" develop_branch)\" = develop ] && ! grep -q \"stale 'develop'\" \"\$GF.log\""
+check "init surfaces uncovered CI check script path without printing token" "grep -q 'tools/checks/check_serving.py' \"\$SD.log\" && ! grep -q 'glpat-SeCrEt999' \"\$SD.log\""
+# Verify kit-doctor parses compound (cd ... && ...) && uv run --no-project ... cleanly and succeeds in --local mode
+SD_BIN="$WORK/sd-bin"; mkdir -p "$SD_BIN"
+for tool in uv sqlfluff gitleaks; do printf '#!/bin/sh\nexit 0\n' > "$SD_BIN/$tool"; chmod +x "$SD_BIN/$tool"; done
+sed -i.bak -e 's#^cmd_lint:.*#cmd_lint: (cd ingestion \&\& uv run ruff check .) \&\& uv run --no-project --with pyyaml python tools/checks/check_serving.py#' \
+  -e 's#^cmd_typecheck:.*#cmd_typecheck:#' -e 's#^cmd_test:.*#cmd_test:#' -e 's#^cmd_build:.*#cmd_build:#' -e 's#^cmd_install:.*#cmd_install: (cd ingestion \&\& uv sync)#' \
+  "$SD/.agent/project.yaml" && rm -f "$SD/.agent/project.yaml.bak"
+printf 'ok\n' > "$SD/.agent/context/PROJECT.md"
+sd_doc_rc=0; sd_doc="$(cd "$SD" && PATH="$SD_BIN:$PATH" .agent/scripts/kit-doctor 2>&1)" || sd_doc_rc=$?
+check "kit-doctor parses compound cmd_lint without '(cd' false error and exits 0 in --local mode" "[ $sd_doc_rc -eq 0 ] && ! printf '%s\n' \"\$sd_doc\" | grep -q \"'(cd'\" && printf '%s\n' \"\$sd_doc\" | grep -q 'lint: uv run python' && printf '%s\n' \"\$sd_doc\" | grep -q 'local-only mode'"
+# Verify warn_ignored_kit_files / kit-doctor report exact subpath (docs/daily/) instead of docs/ when excluded via .git/info/exclude
+SD_EX="$WORK/sd-exclude"; fresh "$SD_EX"
+( cd "$SD_EX" && git init -q -b main && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify && mkdir -p .git/info && printf "docs/daily/\n" > .git/info/exclude )
+"$KIT" init "$SD_EX" --stack node --modules none --yes --no-deps --no-setup --no-tools >"$SD_EX.log" 2>&1
+sd_ex_doc="$(cd "$SD_EX" && .agent/scripts/kit-doctor 2>&1 || true)"
+check "ignored subfolder docs/daily/ in .git/info/exclude does not roll up to docs/ or blame .gitignore" "grep 'ignores kit files' \"\$SD_EX.log\" | grep -q '.git/info/exclude' && grep 'ignores kit files' \"\$SD_EX.log\" | grep -q 'docs/daily/' && ! grep 'ignores kit files' \"\$SD_EX.log\" | grep -qE ' docs/( |$)' && printf '%s\n' \"\$sd_ex_doc\" | grep -q 'docs/daily/'"
+# Verify kit-adopt-scan skips Python/SQL type hints (email: str, [str]) and Markdown doc table rows
+printf 'field: [str]\n' >> "$SD/docs/skeleton.md"
+sd_scan="$(cd "$SD" && .agent/scripts/kit-adopt-scan 2>/dev/null || true)"
+check "kit-adopt-scan ignores type annotations (email: str, [str]) and table docs in §4" "! printf '%s\n' \"\$sd_scan\" | grep -q 'skeleton.md'"
+# Verify --local with --preset app (devops) + partial tracked .claude/ + transition out of --local cleanly
+SD_APP="$WORK/sd-local-app"; fresh "$SD_APP"
+( cd "$SD_APP" && git init -q -b main && mkdir -p .claude/commands docs && printf "# cmd\n" > .claude/commands/x.md && printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json && printf "*.md\n" > docs/.gitignore && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify )
+"$KIT" init "$SD_APP" --stack node --preset app --harness claude --local --yes --no-deps --no-setup --no-tools >"$SD_APP.log" 2>&1
+check "--local + --preset app keeps tracked files and .env.example/.claude clean" "[ -z \"\$(git -C \"\$SD_APP\" status --porcelain)\" ] && [ ! -e \"\$SD_APP/.env.example\" ]"
+"$KIT" init "$SD_APP" --stack node --preset app --harness claude --yes --no-deps --no-setup --no-tools >"$SD_APP.shared.log" 2>&1
+check "re-running without --local clears local_only from kit.lock & detects docs/.gitignore accurately" "! grep -q '^local_only:' \"\$SD_APP/.agent/kit.lock\" && grep 'ignores kit files' \"\$SD_APP.shared.log\" | grep -q 'docs/\.gitignore'"
+# Verify trailing `uv run --project` without value does not crash kit-doctor under set -u
+sed -i.bak 's#^cmd_lint:.*#cmd_lint: uv run --project#' "$SD/.agent/project.yaml" && rm -f "$SD/.agent/project.yaml.bak"
+sd_trail_rc=0; sd_trail="$(cd "$SD" && PATH="$SD_BIN:$PATH" .agent/scripts/kit-doctor 2>&1)" || sd_trail_rc=$?
+check "kit-doctor handles trailing uv run --project without unbound variable error" "[ $sd_trail_rc -eq 0 ] && ! printf '%s\n' \"\$sd_trail\" | grep -q 'unbound variable'"
+# Verify kit-compose profiles warns on shared platform/.env fallback for staging/prod
+sd_prof="$(cd "$SD" && .agent/scripts/kit-compose profiles 2>&1 || true)"
+check "kit-compose profiles warns when staging/prod fall back to shared .env" "printf '%s\n' \"\$sd_prof\" | grep -q 'shared fallback!' && printf '%s\n' \"\$sd_prof\" | grep -q 'fall back to shared'"
+fi
+
+# ---------------------------------------------------------------- dangling instructions, global pip, harness auto, inception gate, README drift (0.20.0)
+if in_shard 8; then
+printf '\n== installed playbooks only point at installed commands / kinds / playbooks; dev deps never pip-install outside a venv\n'
+refcheck() { # refcheck <project> → prints "<file>: <problem>" for every reference to something this install does not have
+  # A reference is fine on a line — or under a heading — that says it is conditional: "when/if … installed|enabled|active".
+  ( cd "$1" || exit 2
+    local cond='(when|if|once|unless)[^.;|]*(installed|enabled|active|present)|optional plugin'
+    local kinds=" task testplan adr module doc " names=" " f k d
+    for f in .agent/plugins/*/new-*.sh; do [ -f "$f" ] && { k="${f##*/new-}"; kinds="$kinds${k%.sh} "; }; done
+    for d in .agent/skills/*/; do [ -d "$d" ] && names="$names$(basename "$d") "; done
+    for f in .agent/scripts/*; do names="$names$(basename "$f") "; done
+    find AGENTS.md .agent/skills .agent/rules .agent/checklists .agent/plugins .claude/agents -name '*.md' 2>/dev/null | sort |
+    while IFS= read -r f; do
+      awk -v cond="$cond" -v f="$f" -v kinds="$kinds" -v names="$names" '
+        function lc(s) { return tolower(s) }
+        /^#/ { sec = (lc($0) ~ cond) }
+        { if (sec || lc($0) ~ cond) next
+          s = $0
+          while (match(s, /\.agent\/scripts\/kit-[a-z0-9-]+/)) { r = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+            if (system("[ -e \"" r "\" ]") != 0) print f ": missing script " r }
+          s = " " $0
+          while (match(s, /[^.a-zA-Z0-9_-]kit-new [a-z]+/)) { r = substr(s, RSTART + 9, RLENGTH - 9); s = substr(s, RSTART + RLENGTH)
+            if (index(kinds, " " r " ") == 0) print f ": kit-new kind \"" r "\" not installed" }
+          s = $0
+          while (match(s, /(`|\*\*)(kit|mp)-[a-z0-9-]+/)) { r = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); sub(/^[`*]+/, "", r)
+            if (index(names, " " r " ") == 0) print f ": playbook/command \"" r "\" not installed" } }' "$f"
+    done )
+}
+for pr in data platform minimal; do
+  A="$WORK/refs-$pr"; fresh "$A"; (cd "$A" && git init -q -b main && printf 'name: x\n' > dbt_project.yml)
+  "$KIT" init "$A" --yes --no-deps --no-setup --no-tools --stack dbt --preset "$pr" --harness claude >"$A.log" 2>&1 || true
+  refs="$(refcheck "$A" || true)"; [ -z "$refs" ] || printf '%s\n' "$refs" | sed 's/^/       /'
+  check "$pr preset: playbooks reference only installed commands, kit-new kinds and playbooks" "[ -f \"\$A/.agent/scripts/kit-new\" ] && [ -z \"\$refs\" ]"
+done
+A="$WORK/refs-data"   # the playbook's fallback path works on the lean data preset
+out="$(cd "$A" && .agent/scripts/kit-new change add-orders --schema data-flow 2>&1 || true)"
+check "data preset: kit-data tells the agent what to do without openspec" "printf '%s' \"\$out\" | grep -q 'unknown document kind' && grep -q 'Without it: one kit task per dataset' \"\$A/.agent/skills/kit-data/SKILL.md\""
+commit_all "$A"; "$KIT" add openspec --dir "$A" </dev/null >"$A.add.log" 2>&1 || true   # no tty → module setup (network) skipped
+check "kit add openspec later also brings the data-flow schema of module data" "[ -f \"\$A/openspec/schemas/kit-flow/schema.yaml\" ] && [ -f \"\$A/openspec/schemas/data-flow/schema.yaml\" ]"
+
+# --yes on a new dbt project: dev deps (pip) are not installed into the machine's interpreter when no virtualenv is active
+PB="$WORK/fake-pip"; rm -rf "$PB"; mkdir -p "$PB"
+printf '#!/bin/sh\necho "$@" >> "%s/pip.calls"\n' "$PB" > "$PB/pip"; chmod +x "$PB/pip"
+A="$WORK/deps-dbt"; fresh "$A"; (cd "$A" && git init -q -b main && printf 'name: x\n' > dbt_project.yml)
+( unset VIRTUAL_ENV; PATH="$PB:$PATH" "$KIT" init "$A" --yes --no-setup --no-tools --modules none --stack dbt >"$A.log" 2>&1 ) || true
+check "--yes without a virtualenv: dbt dev deps are not pip-installed globally" "[ ! -f \"\$PB/pip.calls\" ] && grep -q 'no virtualenv active' \"\$A.log\""
+A="$WORK/deps-dbt-venv"; fresh "$A"; (cd "$A" && git init -q -b main && printf 'name: x\n' > dbt_project.yml)
+( VIRTUAL_ENV="$WORK/venv" PATH="$PB:$PATH" "$KIT" init "$A" --yes --no-setup --no-tools --modules none --stack dbt >"$A.log" 2>&1 ) || true
+check "inside a virtualenv they are installed"     "grep -q 'install dbt-core' \"\$PB/pip.calls\" 2>/dev/null"
+
+# --harness auto (default): the harness the repo or the machine already uses gets its adapter (Claude Code: hooks + AGENTS.md import)
+lockh() { sed -n 's/^harnesses:[[:space:]]*//p' "$1/.agent/kit.lock" | head -n1; }
+A="$WORK/harn-none"; ad "$A" 'touch app.py' --stack python
+check "auto, nothing found: clean root, harnesses none" "[ ! -e \"\$A/.claude\" ] && [ ! -e \"\$A/.gemini\" ] && [ \"\$(lockh \"\$A\")\" = none ]"
+A="$WORK/harn-repo"; ad "$A" 'touch app.py && printf "# own rules\n" > CLAUDE.md && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack python
+check "auto: a repo with CLAUDE.md gets the Claude adapter (hooks)" "[ -f \"\$A/.claude/settings.json\" ] && [ \"\$(lockh \"\$A\")\" = claude ] && grep -q 'claude: repo has' \"\$A.log\""
+HB="$WORK/harn-bin"; rm -rf "$HB"; mkdir -p "$HB"; printf '#!/bin/sh\nexit 0\n' > "$HB/claude"; chmod +x "$HB/claude"
+A="$WORK/harn-path"; fresh "$A"; (cd "$A" && git init -q -b main && touch app.py)
+( unset KIT_HARNESS_DETECT; PATH="$HB:$PATH" "$KIT" init "$A" --yes --no-deps --no-setup --no-tools --modules none --stack python >"$A.log" 2>&1 ) || true
+check "auto: claude on PATH → .claude/settings.json + AGENTS.md import" "[ -f \"\$A/.claude/settings.json\" ] && grep -q AGENTS.md \"\$A/.claude/CLAUDE.md\" && [[ \",\$(lockh \"\$A\"),\" == *',claude,'* ]]"
+A="$WORK/harn-optout"; fresh "$A"; (cd "$A" && git init -q -b main && touch app.py)
+( unset KIT_HARNESS_DETECT; PATH="$HB:$PATH" "$KIT" init "$A" --harness none --yes --no-deps --no-setup --no-tools --modules none --stack python >"$A.log" 2>&1 ) || true
+out="$(cd "$A" && PATH="$HB:$PATH" .agent/scripts/kit-doctor 2>&1 || true)"
+check "--harness none still wins; kit-doctor says Claude Code runs without hooks" "[ ! -e \"\$A/.claude\" ] && printf '%s\n' \"\$out\" | grep -q 'Claude Code is installed but this project has no .claude/ adapter' && printf '%s\n' \"\$out\" | grep -q -- '--harness claude'"
+A="$WORK/harn-optout"; (cd "$A" && git add -A && git -c core.hooksPath=/dev/null commit -qm kit --no-verify) >/dev/null 2>&1
+( unset KIT_HARNESS_DETECT; PATH="$HB:$PATH" "$KIT" upgrade "$A" --harness auto >"$A.up.log" 2>&1 ) || true
+check "kit upgrade --harness auto adds the detected adapter" "[ -f \"\$A/.claude/settings.json\" ]"
+
+# new project: kit-inception first — product tasks start only once PROJECT.md has no TODO; docs tasks (inception itself) always start
+A="$WORK/incept"; fresh "$A"; (cd "$A" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)
+"$KIT" init "$A" --yes --no-deps --no-setup --no-tools --stack node --preset data >"$A.log" 2>&1 || true
+commit_all "$A"; git -C "$A" branch -q develop 2>/dev/null || true
+check "new project: next step and AGENTS.md route to kit-inception" "grep -q 'run kit-inception, then kit-data, then kit-plan' \"\$A.log\" && grep -q 'kit-inception' \"\$A/AGENTS.md\" && [ -f \"\$A/.agent/skills/kit-inception/SKILL.md\" ] && grep -q '^require_project_context: true' \"\$A/.agent/project.yaml\""
+out="$(cd "$A" && .agent/scripts/kit-task new "Orders mart" --type feature >/dev/null && .agent/scripts/kit-task start TASK-001 2>&1)" && rc=0 || rc=$?
+check "feature task refused while PROJECT.md has TODO (points to kit-inception)" "[ $rc -ne 0 ] && printf '%s' \"\$out\" | grep -q 'kit-inception' && [ \"\$(git -C \"\$A\" branch --show-current)\" != feature/TASK-001-orders-mart ]"
+out="$(cd "$A" && .agent/scripts/kit-task new "Inception: shop" --type docs >/dev/null && .agent/scripts/kit-task start TASK-002 2>&1)" && rc=0 || rc=$?
+check "the inception (docs) task starts with TODOs left"  "[ $rc -eq 0 ] && git -C \"\$A\" branch --show-current | grep -q '^docs/TASK-002-'"
+fill_project "$A"; (cd "$A" && git add -A && git -c core.hooksPath=/dev/null commit -qm "docs: charter" --no-verify && git checkout -q develop && git merge -q --no-ff --no-verify docs/TASK-002-inception-shop -m merge) >/dev/null 2>&1
+out="$(cd "$A" && .agent/scripts/kit-task start TASK-001 2>&1)" && rc=0 || rc=$?
+check "charter written → the feature task starts"       "[ $rc -eq 0 ] && [ \"\$(git -C \"\$A\" branch --show-current)\" = feature/TASK-001-orders-mart ]"
+B="$WORK/incept-old"; ad "$B" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node
+perl -ni -e 'print unless /^require_project_context:/' "$B/.agent/project.yaml"; commit_all "$B"
+"$KIT" upgrade "$B" --allow-dirty >"$B.up.log" 2>&1 || true
+check "kit upgrade adds require_project_context: false (in-flight work never blocked)" "grep -q '^require_project_context: false' \"\$B/.agent/project.yaml\""
+out_todo="$(cd "$B" && .agent/scripts/kit-doctor 2>&1 || true)"; fill_project "$B"; out="$(cd "$B" && .agent/scripts/kit-doctor 2>&1 || true)"
+check "kit-doctor: TODOs flagged, and not the template comment's TODO once the charter is filled" "printf '%s' \"\$out_todo\" | grep -q 'PROJECT.md still has TODOs' && ! printf '%s' \"\$out\" | grep -q 'PROJECT.md still has TODOs'"
+
+# kit-analysis: every finding cites a saved, re-runnable query whose result comes from its current text (kit-dq query / cite, kit-task verify)
+A="$WORK/incept"   # data preset, charter filled, on feature/TASK-001-orders-mart
+FS="$WORK/fake-sql.sh"; printf '#!/bin/sh\ncat >/dev/null\nprintf "region,orders\\n"; i=0; while [ $i -lt ${FAKE_LINES:-2} ]; do echo "R$i,$i"; i=$((i+1)); done\n' > "$FS"; chmod +x "$FS"
+perl -pi -e "s#^cmd_sql:.*#cmd_sql: $FS#; s#^analysis_max_rows:.*#analysis_max_rows: 5#" "$A/.agent/project.yaml"
+rep="$(cd "$A" && .agent/scripts/kit-new analysis "Why did orders drop" 2>/dev/null | head -n1 || true)"; rep="${rep:-docs/data/analysis/missing.md}"; q="analysis/why-did-orders-drop/01-orders-by-region.sql"
+check "kit-new analysis: report from the template + a query folder" "[ -f \"\$A/\$rep\" ] && [ -d \"\$A/analysis/why-did-orders-drop\" ] && grep -q '^## Findings' \"\$A/\$rep\""
+c0=0; (cd "$A" && .agent/scripts/kit-dq cite "$rep" >/dev/null 2>&1) || c0=$?
+mkdir -p "$A/analysis/why-did-orders-drop"; printf -- '-- why: orders per region this month\nSELECT region, COUNT(*) AS orders FROM orders GROUP BY region\n' > "$A/$q"
+printf -- 'DELETE FROM orders\n' > "$A/analysis/why-did-orders-drop/09-bad.sql"
+w=0; (cd "$A" && .agent/scripts/kit-dq query analysis/why-did-orders-drop/09-bad.sql >/dev/null 2>&1) || w=$?
+big=0; (cd "$A" && FAKE_LINES=50 .agent/scripts/kit-dq query "$q" >/dev/null 2>&1) || big=$?
+check "kit-dq query refuses a write and a row dump (nothing saved)" "[ $w -ne 0 ] && [ $big -ne 0 ] && [ ! -f \"\$A/analysis/why-did-orders-drop/01-orders-by-region.result.txt\" ]"
+(cd "$A" && .agent/scripts/kit-dq query "$q" >/dev/null 2>&1) || true
+check "kit-dq query saves the result with the query's sha256" "grep -q '^-- query-sha256: ' \"\$A/analysis/why-did-orders-drop/01-orders-by-region.result.txt\" && grep -q '^R1,1' \"\$A/analysis/why-did-orders-drop/01-orders-by-region.result.txt\""
+Q="$q" perl -0pi -e 's/^## Findings\n- \n/## Findings\n- R1 has 1 order (`$ENV{Q}`)\n/m' "$A/$rep"
+c1=0; (cd "$A" && .agent/scripts/kit-dq cite "$rep" >/dev/null 2>&1) || c1=$?
+perl -0pi -e 's/^(- R1 has 1 order [^\n]*\n)/$1- R0 has 0 orders\n/m' "$A/$rep"
+c2=0; c2o="$(cd "$A" && .agent/scripts/kit-dq cite "$rep" 2>&1)" || c2=$?
+perl -0pi -e 's/- R0 has 0 orders\n//' "$A/$rep"; printf -- '-- edited\n' >> "$A/$q"
+c3=0; c3o="$(cd "$A" && .agent/scripts/kit-dq cite "$rep" 2>&1)" || c3=$?
+check "kit-dq cite: empty findings fail, a cited current query passes" "[ $c0 -ne 0 ] && [ $c1 -eq 0 ]"
+check "kit-dq cite: a finding without a query fails" "[ $c2 -ne 0 ] && printf '%s' \"\$c2o\" | grep -q 'finding without a query'"
+check "kit-dq cite: a query edited after its result fails" "[ $c3 -ne 0 ] && printf '%s' \"\$c3o\" | grep -q 'changed after its result'"
+vo="$(cd "$A" && .agent/scripts/kit-task verify TASK-001 2>&1 || true)"
+check "kit-task verify runs the citation gate on the reports a task changed" "printf '%s' \"\$vo\" | grep -q 'analysis: a finding has no query, or a cited query'"
+(cd "$A" && .agent/scripts/kit-dq query "$q" >/dev/null 2>&1) || true; vo="$(cd "$A" && .agent/scripts/kit-task verify TASK-001 2>&1 || true)"
+check "… and passes it once the query is re-run" "printf '%s' \"\$vo\" | grep -q 'analysis: every finding cites a query with a current result'"
+q_cmt="analysis/why-did-orders-drop/02-block-comment.sql"
+printf '/* lead comment; \\x */\nSELECT '\''it'\'''\''s ok'\'' AS note, COUNT(*) FROM orders;\n' > "$A/$q_cmt"
+qc_rc=0; (cd "$A" && .agent/scripts/kit-dq query "$q_cmt" >/dev/null 2>&1) || qc_rc=$?
+check "kit-dq query accepts SQL block comment with ;/\\ and doubled quotes" "[ $qc_rc -eq 0 ] && [ -f \"\$A/analysis/why-did-orders-drop/02-block-comment.result.txt\" ]"
+# a quoting rule the parser does not know (MySQL/Spark backtick, Postgres $$, T-SQL [..]) must not hide a 2nd statement
+qd="$A/analysis/why-did-orders-drop"; dq_hidden=0
+printf 'SELECT 1 AS `x'\''` ) k; DROP TABLE orders; SELECT * FROM (SELECT 1 -- '\''\n' > "$qd/80-backtick.sql"
+printf 'SELECT $$'\''$$ ) k; DROP TABLE orders; SELECT ($$'\''$$\n' > "$qd/81-dollar.sql"
+printf 'SELECT 1 AS [x'\''] ) k; DROP TABLE orders; SELECT ([x'\'']\n' > "$qd/82-bracket.sql"
+for qf in 80-backtick 81-dollar 82-bracket; do
+  (cd "$A" && .agent/scripts/kit-dq query "analysis/why-did-orders-drop/$qf.sql" >/dev/null 2>&1) && dq_hidden=1
+  [ -f "$qd/$qf.result.txt" ] && dq_hidden=1
+done
+rm -f "$qd"/8[0-2]-*
+check "kit-dq query refuses a second statement hidden by dialect quoting (backtick, \$\$, [..])" "[ $dq_hidden -eq 0 ]"
+# a citation must BE analysis/…sql — docs/data/analysis/…sql or my_analysis/…sql is not checked as analysis/…sql
+rep_sub="docs/data/analysis/2026-11-30-subpath.md"
+printf '# R\n## Findings\n- R1 has 1 order (`docs/data/analysis/why-did-orders-drop/01-orders-by-region.sql`)\n' > "$A/$rep_sub"
+cs_rc=0; (cd "$A" && .agent/scripts/kit-dq cite "$rep_sub" >/dev/null 2>&1) || cs_rc=$?; rm -f "$A/$rep_sub"
+check "kit-dq cite does not accept a longer path that merely contains analysis/…sql" "[ $cs_rc -ne 0 ]"
+rep_num="docs/data/analysis/2026-11-30-numbered.md"
+cat > "$A/$rep_num" <<'EOF'
+# Report
+## 1. Findings
+- R1 has 1 order (`analysis/why-did-orders-drop/01-orders-by-region.sql`)
+
+```markdown
+- example bullet inside code fence (analysis/why-did-orders-drop/99-unrun.sql)
+```
+EOF
+cn_rc=0; (cd "$A" && .agent/scripts/kit-dq cite "$rep_num" >/dev/null 2>&1) || cn_rc=$?
+check "kit-dq cite accepts numbered Findings heading and ignores fenced code blocks" "[ $cn_rc -eq 0 ]"
+perl -pe 's/$/\r/' "$A/$rep_num" > "$A/${rep_num}.crlf"
+cn_crlf=0; (cd "$A" && .agent/scripts/kit-dq cite "${rep_num}.crlf" >/dev/null 2>&1) || cn_crlf=$?
+rm -f "$A/${rep_num}.crlf"
+pun_rc=0; pun_rep="$(cd "$A" && .agent/scripts/kit-new analysis "???" 2>/dev/null | head -n1 || true)" || pun_rc=$?
+check "kit-dq cite handles CRLF fences and kit-new analysis falls back on punctuation-only titles" "[ $cn_crlf -eq 0 ] && [ $pun_rc -eq 0 ] && [ -d \"\$A/analysis/analysis\" ] && [ -f \"\$A/\$pun_rep\" ]"
+
+# README must not drift from the code: the preset column of the module table = what `kit list` installs; the harness default is auto
+want="$("$KIT" list 2>/dev/null | awk '/^Presets/ {p=1; next} p && /^[[:space:]]+[a-z]+[[:space:]]/ { pr=$1; s=$0; sub(/.*\[/, "", s); sub(/\].*/, "", s); n=split(s, m, " "); for (i=1;i<=n;i++) print m[i] " " pr } p && /^$/ {p=0}' | sort)"
+presets="$("$KIT" list 2>/dev/null | awk '/^Presets/ {p=1; next} p && /^[[:space:]]+[a-z]+[[:space:]]/ {print $1} p && /^$/ {p=0}' | tr '\n' ' ')"
+have="$(awk -F'|' -v all="$presets" '/^\| Module \| Preset/ {t=1; next} t && !/^\|/ {t=0} t && /^\| `/ {
+    m=$2; gsub(/[ `]/, "", m); c=$3
+    if (c ~ /Mọi preset/) { n=split(all, a, " "); for (i=1;i<=n;i++) print m " " a[i]; next }
+    while (match(c, /`[a-z]+`/)) { print m " " substr(c, RSTART+1, RLENGTH-2); c=substr(c, RSTART+RLENGTH) } }' "$ROOT/README.md" | sort)"
+[ "$want" = "$have" ] || diff <(printf '%s\n' "$want") <(printf '%s\n' "$have") | sed 's/^/       /' || true
+check "README module table: preset column matches kit list" "[ -n \"\$want\" ] && [ \"\$want\" = \"\$have\" ]"
+check "README states the harness default the code uses (auto)" "grep -q 'HARNESSES=auto; CI_MODE=none' \"\$ROOT/kit\" && grep -q 'Mặc định \`kit init\` dùng \*\*\`--harness auto\`\*\*' \"\$ROOT/README.md\""
+fi
+
+# ---------------------------------------------------------------- human control: audit trail, questions for the human, human-only decisions, timeline (0.20.0)
+if in_shard 9; then
+printf '\n== human control: audit trail, questions waiting for the human, decisions only a human makes, task timeline\n'
+H="$WORK/human"; fresh "$H"; rm -rf "$H-TASK-002"; (cd "$H" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)
+"$KIT" init "$H" --yes --no-deps --no-setup --no-tools --stack node --harness claude --modules none >"$H.log" 2>&1 || true
+fill_project "$H" 2>/dev/null || true; git -C "$H" config user.name "Ann Human"; commit_all "$H"; git -C "$H" branch -q develop 2>/dev/null || true
+AL="$H/.agent/local/audit.jsonl"
+hk() { local rc=0; CLAUDE_PROJECT_DIR="$H" "$H/.agent/hooks/$1" >/dev/null 2>&1 || rc=$?; echo "$rc"; }   # stdin = hook JSON → exit code
+hask() { if CLAUDE_PROJECT_DIR="$H" "$H/.agent/hooks/$1" 2>/dev/null | grep -q '"permissionDecision":"ask"'; then echo ask; else echo pass; fi; }
+lines() { local n; n="$(wc -l < "$1" 2>/dev/null | tr -d ' ' || true)"; echo "${n:-0}"; }
+(cd "$H" && .agent/scripts/kit-task new "Orders API" --type feature >/dev/null 2>&1 && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1) || true
+
+# audit trail: guardrail stops and asks are recorded, with the task, the reason, and secrets redacted
+r1="$(jq -cn '{tool_name:"Read",tool_input:{file_path:".env"}}' | hk guard-files.sh)"
+r2="$(jq -cn '{tool_name:"Bash",tool_input:{command:"git push --force origin main API_TOKEN=s3cr3tvalue999"}}' | hk guard-bash.sh)"
+r3="$(jq -cn '{tool_name:"Bash",tool_input:{command:"curl -H '\''Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretpayload'\'' https://x.test"}}' | hk guard-bash.sh)"
+check "audit: Authorization Bearer token is fully redacted (not just 'Bearer')" "! grep -q secretpayload \"\$AL\""
+jq -cn '{tool_name:"Edit",tool_input:{file_path:".github/workflows/ci.yml",old_string:"a",new_string:"b"}}' | hk guard-files.sh >/dev/null
+check "audit: blocked secret read / force push logged with reason and task" "[ $r1 = 2 ] && [ $r2 = 2 ] && grep -q '\"event\":\"blocked\".*secret file' \"\$AL\" && grep -q '\"event\":\"blocked\".*force push.*\"task\":\"TASK-001\"' \"\$AL\""
+check "audit: an ask is logged; a value that looks like a secret is redacted" "grep -q '\"event\":\"asked\".*CI workflow' \"\$AL\" && ! grep -q s3cr3tvalue999 \"\$AL\" && grep -q 'API_TOKEN=\[REDACTED\]' \"\$AL\""
+check "audit: kit-task start is logged" "grep -q '\"action\":\"start\".*\"event\":\"task\".*\"task\":\"TASK-001\"' \"\$AL\""
+perl -pi -e 's/^audit_log:.*/audit_log: false/' "$H/.agent/project.yaml"; n0="$(lines "$AL")"
+jq -cn '{tool_name:"Read",tool_input:{file_path:".env"}}' | hk guard-files.sh >/dev/null; n1="$(lines "$AL")"
+perl -pi -e 's/^audit_log:.*/audit_log: true/' "$H/.agent/project.yaml"
+check "audit_log: false writes nothing" "[ -f \"\$AL\" ] && [ $n0 -eq $n1 ]"
+o="$(cd "$H" && printf 'z\n' > z.txt && git add z.txt && git commit -qm "oops" 2>&1)" || true; (cd "$H" && git reset -q z.txt && rm -f z.txt) || true
+check "audit: a git hook refusal is logged with its reason (every harness)" "grep -q '\"event\":\"gate_blocked\",\"gate\":\"commit-msg\",\"reason\":\"not a Conventional Commit: oops\"' \"\$AL\""
+
+# decisions belong to the human: the hooks ask before the agent confirms an assumption or accepts / rejects an ADR
+c1="$(jq -cn '{tool_name:"Edit",tool_input:{file_path:"docs/x.md",old_string:"ASSUMPTION: soft delete",new_string:"CONFIRMED: soft delete (Ann)"}}' | hask guard-files.sh)"
+c2="$(jq -cn '{tool_name:"Edit",tool_input:{file_path:"docs/x.md",old_string:"CONFIRMED: a (Ann)\nfoo",new_string:"CONFIRMED: a (Ann)\nbar"}}' | hask guard-files.sh)"
+c3="$(jq -cn '{tool_name:"MultiEdit",tool_input:{file_path:"docs/x.md",edits:[{old_string:"x",new_string:"y"},{old_string:"ASSUMPTION: b",new_string:"CONFIRMED: b"}]}}' | hask guard-files.sh)"
+c4="$(jq -cn '{tool_name:"Write",tool_input:{file_path:"docs/new.md",content:"<!-- a human writes CONFIRMED: <answer> -->\nASSUMPTION: x"}}' | hask guard-files.sh)"
+c5="$(jq -cn '{tool_name:"Edit",tool_input:{file_path:"docs/x.md",old_string:"CONFIRMED: a (Ann)",new_string:"CONFIRMED: fake (Bot)"}}' | hask guard-files.sh)"
+printf 'ASSUMPTION: soft delete\n' > "$H/docs/spec-edit.md"
+c6="$(jq -cn '{tool_name:"Edit",tool_input:{file_path:"docs/spec-edit.md",old_string:"ASSUMPTION",new_string:"CONFIRMED"}}' | hask guard-files.sh)"
+rm -f "$H/docs/spec-edit.md"
+check "guard-files asks when the agent writes, replaces, or partial-edits CONFIRMED:, not when kept/commented" "[ $c1 = ask ] && [ $c2 = pass ] && [ $c3 = ask ] && [ $c4 = pass ] && [ $c5 = ask ] && [ $c6 = ask ]"
+# the question a CONFIRMED answers is part of it: re-pointing a confirmed row asks; ticking / re-aligning / re-indenting does not
+printf '| # | Question | Answer |\n|---|---|---|\n| 1 | Use Postgres? | CONFIRMED: yes (Ann) |\n- [ ] Integrations — CONFIRMED: none (Ann)\n' > "$H/docs/spec-q.md"
+c7="$(jq -cn '{tool_name:"Edit",tool_input:{file_path:"docs/spec-q.md",old_string:"| 1 | Use Postgres? |",new_string:"| 1 | Use MySQL? |"}}' | hask guard-files.sh)"
+c8="$(jq -cn '{tool_name:"Edit",tool_input:{file_path:"docs/spec-q.md",old_string:"- [ ] Integrations",new_string:"  - [x] Integrations"}}' | hask guard-files.sh)"
+c9="$(jq -cn '{tool_name:"Edit",tool_input:{file_path:"docs/spec-q.md",old_string:"| 1 | Use Postgres? | CONFIRMED: yes (Ann) |",new_string:"| 1  | Use Postgres?  | CONFIRMED: yes (Ann)  |"}}' | hask guard-files.sh)"
+rm -f "$H/docs/spec-q.md"
+check "guard-files asks when the question of a CONFIRMED row changes, not for a tick / re-align / re-indent" "[ $c7 = ask ] && [ $c8 = pass ] && [ $c9 = pass ]"
+adr="$(cd "$H" && .agent/scripts/kit-new adr "Use Postgres" 2>/dev/null | tail -n1 || true)"; adr="${adr:-docs/adr/0001-missing.md}"
+w1="$(jq -cn --arg p "$adr" --arg c "$(sed 's/^status:.*/status: accepted/' "$H/$adr" 2>/dev/null)" '{tool_name:"Write",tool_input:{file_path:$p,content:$c}}' | hask guard-files.sh)"
+w2="$(jq -cn --arg p "$adr" --arg c "$(cat "$H/$adr" 2>/dev/null)" '{tool_name:"Write",tool_input:{file_path:$p,content:$c}}' | hask guard-files.sh)"
+w3="$(jq -cn --arg p "$adr" '{tool_name:"Edit",tool_input:{file_path:$p,old_string:"status: proposed",new_string:"status: rejected"}}' | hask guard-files.sh)"
+w4="$(jq -cn --arg p "$adr" '{tool_name:"Edit",tool_input:{file_path:$p,old_string:"proposed            #",new_string:"accepted            #"}}' | hask guard-files.sh)"
+check "guard-files asks when the agent accepts / rejects an ADR (including partial-line Edit), not for other edits" "[ $w1 = ask ] && [ $w2 = pass ] && [ $w3 = ask ] && [ $w4 = ask ]"
+b1="$(jq -cn '{tool_name:"Bash",tool_input:{command:"sed -i s/ASSUMPTION:/CONFIRMED:/ .agent/tasks/x.md"}}' | hask guard-bash.sh)"
+b2="$(jq -cn '{tool_name:"Bash",tool_input:{command:"grep -n CONFIRMED: .agent/tasks/x.md"}}' | hask guard-bash.sh)"
+b3="$(jq -cn '{tool_name:"Bash",tool_input:{command:"bash .agent/scripts/kit-adr accept 1"}}' | hask guard-bash.sh)"
+b4="$(jq -cn '{tool_name:"Bash",tool_input:{command:".agent/scripts/kit-adr list"}}' | hask guard-bash.sh)"
+b5="$(jq -cn '{tool_name:"Bash",tool_input:{command:"perl -0pi -e '\''s/ASSUMPTION:/CONFIRMED:/'\'' .agent/tasks/x.md"}}' | hask guard-bash.sh)"
+b6="$(jq -cn '{tool_name:"Bash",tool_input:{command:".agent/scripts/kit-adr \"accept\" 1"}}' | hask guard-bash.sh)"
+b7="$(jq -cn '{tool_name:"Bash",tool_input:{command:".agent/scripts/kit-adr list --json"}}' | hask guard-bash.sh)"
+b8="$(jq -cn '{tool_name:"Bash",tool_input:{command:"bash .agent/scripts/kit-adr $'\''accept'\'' 1"}}' | hask guard-bash.sh)"
+b9="$(jq -cn '{tool_name:"Bash",tool_input:{command:".agent/scripts/kit-adr list; .agent/scripts/kit-adr $S 1"}}' | hask guard-bash.sh)"
+b11="$(jq -cn '{tool_name:"Bash",tool_input:{command:"gawk -i inplace '\''{sub(/ASSUMPTION:/,\"CONFIRMED:\")}1'\'' .agent/tasks/x.md"}}' | hask guard-bash.sh)"
+b12="$(jq -cn '{tool_name:"Bash",tool_input:{command:"sed s/ASSUMPTION:/CONFIRMED:/ .agent/tasks/x.md | sponge .agent/tasks/x.md"}}' | hask guard-bash.sh)"
+b13="$(jq -cn '{tool_name:"Bash",tool_input:{command:"echo CONFIRMED: yes | dd of=.agent/tasks/x.md"}}' | hask guard-bash.sh)"
+check "guard-bash catches gawk -i inplace, | sponge and dd of= writing CONFIRMED:" "[ $b11 = ask ] && [ $b12 = ask ] && [ $b13 = ask ]"
+# trusted kit commands with quoted arguments stay trusted ($1 was reset by a later match → fell through to the generic rules)
+t1="$(jq -cn '{tool_name:"Bash",tool_input:{command:".agent/scripts/kit-new adr \"Load config from .env files\""}}' | hk guard-bash.sh)"
+t2="$(jq -cn '{tool_name:"Bash",tool_input:{command:".agent/scripts/kit-task checkpoint \"deploy terraform apply done\""}}' | hask guard-bash.sh)"
+# reading the script / playbook, and fd plumbing next to a decision word, are not decisions
+r1="$(jq -cn '{tool_name:"Bash",tool_input:{command:"cat .agent/skills/kit-adr/SKILL.md"}}' | hask guard-bash.sh)"
+r2="$(jq -cn '{tool_name:"Bash",tool_input:{command:"ls .agent/scripts/kit-adr"}}' | hask guard-bash.sh)"
+r3="$(jq -cn '{tool_name:"Bash",tool_input:{command:"grep -rn \"status: accepted\" docs/adr 2>/dev/null"}}' | hask guard-bash.sh)"
+r4="$(jq -cn '{tool_name:"Bash",tool_input:{command:"git -c alias.a=!.agent/scripts/kit-adr a accept 1"}}' | hask guard-bash.sh)"
+r5="$(jq -cn '{tool_name:"Bash",tool_input:{command:"echo CONFIRMED: x > a.md 2>/dev/null"}}' | hask guard-bash.sh)"
+l1="$(jq -cn '{tool_name:"Write",tool_input:{file_path:".agent/local/audit.jsonl",content:""}}' | hk guard-files.sh)"
+l2="$(jq -cn '{tool_name:"Bash",tool_input:{command:"rm -f .agent/local/audit.jsonl"}}' | hask guard-bash.sh)"
+l3="$(jq -cn '{tool_name:"Bash",tool_input:{command:": > .agent/local/audit.jsonl"}}' | hask guard-bash.sh)"
+l4="$(jq -cn '{tool_name:"Bash",tool_input:{command:"tail -n 5 .agent/local/audit.jsonl 2>/dev/null | python3 -m json.tool"}}' | hask guard-bash.sh)"
+check "the audit log: Write is denied, rm / truncation asks, reading it passes" "[ $l1 = 2 ] && [ $l2 = ask ] && [ $l3 = ask ] && [ $l4 = pass ]"
+check "guard-bash: quoted kit args stay trusted; cat/ls/grep 2>/dev/null pass; a git alias or a real write still asks" "[ $t1 = 0 ] && [ $t2 = pass ] && [ $r1 = pass ] && [ $r2 = pass ] && [ $r3 = pass ] && [ $r4 = ask ] && [ $r5 = ask ]"
+cp "$H/.agent/project.yaml" "$H/.agent/project.yaml.bak"
+if grep -q '^compose_default_env:' "$H/.agent/project.yaml"; then perl -pi -e 's/^compose_default_env:.*/compose_default_env: prod/' "$H/.agent/project.yaml"
+else printf 'compose_default_env: prod\n' >> "$H/.agent/project.yaml"; fi
+b10="$(jq -cn '{tool_name:"Bash",tool_input:{command:".agent/scripts/kit-run u\\p"}}' | hask guard-bash.sh)"
+mv "$H/.agent/project.yaml.bak" "$H/.agent/project.yaml"
+check "guard-bash catches perl -0pi, wrapper/compound kit-adr, and kit-run u\\p; list passes" "[ $b1 = ask ] && [ $b2 = pass ] && [ $b3 = ask ] && [ $b4 = pass ] && [ $b5 = ask ] && [ $b6 = ask ] && [ $b7 = pass ] && [ $b8 = ask ] && [ $b9 = ask ] && [ $b10 = ask ]"
+check "settings.json: kit-adr accept / reject need the human's approval" "jq -e '.permissions.ask | index(\"Bash(.agent/scripts/kit-adr accept:*)\")' \"\$H/.claude/settings.json\" >/dev/null"
+
+# kit-adr records who decided; kit-task verify fails an ADR the task accepted without decided_by
+perl -pi -e 's/^status:.*/status: accepted/' "$H/$adr" 2>/dev/null || true
+v1="$(cd "$H" && .agent/scripts/kit-task verify TASK-001 2>&1 || true)"
+perl -pi -e 's/^status:.*/status: proposed/' "$H/$adr" 2>/dev/null || true
+ar=0; (cd "$H" && .agent/scripts/kit-adr accept 1 --note "team agreed" >/dev/null 2>&1) || ar=$?
+v2="$(cd "$H" && .agent/scripts/kit-task verify TASK-001 2>&1 || true)"
+check "verify: ADR accepted by hand (no decided_by) fails the decisions gate" "printf '%s' \"\$v1\" | grep -q 'decisions: ADR set to accepted/rejected with no .decided_by'"
+check "kit-adr accept: status, decided_by (git user.name), decided, note, DECISIONS.md row, audit event" "[ $ar -eq 0 ] && grep -q '^status: accepted' \"\$H/\$adr\" && grep -q '^decided_by: Ann Human' \"\$H/\$adr\" && grep -qE '^decided: [0-9]{4}-' \"\$H/\$adr\" && grep -q 'accepted by Ann Human: team agreed' \"\$H/\$adr\" && grep -q '| ADR-0001 |.*| accepted |' \"\$H/.agent/memory/DECISIONS.md\" && grep -q '\"adr\":\"ADR-0001\".*\"by\":\"Ann Human\".*\"event\":\"adr\"' \"\$AL\""
+check "… and then the decisions gate passes" "printf '%s' \"\$v2\" | grep -q 'decisions: every ADR this task accepted/rejected names the human'"
+k1=0; k1o="$(cd "$H" && .agent/scripts/kit-adr accept 1 2>&1)" || k1=$?; k2=0; k2o="$(cd "$H" && .agent/scripts/kit-adr reject 9 2>&1)" || k2=$?
+check "kit-adr refuses an already-accepted ADR (no template comment leak) and unknown number" "[ $k1 -ne 0 ] && printf '%s' \"\$k1o\" | grep -q 'is already accepted' && ! printf '%s' \"\$k1o\" | grep -q 'written by kit-adr' && [ $k2 -ne 0 ] && printf '%s' \"\$k2o\" | grep -q 'no ADR 0009'"
+adr2="$(cd "$H" && .agent/scripts/kit-new adr "Use Kafka" 2>/dev/null | tail -n1 || true)"; adr2="${adr2:-docs/adr/0002-missing.md}"
+perl -pi -e 's/^status:.*/status: rejected/' "$H/$adr2" 2>/dev/null || true; perl -pi -e 's/^require_human_decisions:.*/require_human_decisions: false/' "$H/.agent/project.yaml"
+v3="$(cd "$H" && .agent/scripts/kit-task verify TASK-001 2>&1 || true)"
+perl -pi -e 's/^require_human_decisions:.*/require_human_decisions: true/' "$H/.agent/project.yaml"; v3b="$(cd "$H" && .agent/scripts/kit-task verify TASK-001 2>&1 || true)"
+perl -pi -e 's/^status:.*/status: "accepted"/' "$H/$adr2" 2>/dev/null || true; v4="$(cd "$H" && .agent/scripts/kit-task verify TASK-001 2>&1 || true)"
+q4="$(jq -cn --arg p "$adr2" '{tool_name:"Edit",tool_input:{file_path:$p,old_string:"status: proposed",new_string:"status: \"accepted\""}}' | hask guard-files.sh)"
+q5="$(jq -cn --arg p "$adr2" '{tool_name:"Bash",tool_input:{command:("sed -i '\''s/status: proposed/status: \"rejected\"/'\'' " + $p)}}' | hask guard-bash.sh)"
+check "a quoted status (\"accepted\") is still a decision: verify fails it, both hooks ask" "printf '%s' \"\$v4\" | grep -q 'no .decided_by.* 0002-use-kafka' && [ $q4 = ask ] && [ $q5 = ask ]"
+perl -pi -e 's/^status:.*/status: proposed/' "$H/$adr2" 2>/dev/null || true; perl -pi -e 's/^require_human_decisions:.*/require_human_decisions: true/' "$H/.agent/project.yaml"
+check "require_human_decisions: false skips the decisions gate (true fails the hand-rejected ADR)" "printf '%s' \"\$v3\" | grep -q 'workflow gates' && ! printf '%s' \"\$v3\" | grep -q 'decisions:' && printf '%s' \"\$v3b\" | grep -q 'no .decided_by.* 0002-use-kafka'"
+# a title holding "|" must not shift the DECISIONS.md columns: the status lands in the Status column
+adr3="$(cd "$H" && .agent/scripts/kit-new adr "Kafka | SQS for events" 2>/dev/null | tail -n1 || true)"
+perl -pi -e 's/^audit_log:.*/audit_log: false/' "$H/.agent/project.yaml"   # the timeline / --event checks below count ADR events
+(cd "$H" && .agent/scripts/kit-adr reject 3 >/dev/null 2>&1) || true
+perl -pi -e 's/^audit_log:.*/audit_log: true/' "$H/.agent/project.yaml"
+check "kit-adr: a '|' in the title keeps the DECISIONS.md row intact" "grep -q '^| ADR-0003 |.*| Kafka | SQS for events | rejected |' \"\$H/.agent/memory/DECISIONS.md\""
+[ -n "$adr3" ] && rm -f "$H/$adr3"; perl -ni -e 'print unless /^\| ADR-0003 \|/' "$H/.agent/memory/DECISIONS.md"
+ls="$(cd "$H" && .agent/scripts/kit-adr list 2>/dev/null || true)"
+check "kit-adr list: proposed first, then who decided" "printf '%s\n' \"\$ls\" | head -n1 | grep -q 'ADR-0002 *proposed' && printf '%s' \"\$ls\" | grep -q 'ADR-0001 *accepted .*(by Ann Human)'"
+
+# kit-questions: everything waiting for the human, across tasks and branches
+t="$(ls "$H"/.agent/tasks/TASK-001-*.md 2>/dev/null | head -n1)"; t="${t:-$H/.agent/tasks/missing.md}"
+perl -0pi -e 's/(\| # \| Question \| Answer \| Who \/ date \|\n\|---\|---\|---\|---\|\n)/$1| 1 | Max page size? | | |\n| 2 | Auth scheme? | JWT | Ann |\n/; s/(## Out of scope\n)/$1ASSUMPTION: orders are soft-deleted\n/' "$t" 2>/dev/null || true
+q="$(cd "$H" && .agent/scripts/kit-questions 2>&1 || true)"; qc=0; (cd "$H" && .agent/scripts/kit-questions --check >/dev/null 2>&1) || qc=$?
+check "kit-questions: unanswered §2 question, open ASSUMPTION (uncommitted, current task), proposed ADR — not answered ones" "printf '%s' \"\$q\" | grep -q 'TASK-001 §2 #1 — Max page size?' && printf '%s' \"\$q\" | grep -q 'orders are soft-deleted' && printf '%s' \"\$q\" | grep -q 'ADR-0002 — Use Kafka' && ! printf '%s' \"\$q\" | grep -q 'Auth scheme' && [ $qc -eq 1 ]"
+mkdir -p "$H/docs"; printf '# Guide\r\n```md\r\nASSUMPTION: fenced example only\r\n```\r\n' > "$H/docs/guide.md"
+qf="$(cd "$H" && .agent/scripts/kit-questions 2>&1 || true)"
+check "kit-questions ignores ASSUMPTION: inside fenced code blocks (even CRLF) in docs/" "! printf '%s' \"\$qf\" | grep -q 'fenced example only'"
+rm -f "$H/docs/guide.md"
+(cd "$H" && .agent/scripts/kit-questions --state >/dev/null 2>&1) || true
+perl -0pi -e 's/(<!-- kit:questions:end -->\n)/$1- my own line\n/' "$H/.agent/memory/STATE.md"; s1="$(lines "$H/.agent/memory/STATE.md")"
+(cd "$H" && .agent/scripts/kit-questions --state >/dev/null 2>&1) || true; s2="$(lines "$H/.agent/memory/STATE.md")"
+check "kit-questions --state: block in STATE.md › Open questions, own lines kept, re-run does not grow it" "grep -c 'kit:questions:start' \"\$H/.agent/memory/STATE.md\" | grep -qx 1 && grep -q 'Max page size?' \"\$H/.agent/memory/STATE.md\" && grep -q '^- my own line' \"\$H/.agent/memory/STATE.md\" && [ $s1 -eq $s2 ] && grep -A1 '^## Open questions for the human' \"\$H/.agent/memory/STATE.md\" | tail -n1 | grep -q 'kit:questions:start'"
+cx="$(cd "$H" && .agent/scripts/kit-context --brief 2>&1 || true)"
+check "kit-context (session start) lists what is waiting for the human" "printf '%s' \"\$cx\" | grep -q 'WAITING FOR THE HUMAN' && printf '%s' \"\$cx\" | grep -q 'Max page size?'"
+
+# timeline: progress log + restore points + guardrail events + decisions + folded edits, in time order
+touch "$H/README.md"
+for p in package.json README.md; do jq -cn --arg p "$p" '{tool_name:"Edit",tool_input:{file_path:$p}}' | CLAUDE_PROJECT_DIR="$H" "$H/.agent/hooks/post-edit.sh" >/dev/null 2>&1 || true; done
+(cd "$H" && .agent/scripts/kit-task checkpoint "orders api" >/dev/null 2>&1) || true
+tl="$(cd "$H" && .agent/scripts/kit-audit timeline TASK-001 2>&1 || true)"
+check "kit-audit timeline: progress log, restore point, guardrail event, decision, folded edits" "printf '%s' \"\$tl\" | grep -q 'log  *started on feature/TASK-001' && printf '%s' \"\$tl\" | grep -q 'kit/TASK-001/cp-1' && printf '%s' \"\$tl\" | grep -q 'blocked: access to secret file' && printf '%s' \"\$tl\" | grep -q 'ADR-0001 accepted by Ann Human' && printf '%s' \"\$tl\" | grep -q '2 edit(s): package.json, README.md'"
+st_line="$(printf '%s\n' "$tl" | grep -n 'started on' | head -n1 | cut -d: -f1 || true)"; cp_line="$(printf '%s\n' "$tl" | grep -n 'checkpoint cp-1' | head -n1 | cut -d: -f1 || true)"
+check "… in time order (start before the checkpoint)" "[ -n \"\$st_line\" ] && [ -n \"\$cp_line\" ] && [ \"\$st_line\" -lt \"\$cp_line\" ]"
+tj="$(cd "$H" && .agent/scripts/kit-board --timeline TASK-001 --json 2>/dev/null | jq -r '.events | length' 2>/dev/null || true)"
+sm="$(cd "$H" && .agent/scripts/kit-audit summary 2>&1 || true)"; fa="$(cd "$H" && .agent/scripts/kit-audit --event adr 2>&1 || true)"
+check "kit-board --timeline --json, kit-audit summary and --event filter" "[ \"\${tj:-0}\" -ge 5 ] && printf '%s' \"\$sm\" | grep -qE '^  blocked +[0-9]' && printf '%s' \"\$sm\" | grep -q '^  TASK-001 ' && [ \"\$(printf '%s\n' \"\$fa\" | grep -c .)\" -eq 1 ] && printf '%s' \"\$fa\" | grep -q 'ADR-0001 accepted by Ann Human'"
+(cd "$H" && .agent/scripts/kit-daily >/dev/null 2>&1) || true
+check "kit-daily: guardrail counts and decisions (no commands or paths)" "grep -qE '^- blocked [1-9][0-9]* · asked [1-9]' \"\$H/docs/daily/\$(date +%Y-%m)/\$(date +%Y-%m-%d).md\" 2>/dev/null && grep -q '^- ADR-0001 accepted by Ann Human' \"\$H/docs/daily/\$(date +%Y-%m)/\$(date +%Y-%m-%d).md\" && ! grep -q 's3cr3t\|git push --force' \"\$H/docs/daily/\$(date +%Y-%m)/\$(date +%Y-%m-%d).md\""
+
+# questions from a task on another branch are seen from develop; a task worktree logs into the main log; protected commit refused + logged
+(cd "$H" && git add -A && git -c core.hooksPath=/dev/null commit -qm "chore(TASK-001): notes" --no-verify && git checkout -q develop) >/dev/null 2>&1 || true
+q2="$(cd "$H" && .agent/scripts/kit-questions 2>&1 || true)"
+check "kit-questions on develop sees the committed question of a task branch" "[ \"\$(git -C \"\$H\" branch --show-current)\" = develop ] && printf '%s' \"\$q2\" | grep -q 'TASK-001 §2 #1 — Max page size?'"
+(cd "$H" && printf 'y\n' > p.txt && git add p.txt && git commit -qm "feat: direct" >/dev/null 2>&1; git reset -q p.txt; rm -f p.txt) || true
+check "audit: commit on a protected branch refused and logged (pre-commit)" "grep -q '\"event\":\"gate_blocked\",\"gate\":\"pre-commit\",\"reason\":\"direct commits to protected branch' \"\$AL\""
+(cd "$H" && .agent/scripts/kit-task new "Second" --type feature >/dev/null 2>&1 && git add -A .agent/tasks && git -c core.hooksPath=/dev/null commit -qm "docs: plan" --no-verify && .agent/scripts/kit-task start TASK-002 --worktree >/dev/null 2>&1) || true
+(cd "$H-TASK-002" && printf 'x\n' > w.txt && .agent/scripts/kit-task checkpoint "in worktree" >/dev/null 2>&1) || true
+check "a task worktree writes into the main worktree's audit log" "[ -d \"\$H-TASK-002\" ] && grep -q '\"action\":\"checkpoint\".*\"task\":\"TASK-002\"' \"\$AL\" && [ ! -f \"\$H-TASK-002/.agent/local/audit.jsonl\" ]"
+ae1=0; ae1o="$(cd "$H" && .agent/scripts/kit-audit --task 2>&1)" || ae1=$?
+ae2=0; ae2o="$(cd "$H" && .agent/scripts/kit-adr accept 1 --by 2>&1)" || ae2=$?
+check "kit-audit & kit-adr fail clearly when a value option has no argument" "[ $ae1 -ne 0 ] && printf '%s' \"\$ae1o\" | grep -q 'requires a value' && [ $ae2 -ne 0 ] && printf '%s' \"\$ae2o\" | grep -q 'requires a name'"
+(cd "$H" && git merge --no-ff -qm "feat(TASK-001): orders api" feature/TASK-001-orders-api && git branch -D feature/TASK-001-orders-api >/dev/null && .agent/scripts/kit-task merged TASK-001 >/dev/null 2>&1) || true
+tlm="$(cd "$H" && .agent/scripts/kit-audit timeline TASK-001 2>&1 || true)"
+check "kit-audit timeline keeps commits via refs/tags/kit/TASK-001/merged after branch deletion" "printf '%s' \"\$tlm\" | grep -q 'commit  *[0-9a-f]\\+ chore(TASK-001): notes'"
+adr_crlf="$(cd "$H" && .agent/scripts/kit-new adr "CRLF Test" 2>/dev/null | tail -n1 || true)"; adr_crlf="${adr_crlf:-docs/adr/0003-missing.md}"
+perl -pi -e 's/\n/\r\n/' "$H/$adr_crlf"
+crlf_rc=0; (cd "$H" && .agent/scripts/kit-adr accept 3 --by Ann >/dev/null 2>&1) || crlf_rc=$?
+rm -f "$H/$adr_crlf"; perl -ni -e 'print unless /ADR-0003/' "$H/.agent/memory/DECISIONS.md"
+check "kit-adr accept succeeds on CRLF front matter" "[ $crlf_rc -eq 0 ]"
+
+# upgrade: in-flight work keeps working (decisions gate off), the audit trail is on
+U="$WORK/human-old"; ad "$U" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node
+perl -ni -e 'print unless /^(require_human_decisions|audit_log):/' "$U/.agent/project.yaml"; commit_all "$U"
+"$KIT" upgrade "$U" --allow-dirty >"$U.up.log" 2>&1 || true
+check "kit upgrade adds require_human_decisions: false and audit_log: true" "grep -q '^require_human_decisions: false' \"\$U/.agent/project.yaml\" && grep -q '^audit_log: true' \"\$U/.agent/project.yaml\" && [ -f \"\$U/.agent/scripts/kit-audit\" ] && [ -f \"\$U/.agent/scripts/lib-audit.sh\" ]"
+no_log_rc=0; (cd "$U" && .agent/scripts/kit-audit summary >/dev/null 2>&1) || no_log_rc=$?
+check "kit-audit summary succeeds (exit 0) when audit.jsonl does not exist yet" "[ $no_log_rc -eq 0 ]"
+fi
+
+if in_shard 10; then
+printf '\n== review follow-ups: audit-log guard, secret redaction, harness lock, local-only settings, compose adoption\n'
+CR="$WORK/cr"; fresh "$CR"; (cd "$CR" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)
+"$KIT" init "$CR" --yes --no-deps --no-setup --no-tools --stack node --modules none --harness claude >"$CR.log" 2>&1 || true
+fill_project "$CR" 2>/dev/null || true; commit_all "$CR"
+CRL="$CR/.agent/local/audit.jsonl"
+cr_cmd() { jq -cn --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}'; }
+cr_ask() { if CLAUDE_PROJECT_DIR="$CR" "$CR/.agent/hooks/guard-bash.sh" 2>/dev/null | grep -q '"permissionDecision":"ask"'; then echo ask; else echo pass; fi; }
+
+# the audit log is the agent's own record: an interpreter rewrites it with no shell redirection to match on
+a_py="$(cr_cmd 'python3 -c "from pathlib import Path; Path('"'"'.agent/local/audit.jsonl'"'"').write_text('"'"''"'"')"' | cr_ask)"
+a_nd="$(cr_cmd 'node -e "require('"'"'fs'"'"').writeFileSync('"'"'.agent/local/audit.jsonl'"'"', '"'"''"'"')"' | cr_ask)"
+a_rd="$(cr_cmd 'cat .agent/local/audit.jsonl | head -n 5' | cr_ask)"
+a_gr="$(cr_cmd 'grep blocked .agent/local/audit.jsonl' | cr_ask)"
+check "guard-bash asks before an interpreter rewrites the audit log" "[ \"\$a_py\" = ask ] && [ \"\$a_nd\" = ask ]"
+check "guard-bash still lets the audit log be read"                  "[ \"\$a_rd\" = pass ] && [ \"\$a_gr\" = pass ]"
+
+# a quoted secret value contains spaces: matching only up to the first space leaves the secret in the log
+mkdir -p "$CR/.agent/local"   # created lazily by the first audit event, which this case must not depend on
+cat > "$CR/.agent/local/redact.sh" <<'RS'
+source .agent/scripts/lib-audit.sh
+audit_event blocked reason="export DB_PASSWORD='hunter two three'"
+audit_event blocked reason='psql "password=my long secret" -h db'
+audit_event blocked reason='git commit -m "fix: tidy the readme" && npm test'
+# a secret can also arrive with no = or : after its name: a space-separated CLI flag, a curl credential,
+# or an identifier argument (aws configure set <key> <value>)
+cu=user; cpw='my pass'   # split, so the literal credential never sits in this file for a secret scanner to find
+audit_event blocked reason="curl -u '$cu:$cpw' https://x.test"
+audit_event blocked reason="aws configure set aws_secret_access_key 'AB CD EF'"
+audit_event blocked reason="mysql --password 'my db pass' -h db"
+# …while these carry no secret and must survive untouched
+audit_event blocked reason='docker run -u 1000 --rm alpine'
+audit_event blocked reason='kubectl get secret my-secret -o yaml'
+audit_event blocked reason='echo "the secret sauce recipe"'
+RS
+(cd "$CR" && KIT_ROOT="$CR" bash .agent/local/redact.sh) >/dev/null 2>&1 || true
+rm -f "$CR/.agent/local/redact.sh"
+check "audit: a quoted secret value with spaces is redacted whole" "[ -s \"\$CRL\" ] && ! grep -q 'hunter two' \"\$CRL\" && ! grep -q 'long secret' \"\$CRL\""
+check "audit: ordinary command metadata survives redaction"       "grep -q 'tidy the readme' \"\$CRL\" && grep -q 'npm test' \"\$CRL\""
+check "audit: a secret with no = or : after its name is redacted too" "! grep -q 'my pass' \"\$CRL\" && ! grep -q 'AB CD EF' \"\$CRL\" && ! grep -q 'my db pass' \"\$CRL\""
+check "audit: -u 1000, a secret-named resource and plain prose are not redacted" "grep -q -- '-u 1000' \"\$CRL\" && grep -q 'my-secret -o yaml' \"\$CRL\" && grep -q 'secret sauce recipe' \"\$CRL\""
+
+# re-running kit init on an existing project.yaml must still record the harness selection it installed
+CH="$WORK/cr-lock"; fresh "$CH"; (cd "$CH" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)
+"$KIT" init "$CH" --yes --no-deps --no-setup --no-tools --stack node --modules none --harness none >"$CH.log" 2>&1 || true
+"$KIT" init "$CH" --yes --no-deps --no-setup --no-tools --stack node --modules none --harness claude >"$CH.2.log" 2>&1 || true
+check "re-init records the harness it installed in kit.lock" "grep -q '^harnesses: claude$' \"\$CH/.agent/kit.lock\" && [ -f \"\$CH/.claude/settings.json\" ]"
+commit_all "$CH"; "$KIT" upgrade "$CH" --allow-dirty >"$CH.up.log" 2>&1 || true
+check "the next upgrade does not drop that adapter again"    "[ -f \"\$CH/.claude/settings.json\" ]"
+
+# --local promises a clean git status, and .git/info/exclude cannot hide a change to a tracked file
+CLO="$WORK/cr-local"; fresh "$CLO"
+(cd "$CLO" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json && mkdir -p .claude \
+  && printf '{"permissions":{"deny":["Bash(rm -rf /)"]}}\n' > .claude/settings.json \
+  && git add -A && git -c core.hooksPath=/dev/null commit -qm "chore: init" --no-verify)
+clo_sha="$(sha "$CLO/.claude/settings.json")"
+"$KIT" init "$CLO" --yes --no-deps --no-setup --no-tools --stack node --modules none --harness claude --local >"$CLO.log" 2>&1 || true
+check "--local leaves a tracked .claude/settings.json untouched" "[ \"\$clo_sha\" = \"\$(sha \"\$CLO/.claude/settings.json\")\" ] && [ -z \"\$(git -C \"\$CLO\" status --porcelain -- .claude/settings.json)\" ] && grep -q 'tracked by git' \"\$CLO.log\""
+
+# compose adoption: a test-only project is not part of the app stack, and the conventional override stays a dev overlay
+CC="$WORK/cr-compose"
+ad "$CC" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json && printf "services:\n  app:\n    image: nginx\n" > compose.yaml && printf "services:\n  app:\n    ports: [\"8080:80\"]\n" > compose.override.yaml && mkdir -p tests && printf "services:\n  db:\n    image: postgres:16\n" > tests/compose.yml' --stack node --modules devops
+check "adoption ignores a test-only compose file" "[ \"\$(pv \"\$CC\" compose_base)\" = 'compose.yaml' ]"
+perl -ni -e 'print unless /^compose_override_dev:/' "$CC/.agent/project.yaml"   # exercise the discovery fallback, not the mapping
+cc_dev="$(cd "$CC" && .agent/scripts/kit-compose --env dev files 2>/dev/null | tr '\n' ' ')"
+cc_prd="$(cd "$CC" && .agent/scripts/kit-compose --env prod files 2>/dev/null | tr '\n' ' ')"
+check "dev keeps the compose.override.yaml plain docker compose merged" "printf '%s' \"\$cc_dev\" | grep -q -- '-f compose.yaml -f compose.override.yaml'"
+check "prod never inherits that dev override"                          "! printf '%s' \"\$cc_prd\" | grep -q 'compose.override'"
+
+CM="$WORK/cr-compose-multi"
+ad "$CM" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json && printf "services:\n  app:\n    image: nginx\n" > compose.yaml && mkdir -p platform/compose && printf "services:\n  spark:\n    image: spark\n" > platform/compose/core.yml' --stack node --modules devops
+check "independent Compose projects are not merged into one compose_base" "[ -z \"\$(pv \"\$CM\" compose_base)\" ] && grep -q 'several Compose projects found' \"\$CM.log\""
+
+# disabling a harness may only delete files that still equal the kit's version
+CK="$WORK/cr-keep"; fresh "$CK"; (cd "$CK" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)
+"$KIT" init "$CK" --yes --no-deps --no-setup --no-tools --stack node --modules none --harness claude >"$CK.log" 2>&1 || true
+ck_sr="$(ls "$CK"/.claude/rules/stack-*.md 2>/dev/null | head -n1)"
+printf '%s\n' '# project rule: never use any()' >> "$ck_sr"
+jq '.permissions.deny = ((.permissions.deny // []) + ["Bash(curl evil.test)"])' "$CK/.claude/settings.json" > "$CK/s.tmp" && mv "$CK/s.tmp" "$CK/.claude/settings.json"
+perl -ni -e 'print unless m{\.claude/(rules/stack-|settings\.json|CLAUDE\.md)}' "$CK/.agent/kit.manifest"   # the fallback path
+commit_all "$CK"
+"$KIT" upgrade "$CK" --harness none --allow-dirty >"$CK.up.log" 2>&1 || true
+check "an edited stack rule and custom deny rules survive --harness none" "[ -f \"\$ck_sr\" ] && grep -q 'never use any()' \"\$ck_sr\" && grep -q 'curl evil.test' \"\$CK/.claude/settings.json\""
+check "the files kept are reported for manual cleanup"                    "grep -q 'differ from the kit' \"\$CK.up.log\""
+check "an untouched kit file is still removed"                            "[ ! -f \"\$CK/.claude/CLAUDE.md\" ]"
+
+# --json must survive whichever side of --timeline it was typed on (the flag was discarded by an early exec)
+(cd "$CR" && .agent/scripts/kit-task new "Board check" --type chore >/dev/null 2>&1) || true
+kb_a="$(cd "$CR" && .agent/scripts/kit-board --json --timeline TASK-001 2>/dev/null || true)"; kb_a="${kb_a:0:1}"
+kb_b="$(cd "$CR" && .agent/scripts/kit-board --timeline TASK-001 --json 2>/dev/null || true)"; kb_b="${kb_b:0:1}"
+check "kit-board --timeline honours --json in either order" "[ \"\$kb_a\" = '{' ] && [ \"\$kb_b\" = '{' ]"
+
+# decided_by is one YAML scalar: writing it unquoted and then stripping '#' as a comment renamed the decision maker
+(cd "$CR" && .agent/scripts/kit-new adr "Pick a queue" >/dev/null 2>&1) || true
+(cd "$CR" && .agent/scripts/kit-adr accept 0001 --by "Pat #1" >/dev/null 2>&1) || true
+adr_by="$(cd "$CR" && .agent/scripts/kit-adr list --json 2>/dev/null | jq -r '.[0].decided_by // ""')"
+check "kit-adr keeps a '#' inside the decision maker name" "[ \"\$adr_by\" = 'Pat #1' ]"
+
+# a newline between "source" and its value is valid JSON; a regex over the raw text recorded the wrong event
+printf '{\n  "source"\n  :\n  "resume"\n}\n' | (cd "$CR" && CLAUDE_PROJECT_DIR="$CR" .agent/hooks/session-start.sh) >/dev/null 2>&1 || true
+check "session-start parses 'source' as JSON, not by regex" "grep -q '\"source\":\"resume\"' \"\$CRL\""
+
+# && inside a quoted argument is not a command boundary
+perl -pi -e "s|^cmd_lint:.*|cmd_lint: bash -c 'true && true'|" "$CR/.agent/project.yaml"
+cd_out="$(cd "$CR" && .agent/scripts/kit-doctor 2>&1 || true)"
+check "kit-doctor does not split && inside quotes" "printf '%s' \"\$cd_out\" | grep -q 'lint: bash' && ! printf '%s' \"\$cd_out\" | grep -qF \"'true'\""
+
+# only an explicit 'harnesses: none' may skip OpenSpec; an unrecognised list is a broken lock, not a silent skip
+CO="$WORK/cr-openspec"; fresh "$CO"; (cd "$CO" && git init -q -b main && echo '{}' > package.json)
+"$KIT" init "$CO" --yes --no-deps --no-setup --no-tools --stack node --modules none --harness none >"$CO.log" 2>&1 || true
+co_none=0; (cd "$CO" && "$ROOT/modules/openspec/setup.sh" >/dev/null 2>&1) || co_none=$?
+perl -pi -e 's/\r?\n/\r\n/' "$CO/.agent/kit.lock"   # a CRLF lock must reach the same branch
+co_crlf=0; (cd "$CO" && "$ROOT/modules/openspec/setup.sh" >/dev/null 2>&1) || co_crlf=$?
+check "openspec setup skips 'harnesses: none' quietly, with an LF or CRLF lock" "[ $co_none -eq 0 ] && [ $co_crlf -eq 0 ] && [ ! -e \"\$CO/.claude\" ] && [ ! -e \"\$CO/.agents\" ] && [ ! -e \"\$CO/.gemini\" ]"
+perl -pi -e 's/^harnesses:.*\r?$/harnesses: foo/' "$CO/.agent/kit.lock"
+co_bad=0; co_out="$(cd "$CO" && "$ROOT/modules/openspec/setup.sh" 2>&1)" || co_bad=$?
+check "openspec setup fails loudly on an unrecognised harness list" "[ $co_bad -ne 0 ] && printf '%s' \"\$co_out\" | grep -q 'no supported harness'"
+
+# the adoption scan must accept the overlays the runner actually uses, including under a configured compose_dir
+CD2="$WORK/cr-cdir"
+ad "$CD2" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json && mkdir -p deployment && printf "services:\n  app:\n    image: nginx\n" > deployment/core.yml && printf "services:\n  app:\n    environment: [A=1]\n" > deployment/compose.dev.yaml && printf "services:\n  app:\n    environment: [A=2]\n" > deployment/compose.staging.yaml && printf "services:\n  app:\n    environment: [A=3]\n" > deployment/compose.prod.yaml' --stack node --modules devops
+perl -ni -e 'print unless /^compose_override_/' "$CD2/.agent/project.yaml"   # exercise discovery, not the mapping
+check "compose_dir is adopted as the layout root" "[ \"\$(pv \"\$CD2\" compose_dir)\" = 'deployment' ] && [ \"\$(pv \"\$CD2\" compose_base)\" = 'core.yml' ]"
+cd2_scan="$(cd "$CD2" && .agent/scripts/kit-adopt-scan --out "$CD2/scan.md" 2>/dev/null || true)"
+check "adopt-scan finds the overlays under compose_dir" "! printf '%s' \"\$cd2_scan\" | grep -q 'Compose profile overlays missing'"
+
+# a finding is the whole list item, and every CommonMark bullet counts
+CQ="$WORK/cr-dq"; fresh "$CQ"; (cd "$CQ" && git init -q -b main && printf '[project]\nname="d"\n' > pyproject.toml)
+"$KIT" init "$CQ" --yes --no-deps --no-setup --no-tools --stack python --modules data >"$CQ.log" 2>&1 || true
+mkdir -p "$CQ/analysis/orders" "$CQ/docs/data/analysis"
+printf 'SELECT 1\n' > "$CQ/analysis/orders/01-count.sql"
+printf -- '-- query: analysis/orders/01-count.sql\n-- query-sha256: %s\n-- ran: 2026-01-01T00:00:00Z\n-- lines: 1\n\n1\n' "$(sha "$CQ/analysis/orders/01-count.sql")" > "$CQ/analysis/orders/01-count.result.txt"
+printf '# Wrapped\n\n## Findings\n- Orders fell by 12 percent\n  (`analysis/orders/01-count.sql`).\n' > "$CQ/docs/data/analysis/wrap.md"
+printf '# Plus\n\n## Findings\n- Orders fell (`analysis/orders/01-count.sql`).\n+ Revenue rose 3 percent.\n' > "$CQ/docs/data/analysis/plus.md"
+dq_w=0; (cd "$CQ" && .agent/scripts/kit-dq cite docs/data/analysis/wrap.md >/dev/null 2>&1) || dq_w=$?
+dq_p=0; (cd "$CQ" && .agent/scripts/kit-dq cite docs/data/analysis/plus.md >/dev/null 2>&1) || dq_p=$?
+check "kit-dq cite accepts a citation on a wrapped continuation line" "[ $dq_w -eq 0 ]"
+check "kit-dq cite rejects an uncited + bullet beside a cited one"   "[ $dq_p -ne 0 ]"
+
+# a missing charter is not a finished charter
+CT="$WORK/cr-charter"; fresh "$CT"; (cd "$CT" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)
+"$KIT" init "$CT" --yes --no-deps --no-setup --no-tools --stack node --modules none --harness none >"$CT.log" 2>&1 || true
+perl -pi -e 's/^require_project_context:.*/require_project_context: true/' "$CT/.agent/project.yaml"
+rm -f "$CT/.agent/context/PROJECT.md"
+commit_all "$CT"; git -C "$CT" branch -q develop 2>/dev/null || true
+(cd "$CT" && .agent/scripts/kit-task new "Orders API" --type feature >/dev/null 2>&1) || true
+(cd "$CT" && .agent/scripts/kit-task new "Fill the charter" --type docs >/dev/null 2>&1) || true
+ct_f=0; ct_out="$(cd "$CT" && .agent/scripts/kit-task start TASK-001 2>&1)" || ct_f=$?
+(cd "$CT" && git checkout -q develop 2>/dev/null) || true   # independent of whether TASK-001 was (wrongly) allowed
+ct_d=0; (cd "$CT" && .agent/scripts/kit-task start TASK-002 >/dev/null 2>&1) || ct_d=$?
+check "a feature task cannot start without PROJECT.md when the gate is on" "[ $ct_f -ne 0 ] && printf '%s' \"\$ct_out\" | grep -q 'PROJECT.md does not exist'"
+check "a docs task may still start (it is what fills the charter)"          "[ $ct_d -eq 0 ]"
+
+# ADR-0001: each environment is its own Compose project, so staging/prod cannot reconcile dev containers or
+# share its named volumes. dev keeps the bare name (no migration, same stack as a hand-typed docker compose).
+CP="$WORK/cr-project"
+ad "$CP" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --modules devops
+cp_dev="$(cd "$CP" && .agent/scripts/kit-compose --env dev project 2>/dev/null || true)"
+cp_stg="$(cd "$CP" && .agent/scripts/kit-compose --env staging project 2>/dev/null || true)"
+cp_prd="$(cd "$CP" && .agent/scripts/kit-compose --env prod project 2>/dev/null || true)"
+check "dev keeps the bare project name, staging/prod are suffixed" "[ -n \"\$cp_dev\" ] && [ \"\$cp_stg\" = \"\$cp_dev-staging\" ] && [ \"\$cp_prd\" = \"\$cp_dev-prod\" ]"
+cp_base_name="$(sed -n 's/^name: //p' "$CP/compose.yaml" | head -n1)"
+check "the generated base names the dev project (a hand-typed docker compose hits the same stack)" "[ \"\$cp_base_name\" = \"\$cp_dev\" ]"
+cp_f="$(cd "$CP" && .agent/scripts/kit-compose --env prod files 2>/dev/null | tr '\n' ' ')"
+check "kit-compose passes -p before the -f files" "printf '%s' \"\$cp_f\" | grep -q -- \"^-p \$cp_prd -f \""
+# the name is read on every run, so renaming the project renames its stack
+perl -pi -e 's/^name: .*/name: Renamed Thing/' "$CP/.agent/project.yaml"
+cp_ren="$(cd "$CP" && .agent/scripts/kit-compose --env prod project 2>/dev/null || true)"
+check "renaming the project renames the Compose project" "[ \"\$cp_ren\" = 'renamed-thing-prod' ]"
+# ... and the rename is reported with the command that cleans up the stack left behind
+mkdir -p "$CP/.agent/local"; printf 'old-name-prod\n' > "$CP/.agent/local/compose-project.prod"
+cp_doc="$(cd "$CP" && .agent/scripts/kit-doctor 2>&1 || true)"
+check "kit-doctor reports the stack left behind by a rename" "printf '%s' \"\$cp_doc\" | grep -q 'docker compose -p old-name-prod down'"
+perl -pi -e 's/^compose_project:.*/compose_project: pinned-stack/' "$CP/.agent/project.yaml"
+cp_pin="$(cd "$CP" && .agent/scripts/kit-compose --env prod project 2>/dev/null || true)"
+check "compose_project pins the name when set" "[ \"\$cp_pin\" = 'pinned-stack-prod' ]"
+
+# cmd_up goes through kit-compose, which refuses a .example for `up`: dev must get a real env file at init,
+# or `kit-run up` — the command the next steps and the kit-docker playbook give — dies on a fresh project.
+CU="$WORK/cr-up"; fresh "$CU"; (cd "$CU" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)
+"$KIT" init "$CU" --yes --no-deps --no-setup --no-tools --stack node --modules devops --services postgres >"$CU.log" 2>&1 || true
+cu_dev="$(cd "$CU" && .agent/scripts/kit-compose --env dev files 2>&1 | tr '\n' ' ')"
+cu_prd=0; (cd "$CU" && .agent/scripts/kit-compose --env prod up >/dev/null 2>&1) || cu_prd=$?
+check "a fresh project can run dev (compose/.env.dev exists, not the .example)" "[ -f \"\$CU/compose/.env.dev\" ] && printf '%s' \"\$cu_dev\" | grep -q -- '--env-file compose/.env.dev '"
+check "the generated dev env file is git-ignored"                               "git -C \"\$CU\" check-ignore -q compose/.env.dev && [ -z \"\$(git -C \"\$CU\" status --porcelain -- compose/.env.dev)\" ]"
+check "staging/prod still refuse up without a human-made env file"              "[ $cu_prd -ne 0 ]"
+
+# -p selects the stack exactly as --env does, and kit-compose/kit-doctor hand out `docker compose -p <p>-prod down`
+gp() { if printf '%s' "$(jq -cn --arg c "$1" '{tool_input:{command:$c}}')" | CLAUDE_PROJECT_DIR="$CR" "$CR/.agent/hooks/guard-bash.sh" 2>/dev/null | grep -q '"permissionDecision":"ask"'; then echo ask; else echo pass; fi; }
+g1="$(gp 'docker compose -p myapp-prod down')"; g2="$(gp 'docker compose --project-name myapp-staging up -d')"
+g3="$(gp 'COMPOSE_PROJECT_NAME=myapp-prod docker compose down')"; g4="$(gp 'docker compose -p myapp up -d')"
+check "guard asks for a staging/prod stack selected with -p / COMPOSE_PROJECT_NAME" "[ \"\$g1\" = ask ] && [ \"\$g2\" = ask ] && [ \"\$g3\" = ask ]"
+check "a dev project name is still not asked about"                                 "[ \"\$g4\" = pass ]"
 fi
 
 if [ "$SHARD_TOTAL" -gt 0 ]; then

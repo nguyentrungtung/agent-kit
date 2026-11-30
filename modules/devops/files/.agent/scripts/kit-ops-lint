@@ -15,6 +15,7 @@ KUBECONFORM_IMG=ghcr.io/yannh/kubeconform:v0.6.7-alpine
 
 failed=(); ran=0; skipped=()
 have_docker() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
+have_compose_cli() { command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; }
 files() { git ls-files -co --exclude-standard -- "$@" 2>/dev/null | grep -vE '(^|/)(node_modules|vendor|\.agent|\.githooks)/' || true; }
 run() { # run <name> <cmd...>
   local name="$1"; shift; ran=$((ran+1))
@@ -47,14 +48,53 @@ if [ -n "$sh" ]; then
   else skip "shellcheck (install shellcheck or Docker)"; fi
 fi
 
-# Compose
-for c in $(files 'compose.yaml' 'compose.yml' 'docker-compose.yml' 'docker-compose.yaml'); do
-  if have_docker; then run "compose config ($c)" docker compose -f "$c" config -q
-  else skip "compose config ($c) (Docker not available)"; fi
-done
+# Compose (supports single-file root compose & Spring-style multi-profile compose via kit-compose)
+# `kit-compose profiles` is the single source of truth for the layout: it applies the same base/overlay/env-dir
+# discovery the runner uses, so an auto-discovered root compose.yaml or a configured compose_dir is linted here too
+# instead of being silently skipped by a second, narrower copy of that logic.
+prof=""
+[ -x "$KIT_DIR/scripts/kit-compose" ] && prof="$("$KIT_DIR/scripts/kit-compose" profiles 2>/dev/null || true)"
+prof_of() { printf '%s\n' "$prof" | sed -n "s/^$1: //p" | head -n1; }
+overlay_of() { printf '%s\n' "$prof" | awk -v e="$1" '$1 == e { for (i = 2; i <= NF; i++) if ($i ~ /^overlay=/) { sub(/^overlay=/, "", $i); print $i; exit } }'; }
+if [ -n "$(prof_of base)" ]; then
+  for p in dev staging prod; do
+    ovr="$(overlay_of "$p")"
+    has_p=0
+    [ -n "$ovr" ] && [ "$ovr" != "(none)" ] && has_p=1
+    [ $has_p -eq 1 ] || [ "$p" = dev ] || continue
+    if have_compose_cli; then run "compose config ($p)" "$KIT_DIR/scripts/kit-compose" --env "$p" config -q
+    else skip "compose config ($p) (docker compose CLI not available)"; fi
+  done
+  # Env template key parity across dev/staging/prod (.env.<env>.example)
+  edir="$(cfg compose_env_dir "")"
+  [ -n "$edir" ] || edir="$(prof_of env_dir)"
+  edir="${edir:-.}"
+  edir="${edir%/}"
+  env_keys() { sed -nE 's/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$1" 2>/dev/null | sort -u; }
+  if [ -f "$edir/.env.dev.example" ]; then
+    k_dev="$(env_keys "$edir/.env.dev.example")"
+    for p in staging prod; do
+      [ -f "$edir/.env.${p}.example" ] || continue
+      k_p="$(env_keys "$edir/.env.${p}.example")"
+      missing_k="$(comm -23 <(printf '%s\n' "$k_dev") <(printf '%s\n' "$k_p") | tr '\n' ' ' | sed 's/ $//')"
+      ran=$((ran+1))
+      if [ -n "$missing_k" ]; then
+        printf '%s[FAIL]%s %s\n' "$c_red" "$c_off" "env parity ($edir/.env.${p}.example missing: $missing_k)"
+        failed+=("env-parity-$p")
+      else
+        printf '%s[run ]%s %s\n' "$c_grn" "$c_off" "env parity ($edir/.env.${p}.example)"
+      fi
+    done
+  fi
+else
+  for c in $(files 'compose.yaml' 'compose.yml' 'docker-compose.yml' 'docker-compose.yaml'); do
+    if have_docker; then run "compose config ($c)" docker compose -f "$c" config -q
+    else skip "compose config ($c) (Docker not available)"; fi
+  done
+fi
 
 # Terraform
-tfdirs="$(files '*.tf' | xargs -n1 dirname 2>/dev/null | sort -u)"
+tfdirs="$(files '*.tf' | while IFS= read -r f; do dirname "$f"; done | sort -u)"   # no xargs: GNU xargs runs dirname once on empty input
 if [ -n "$tfdirs" ]; then
   if command -v terraform >/dev/null 2>&1; then
     run "terraform fmt" terraform fmt -check -recursive
@@ -64,7 +104,7 @@ if [ -n "$tfdirs" ]; then
 fi
 
 # Kubernetes manifests
-k8s="$(files 'deploy/*.yaml' 'deploy/*.yml' 'k8s/*.yaml' 'k8s/*.yml' 'deploy/**/*.yaml' 'k8s/**/*.yaml' | xargs grep -l '^apiVersion:' 2>/dev/null || true)"
+k8s="$(files 'deploy/*.yaml' 'deploy/*.yml' 'k8s/*.yaml' 'k8s/*.yml' 'deploy/**/*.yaml' 'k8s/**/*.yaml' | while IFS= read -r f; do grep -l '^apiVersion:' "$f" 2>/dev/null; done || true)"
 if [ -n "$k8s" ]; then
   if command -v kubeconform >/dev/null 2>&1; then run "kubeconform" kubeconform -strict -summary $k8s
   elif have_docker; then run "kubeconform (docker)" docker run --rm -v "$KIT_ROOT:/w" -w /w "$KUBECONFORM_IMG" -strict -summary $k8s

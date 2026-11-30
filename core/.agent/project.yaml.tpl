@@ -34,9 +34,24 @@ gh_project:                  # optional GitHub Project for kit-task sync, as <ow
 cmd_dup: npx -y jscpd@4.0.5 --config .agent/config/jscpd.json .
 cmd_lint_staged:             # optional fast lint for pre-commit (e.g. lint-staged, ruff on changed files)
 
+# --- Docker Compose profiles (kit-compose; Spring-like base + dev/staging/prod overlays) ---
+# Each environment runs as its own Compose project: dev keeps the bare name, staging/prod are suffixed
+# (<project>-staging, <project>-prod), so they never reconcile dev's containers or share its named volumes.
+compose_project:              # empty = slug of `name:` above, so renaming the project renames the stack; set to pin it
+compose_dir:
+compose_base:
+compose_env_dir:
+compose_default_env: dev
+compose_override_dev:
+compose_override_staging:
+compose_override_prod:
+
 # --- Gates ---
 prepush_checks: lint test    # kit-run steps executed by the pre-push hook
 stop_checks: format_check lint test_fast   # Claude Code Stop hook: fast gates on uncommitted code before the agent ends a turn (none = off; empty cmd_test_fast = skipped)
+require_project_context: true   # kit-task start refuses feature/fix/… tasks while .agent/context/PROJECT.md has TODO (kit-inception / kit-onboard); docs & chore tasks always start
+require_human_decisions: true   # kit-task verify fails when an ADR the task set to accepted/rejected has no decided_by: (only a human runs kit-adr accept|reject)
+audit_log: true                 # .agent/local/audit.jsonl (git-ignored): blocked / asked commands, edits, gate refusals, task steps, decisions — read with kit-audit
 stop_repeat_max: 3           # the same stop-gate failure this many turns in a row → stop patching: rollback or ask the human, write LESSONS.md
 max_file_kb: 2048
 commit_types: feat|fix|chore|docs|style|refactor|perf|test|build|ci|revert|sec

@@ -1,18 +1,20 @@
 ---
 name: kit-data
-description: Data engineering design and delivery — analytics architecture (batch vs streaming, ELT, medallion or dbt staging/intermediate/marts layers, warehouse/lakehouse), dimensional models (grain, facts, dimensions, SCD), ingestion and orchestration, data contracts with freshness/quality SLAs, data-quality tests, lineage, backfill and idempotency, PII governance and cost — documented in docs/data/ and specified as OpenSpec changes with the data-flow schema. Use for reporting/analytics/ML data work, pipelines, or when kit-sa hands off data.
+description: Data engineering design and delivery — analytics architecture (batch vs streaming, ELT, medallion or dbt staging/intermediate/marts layers, warehouse/lakehouse), dimensional models (grain, facts, dimensions, SCD), ingestion and orchestration, data contracts with freshness/quality SLAs, data-quality tests, lineage, backfill and idempotency, PII governance and cost — documented in docs/data/ and, when the openspec plugin is installed, specified as OpenSpec changes with the data-flow schema. Use for reporting/analytics/ML data work, pipelines, or when kit-sa hands off data.
 ---
 # kit-data — analytics data engineering
 
-Rules: `.agent/rules/data/` + stack rules (`dbt`, `python` + airflow/pyspark). Living docs: `docs/data/`. Changes: OpenSpec schema **data-flow**
-(`.agent/scripts/kit-new change <name> --schema data-flow`). Decisions → ADR. Never touch production data — `ci`/`dev` targets only.
+Rules: `.agent/rules/data/` + stack rules (`dbt`, `python` + airflow/pyspark). Living docs: `docs/data/`. Decisions → ADR.
+Changes: an OpenSpec change on schema **data-flow** when the `openspec` plugin is installed (`.agent/scripts/kit-new change <name> --schema data-flow`);
+without it the kit task carries scope and AC (§8). Never touch production data — `ci`/`dev` targets only.
 
 ## 0. Know the data
 Read `docs/data/catalog/` (kit-catalog) before designing or writing SQL. Every new source, model or mart ships with its column
 descriptions in the dbt `.yml` and its line in the catalog — `.agent/scripts/kit-doc-coverage --list` shows what is missing.
 
 ## 1. Start from the consumer (not the source)
-Read `docs/ba/` and ask ONE batch (or **mp-grilling** rounds): which decisions/dashboards/models consume the data, the business questions,
+Read the task source and `.agent/context/PROJECT.md` (plus `docs/ba/` when the `ba` plugin is installed) and ask ONE batch
+(or **mp-grilling** rounds when the `eng-skills` plugin is installed): which decisions/dashboards/models consume the data, the business questions,
 required **freshness** (e.g. by 07:00 ICT), history depth/backfill window, volumes and growth, accuracy tolerance, PII involved, budget.
 
 ## 2. Architecture (ADR) → `docs/data/DATA-ARCHITECTURE.md`
@@ -48,9 +50,14 @@ monitoring (freshness, row counts, failed tests → alert → runbook), cost per
 `.agent/checklists/data-deploy.md` (it says how to create the file) — stop/rollback thresholds and a saved baseline are decided before the first step. A human runs it.
 
 ## 7. Governance
-PII columns tagged and masked/hashed in marts unless the consumer is authorised (update `docs/security/PII-REGISTER.md`); retention per table;
+PII columns tagged and masked/hashed in marts unless the consumer is authorised (record them in the data contract's PII
+section, and in `docs/security/PII-REGISTER.md` when the `security` plugin is installed); retention per table;
 access by role; no production data in dev/CI (synthetic seeds or anonymised samples).
 
 ## 8. Deliver via kit-plan / kit-task
-One OpenSpec change (data-flow) per dataset or pipeline; one kit task per tasks.md group; `kit-run check` (SQLFluff, dbt parse,
+- When the `openspec` plugin is installed: one OpenSpec change (data-flow) per dataset or pipeline, one kit task per tasks.md group.
+- Without it: one kit task per dataset or pipeline, created by the human or the `kit-plan` playbook — **not** by the `data-engineer`
+  sub-agent, whose write list does not cover `.agent/tasks/` (`.agent/scripts/kit-task new "<dataset>" --type feature`) — consumer, grain, contract
+  and Given/When/Then AC in the task (§1–§4 of the task file), design in `docs/data/DATA-ARCHITECTURE.md` + the contract. `kit add openspec` adds specs later.
+- Gates: `kit-run check` (SQLFluff, dbt parse,
 dbt_project_evaluator, dbt build on the ci target). Update `docs/data/` (architecture, contracts, SOURCES) in the same PR.

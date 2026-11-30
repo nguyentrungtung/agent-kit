@@ -36,6 +36,23 @@ auto_block() { # auto_block <date>
   echo
   echo "### Restore points created today"
   git for-each-ref --format='%(refname:short) %(creatordate:short)' refs/tags/kit/ 2>/dev/null | awk -v d="$d" '$2==d{print "- `"$1"`"}' | grep . || echo "_(none)_"
+  if [ -x "$KIT_DIR/scripts/kit-audit" ]; then   # counts only: commands and paths stay in the local log (kit-audit --since <date>)
+    # keep kit-audit's status: swallowing it would print "blocked 0 · asked 0 …" for a log that could not be read
+    local ev ev_rc=0
+    ev="$("$KIT_DIR/scripts/kit-audit" --since "$d" --json --last 100000 2>/dev/null)" || ev_rc=$?
+    echo
+    echo "### Guardrails & decisions (this machine: .agent/scripts/kit-audit --since $d)"
+    if [ $ev_rc -ne 0 ]; then
+      echo "_(audit log unreadable — \`.agent/scripts/kit-audit --since $d\` failed, so no counts are shown)_"
+    else
+    printf '%s' "${ev:-[]}" | D="$d" perl -MJSON::PP -e 'local $/; my $a = eval { JSON::PP->new->decode(<STDIN>) } || [];
+      my %n; my @dec;
+      for my $e (@$a) { next unless substr($e->{ts} // "", 0, 10) eq $ENV{D}; my $k = $e->{event} // ""; $n{$k}++;
+        push @dec, "- $e->{adr} $e->{action} by $e->{by}" if $k eq "adr" }
+      my @c = map { "$_ " . ($n{$_} // 0) } qw(blocked asked gate_blocked stop_blocked);
+      print "- ", join(" · ", @c), "\n"; print "$_\n" for @dec' 2>/dev/null || echo "_(audit log unreadable)_"
+    fi
+  fi
   echo "<!-- AUTO:END -->"
 }
 

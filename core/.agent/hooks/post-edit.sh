@@ -13,6 +13,7 @@ case "$file" in /*) ;; *) file="$root/$file" ;; esac
 [ -f "$file" ] || exit 0
 abs="$(cd "$(dirname "$file")" 2>/dev/null && pwd -P)/$(basename "$file")" || exit 0
 case "$abs" in "$root"/*) rel="${abs#"$root"/}" ;; *) exit 0 ;; esac   # outside the project: not ours
+case "$rel" in .git/*|.agent/local/*) ;; *) audit_event edited actor=agent tool="$(json_get tool_name)" path="$rel" ;; esac
 case "$rel" in .agent/*|.agents/*|.claude/*|.git/*) exit 0 ;; esac
 
 name="${rel##*/}"; case "$name" in *.*) ext="${name##*.}" ;; *) exit 0 ;; esac
@@ -56,6 +57,7 @@ printf '%s\n' "$out" | grep -vE '^npm (warn|WARN)' | head -n 6 | grep -qE 'npx c
 ign='File ignored because|no matching configuration was supplied|outside of base path'
 if printf '%s' "$out" | grep -qE "$ign" && ! printf '%s\n' "$out" | grep -E '^[[:space:]]*[0-9]+:[0-9]+[[:space:]]+(error|warning)' | grep -qvE "$ign"; then exit 0; fi
 
+audit_event check_failed actor=agent path="$rel" check="check_file_$ext"
 reason="agent-kit: $rel fails its file check (check_file_$ext in .agent/project.yaml). Fix it now — do not relax the tool config:
 $(printf '%s\n' "$out" | tail -n 30)"
 if command -v jq >/dev/null 2>&1; then
