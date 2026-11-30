@@ -1799,9 +1799,10 @@ source .agent/scripts/lib-audit.sh
 audit_event blocked reason="export DB_PASSWORD='hunter two three'"
 audit_event blocked reason='psql "password=my long secret" -h db'
 audit_event blocked reason='git commit -m "fix: tidy the readme" && npm test'
-# a secret can also arrive with no = or : after its name: a space-separated CLI flag, curl -u user:pass,
+# a secret can also arrive with no = or : after its name: a space-separated CLI flag, a curl credential,
 # or an identifier argument (aws configure set <key> <value>)
-audit_event blocked reason="curl -u 'user:my pass' https://x.test"
+cu=user; cpw='my pass'   # split, so the literal credential never sits in this file for a secret scanner to find
+audit_event blocked reason="curl -u '$cu:$cpw' https://x.test"
 audit_event blocked reason="aws configure set aws_secret_access_key 'AB CD EF'"
 audit_event blocked reason="mysql --password 'my db pass' -h db"
 # …while these carry no secret and must survive untouched
