@@ -1968,6 +1968,33 @@ g1="$(gp 'docker compose -p myapp-prod down')"; g2="$(gp 'docker compose --proje
 g3="$(gp 'COMPOSE_PROJECT_NAME=myapp-prod docker compose down')"; g4="$(gp 'docker compose -p myapp up -d')"
 check "guard asks for a staging/prod stack selected with -p / COMPOSE_PROJECT_NAME" "[ \"\$g1\" = ask ] && [ \"\$g2\" = ask ] && [ \"\$g3\" = ask ]"
 check "a dev project name is still not asked about"                                 "[ \"\$g4\" = pass ]"
+
+# Question rounds: a playbook asks one round, the table remembers it, and kit-questions carries what is still owed
+# into the next session — so round 2 continues instead of starting the interview again.
+QR="$WORK/cr-rounds"; fresh "$QR"; (cd "$QR" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)
+"$KIT" init "$QR" --yes --no-deps --no-setup --no-tools --stack node --modules ba,sa --harness none >"$QR.log" 2>&1 || true
+check "project.yaml carries questions_per_round"        "grep -q '^questions_per_round: 6' \"\$QR/.agent/project.yaml\""
+check "the shared question-round rule is installed"     "[ -f \"\$QR/.agent/rules/core/questions.md\" ] && grep -q 'add more' \"\$QR/.agent/rules/core/questions.md\""
+check "the interview tables carry a round column"       "grep -q '^| # | Vòng |' \"\$QR/docs/ba/BRIEF.md\" && grep -q '^| # | Round |' \"\$QR/docs/architecture/SOLUTION.md\""
+# round 1: two answered, one still owed — and a second round numbered 7, also owed
+python3 - "$QR" <<'PY'
+import pathlib, sys
+q = pathlib.Path(sys.argv[1])
+b = q / "docs/ba/BRIEF.md"; s = b.read_text()
+s = s.replace("| 1 | 1 | A | | | | |", "| 1 | 1 | A | Đo bằng chỉ số nào? a) GMV b) số đơn | b | b | tungnt / 2026-11-30 |")
+s = s.replace("| 2 | 1 | B | | | | |", "| 2 | 1 | B | Ai được duyệt đơn? a) admin b) manager | b |  |  |")
+s = s.replace("| 3 | 1 | C | | | | |", "| 3 | 1 | C | Có xuất hoá đơn không? | b | b | tungnt / 2026-11-30 |\n| 7 | 2 | D | Đơn huỷ có hoàn kho? a) có b) không | a |  |  |")
+b.write_text(s)
+a = q / "docs/architecture/SOLUTION.md"; t = a.read_text()
+t = t.replace("|---|---|---|---|---|---|---|\n", "|---|---|---|---|---|---|---|\n| 1 | 1 | Scale | Tải đỉnh bao nhiêu rps? | 200 |  |  |\n", 1)
+a.write_text(t)
+PY
+qr_out="$(cd "$QR" && .agent/scripts/kit-questions 2>&1)"
+check "kit-questions lists the unanswered interview questions (both templates)" "printf '%s' \"\$qr_out\" | grep -q 'docs/ba/BRIEF.md #2' && printf '%s' \"\$qr_out\" | grep -q 'docs/ba/BRIEF.md #7' && printf '%s' \"\$qr_out\" | grep -q 'docs/architecture/SOLUTION.md #1'"
+check "an answered row is not asked again"                                      "! printf '%s' \"\$qr_out\" | grep -q 'BRIEF.md #1' && ! printf '%s' \"\$qr_out\" | grep -q 'BRIEF.md #3'"
+check "the 'Người trả lời / Ngày' column is not read as the answer"             "printf '%s' \"\$qr_out\" | grep -c 'BRIEF.md' | grep -qx 2"
+qr_state=0; (cd "$QR" && .agent/scripts/kit-questions --state >/dev/null 2>&1) || qr_state=$?
+check "they reach STATE.md, so a new session sees what is owed" "[ $qr_state -eq 0 ] && grep -q 'BRIEF.md #7' \"\$QR/.agent/memory/STATE.md\""
 fi
 
 if [ "$SHARD_TOTAL" -gt 0 ]; then

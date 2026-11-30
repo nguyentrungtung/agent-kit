@@ -2,6 +2,29 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.22.0 — Hỏi nhiều vòng: "hỏi tiếp" được, và nhớ xuyên phiên
+
+> **Lưu ý nâng cấp:** `kit upgrade` thêm key `questions_per_round: 6` vào `.agent/project.yaml` và cài rule mới
+> `.agent/rules/core/questions.md`. Template `docs/ba/BRIEF.md` và `docs/architecture/SOLUTION.md` §0 thêm cột `Vòng`/`Round`;
+> file bạn đã sửa được giữ nguyên, bản mới nằm ở `*.kit-new` (bảng cũ vẫn chạy — `kit-questions` đọc theo **tên cột**, không theo vị trí).
+
+Trước đây mỗi playbook hỏi **một lượt rồi dừng**, không có cách nào bảo "hỏi tiếp", và câu chưa trả lời trong
+`docs/ba/BRIEF.md` / `SOLUTION.md` **không được ai gom lại** — hết phiên là mất dấu, phiên sau hỏi lại từ đầu.
+
+- **Rule chung `.agent/rules/core/questions.md`** (mới): cỡ một vòng, câu đóng + đáp án đề xuất, **đánh số liên tục qua các vòng**
+  (vòng 1 = 1…6, vòng 2 = 7…12), khi nào mở vòng mới, và **trigger của người**: *"hỏi tiếp" / "add more" / "thêm N câu"*.
+  Không giới hạn số vòng — dừng khi đủ để viết tài liệu mà không phải đoán, không phải khi chạm một con số.
+  Cấm hỏi lại câu đã có đáp án. 9 playbook (`kit-inception`, `kit-ba`, `kit-sa`, `kit-data`, `kit-analysis`, `kit-catalog`,
+  `kit-devops`, `kit-appsec`) trỏ về rule này thay vì mỗi nơi chép một kiểu.
+- **`questions_per_round` trong `.agent/project.yaml`** (mặc định 6): đổi một chỗ là mọi playbook đổi theo; người vẫn nói
+  "thêm 10 câu" để ghi đè một lần.
+- **`kit-questions` đọc bảng Q&A của tài liệu phỏng vấn** (`docs/ba/BRIEF.md`, `docs/architecture/SOLUTION.md` §0, và mọi bảng có
+  cột câu hỏi + cột trả lời): dòng có câu hỏi mà chưa có đáp án giờ hiện ở `kit-context` đầu phiên và trong `STATE.md`
+  (`--state`). Đây là phần làm nó **nhớ**: phiên mới biết còn nợ câu nào, hỏi tiếp thay vì hỏi lại.
+  Nhận cột theo **tên** (`Câu hỏi`/`Question`, `Trả lời`/`Answer`) nên không phụ thuộc thứ tự cột, và không nhầm
+  `Người trả lời / Ngày` thành cột đáp án.
+- Playbook ghi câu hỏi vào bảng **ngay khi hỏi**, không đợi có đáp án — câu chỉ nằm trong chat là mất khi hết phiên.
+
 ## 0.21.0 — Mỗi môi trường là một Compose project riêng (ADR-0001)
 
 > **Lưu ý nâng cấp:**

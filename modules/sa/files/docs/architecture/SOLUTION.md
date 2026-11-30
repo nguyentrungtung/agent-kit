@@ -3,10 +3,14 @@
      (docs/platform, docs/security, docs/data, docs/api). Decisions → docs/adr/. -->
 
 ## 0. Architecture interview (kit-sa §1b)
-<!-- 4–6 closed questions on drivers (team, deploy/scale independence, load, reliability, domain complexity, ops & budget,
-     integrations, clients). Unanswered → "ASSUMPTION: <recommended>" — a human turns it into "CONFIRMED: <answer> (who, date)". -->
-| # | Driver | Question (options) | Recommended | Answer | Who / date |
-|---|---|---|---|---|---|
+<!-- questions_per_round closed questions on drivers (team, deploy/scale independence, load, reliability, domain
+     complexity, ops & budget, integrations, clients). Rules: .agent/rules/core/questions.md
+     FURTHER ROUNDS are normal — the human says "add more", or an answer opens a new unknown. Keep numbering across
+     rounds (7, 8, …), put the round in the Round column, never re-ask an answered question. Write a question down
+     when you ask it, not when it is answered: kit-questions reads this table, so the next session sees what is owed.
+     Unanswered → "ASSUMPTION: <recommended>" — a human turns it into "CONFIRMED: <answer> (who, date)". -->
+| # | Round | Driver | Question (options) | Recommended | Answer | Who / date |
+|---|---|---|---|---|---|---|
 
 ## 1. Goals & constraints
 | Goal (from BA) | Constraint (tech, legal, budget, team, deadline) |

@@ -25,7 +25,7 @@ agent (`kit-da`, `kit-data`, a dev) starts from the same map. Inspired by the "d
   join notes, code lists) and the SQL of the marts (joins, filters, CASE mappings show the real rules).
 - Draft the four catalog files from that. Every statement cites its source (`models/gold/…/mart_x.yml`, `docs/…/NGUON_VA_JOIN.md`).
 
-## 2. Ask the humans only what the sources do not say (one batch, conversational)
+## 2. Ask the humans only what the sources do not say (one round, conversational — more rounds on request: `.agent/rules/core/questions.md`)
 - **Entity disambiguation**: "When people say *school* / *student* / *unit*, which table and which id? Are there several kinds?"
 - **Identifiers**: business key vs surrogate key vs the provider's id; ids that changed over time.
 - **Top questions and metrics**: the 3–5 questions asked most, and the exact formula of each metric (period, numerator, denominator, exclusions).

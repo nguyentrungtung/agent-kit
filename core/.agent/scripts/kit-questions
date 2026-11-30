@@ -59,6 +59,38 @@ if [ -d docs ]; then
       }' >> "$rows"
   done < <(grep -rlE --include='*.md' '(^|[^`A-Za-z])ASSUMPTION:' docs 2>/dev/null | grep -vE '^docs/(.*/)?(archive|_templates?)/|/_TEMPLATE\.md$' || true)
 fi
+# Q&A tables of the interview docs (docs/ba/BRIEF.md, docs/architecture/SOLUTION.md §0 …): a row that has a question
+# and no answer yet is owed by a human. The column order differs per template, so the header row decides which column
+# is the question and which is the answer — the first match wins, so "Người trả lời / Ngày" is not read as the answer.
+if [ -d docs ]; then
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    blank_md < "$f" | F="$f" perl -e '
+      my $f = $ENV{F};
+      my ($qi, $ai, $ni);
+      while (my $l = <STDIN>) {
+        chomp $l;
+        if ($l !~ /^\s*\|/) { ($qi, $ai, $ni) = (undef) x 3; next }          # a table ends at the first other line
+        next if $l =~ /^\s*\|[\s:|-]+\|?\s*$/;                               # ---|---|--- separator
+        my @c = split /\|/, $l, -1;
+        s/^\s+|\s+$//g for @c;
+        if (!defined $qi) {                                                  # header row
+          for my $i (1 .. $#c) {
+            my $h = $c[$i];
+            $qi = $i if !defined $qi && ($h =~ /question/i || index($h, "hỏi") >= 0);
+            $ai = $i if !defined $ai && ($h =~ /answer/i   || index($h, "lời") >= 0);
+            $ni = $i if !defined $ni && $h =~ /^#$/;
+          }
+          ($qi, $ai, $ni) = (undef) x 3 unless defined $qi && defined $ai && $qi != $ai;
+          next;
+        }
+        my ($q, $a) = ($c[$qi] // "", $c[$ai] // "");
+        next if $q eq "" || $a ne "";
+        my $n = (defined $ni && ($c[$ni] // "") ne "") ? $c[$ni] : "?";
+        print "question\t$f #$n\t" . substr($q, 0, 160) . "\n";
+      }' >> "$rows"
+  done < <(grep -rlE --include='*.md' '^[[:space:]]*\|.*([Qq]uestion|hỏi)' docs 2>/dev/null | grep -vE '^docs/(.*/)?(archive|_templates?)/|/_TEMPLATE\.md$' || true)
+fi
 for a in docs/adr/[0-9]*.md; do
   [ -f "$a" ] || continue
   case "$a" in */0000-*) continue ;; esac

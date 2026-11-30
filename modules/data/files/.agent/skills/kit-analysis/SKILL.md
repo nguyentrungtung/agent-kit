@@ -15,9 +15,10 @@ Production only with the human's go-ahead for that environment.
 
 ## 1. Question → ask before querying
 `.agent/scripts/kit-new analysis "<question>"` creates the report and `analysis/<slug>/`. Fill **Question** in the asker's words, then ask
-ONE batch of closed questions with your recommended answers for what is not written anywhere: which decision it supports, the period,
+ONE round of closed questions with your recommended answers for what is not written anywhere: which decision it supports, the period,
 population and filters, the metric definition (from `docs/data/catalog/metrics.md`), comparison baseline, accuracy needed. Unknown and
-low-risk → an `ASSUMPTION:` line under Caveats; only a human confirms it.
+low-risk → an `ASSUMPTION:` line under Caveats; only a human confirms it. More rounds whenever the human asks or an
+answer opens a new unknown: `.agent/rules/core/questions.md`.
 
 ## 2. Definitions before numbers
 Read `docs/data/catalog/` (tables, metrics, mandatory filters). A metric or filter that is not in the catalog is added there first
