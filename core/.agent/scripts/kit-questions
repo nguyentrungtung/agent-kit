@@ -62,7 +62,9 @@ if [ -d docs ]; then
 fi
 # Q&A tables of the interview documents (docs/ba/BRIEF.md, docs/architecture/SOLUTION.md §0, an OpenSpec proposal …):
 # a row that has a question and no answer yet is owed by a human. Column order differs per template, so the header
-# row names the columns — anchored at the start, so "Người trả lời / Ngày" is never read as the answer column.
+# row names the columns. Every file with a markdown table is handed to the parser: the header test needs decoded
+# UTF-8 (grep -i folds only ASCII under a C locale and would drop CÂU HỎI), and the parser leaves a table it
+# cannot read after two lines.
 qa_roots=""
 [ -d docs ] && qa_roots="docs"
 [ -d openspec/changes ] && qa_roots="${qa_roots:+$qa_roots }openspec/changes"
@@ -70,21 +72,33 @@ if [ -n "$qa_roots" ]; then
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     blank_md < "$f" | F="$f" perl -e '
-      my $f = $ENV{F};
-      my ($qi, $ai, $ni, $state) = (undef, undef, undef, "out");
-      while (my $l = <STDIN>) {
-        chomp $l;
-        if ($l !~ /^\s*\|/) { ($qi, $ai, $ni) = (undef) x 3; $state = "out"; next }   # the table ends here
-        next if $l =~ /^\s*\|[\s:|-]+\|?\s*$/;                                        # ---|---|--- separator
-        my $t = $l; $t =~ s/\\\|/\x1f/g;              # an escaped pipe is data, not a column boundary
+      use utf8;                       # the headers are Vietnamese: /i folds Â→â only on DECODED characters
+      use Encode qw(decode_utf8 encode_utf8);
+      my $f = decode_utf8($ENV{F});
+      my @l = map { my $x = decode_utf8($_); chomp $x; $x } <STDIN>;
+      my ($qi, $ai, $ni, $state, $ri) = (undef, undef, undef, "out", 0);
+      my $is_row = sub { defined $_[0] && $_[0] =~ /^\s*\|/ };
+      my $is_sep = sub { defined $_[0] && $_[0] =~ /^\s*\|[\s:|-]+\|?\s*$/ };
+      for (my $k = 0; $k <= $#l; $k++) {
+        my $line = $l[$k];
+        if ($line =~ /^\s*$/) {
+          # a blank line ends the table only when a NEW header+separator pair follows; otherwise the next
+          # round simply appended its rows to the same table and they must keep the header they belong to
+          if ($is_row->($l[$k + 1]) && $is_sep->($l[$k + 2])) { ($qi, $ai, $ni) = (undef) x 3; $state = "out"; $ri = 0 }
+          next;
+        }
+        if ($line !~ /^\s*\|/) { ($qi, $ai, $ni) = (undef) x 3; $state = "out"; $ri = 0; next }
+        next if $is_sep->($line);
+        my $t = $line; $t =~ s/\\\|/\x{1f}/g;        # an escaped pipe is data, not a column boundary
         my @c = split /\|/, $t, -1;
-        for (@c) { s/\x1f/|/g; s/^\s+|\s+$//g }
+        for (@c) { s/\x{1f}/|/g; s/^\s+|\s+$//g }
         if ($state eq "out") {           # ONLY the first row of a table is its header: a later data row that
           $state = "skip";               # happens to read "Question | Answer" must not become one
           for my $i (1 .. $#c) {
             my $h = $c[$i];
-            $qi = $i if !defined $qi && $h =~ /^(question|câu hỏi)/i;
-            $ai = $i if !defined $ai && $h =~ /^(answer|trả lời)/i;
+            # \b after the word: "Questions answered" and "Answered by / date" are NOT the question/answer column
+            $qi = $i if !defined $qi && $h =~ /^(question|câu hỏi)\b/i;
+            $ai = $i if !defined $ai && $h =~ /^(answer|trả lời)\b/i;
             $ni = $i if !defined $ni && $h =~ /^#$/;
           }
           if (defined $qi && defined $ai && $qi != $ai) { $state = "rows" }
@@ -92,12 +106,13 @@ if [ -n "$qa_roots" ]; then
           next;
         }
         next if $state eq "skip";
+        $ri++;
         my ($q, $a) = ($c[$qi] // "", $c[$ai] // "");
         next if $q eq "" || $a ne "";
-        my $n = (defined $ni && ($c[$ni] // "") ne "") ? $c[$ni] : "?";
-        print "question\t$f #$n\t" . substr($q, 0, 160) . "\n";
+        my $n = (defined $ni && ($c[$ni] // "") ne "") ? $c[$ni] : "row $ri";   # no # column: still tell rows apart
+        print encode_utf8("question\t$f #$n\t" . substr($q, 0, 160) . "\n");
       }' >> "$rows"
-  done < <(grep -rilE --include='*.md' '^[[:space:]]*\|.*(question|câu hỏi)' $qa_roots 2>/dev/null \
+  done < <(grep -rlE --include='*.md' '^[[:space:]]*\|' $qa_roots 2>/dev/null \
            | grep -vE '(^|/)(archive|_templates?)/|/_TEMPLATE\.md$' || true)
 fi
 for a in docs/adr/[0-9]*.md; do
