@@ -37,7 +37,17 @@ audit_event() {
       next unless defined $v && $k =~ /^[a-z_]+$/ && $k ne "ts" && $k ne "event";
       $v =~ s/[\r\n\t]+/ /g;
       $v =~ s/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]{8,}/$1 [REDACTED]/gi;
-      $v =~ s/((?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[A-Za-z0-9_-]*["\x27]?\s*[=:]\s*["\x27]?(?:(?:Bearer|Basic|Token|ApiKey)\s+)?)[^\s"\x27&;|]+/$1\[REDACTED]/gi;
+      # A quoted value may contain spaces, so it ends at its closing quote, not at the first space:
+      # matching only up to whitespace leaves PASSWORD="hunter two" in the log untouched.
+      my $skey = qr/(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[A-Za-z0-9_-]*/i;
+      # key inside a quoted word ("password=my long secret"): the value ends at the closing quote of that word
+      $v =~ s/(["\x27])([^"\x27]*?$skey["\x27]?\s*[=:]\s*)(?:(?!\1).)*\1/$1$2\[REDACTED]$1/gi;
+      # quoted value (PASSWORD=\x27hunter two\x27): ends at its own closing quote, not at the first space
+      $v =~ s/($skey["\x27]?\s*[=:]\s*)(["\x27])(?:(?!\2).)*\2/$1$2\[REDACTED]$2/gi;
+      # opening quote that never closes: nothing bounds the value, so drop the rest
+      $v =~ s/($skey["\x27]?\s*[=:]\s*)["\x27][^"\x27]*\z/$1\[REDACTED]/gi;
+      # bare value: ends at whitespace or a shell separator
+      $v =~ s/($skey["\x27]?\s*[=:]\s*(?:(?:Bearer|Basic|Token|ApiKey)\s+)?)[^\s"\x27&;|]+/$1\[REDACTED]/gi;
       $v =~ s/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})/[REDACTED]/g;
       $v =~ s{(://[^:/\s@]+:)[^@\s]+@}{$1\[REDACTED]@}g;
       $v = substr($v, 0, 400) . "..." if length $v > 400;

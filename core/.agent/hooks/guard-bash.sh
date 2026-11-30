@@ -433,10 +433,37 @@ re "(?i)$deploy" "$c" && ask "deploy/publish/infra/destructive-data command: $cm
 writes='(>|\btee\b|\bsed\b[^|;&\n]*\s(-[0-9a-zA-Z]*i|--in-place\b)|\bperl\b[^|;&\n]*\s(-[0-9a-zA-Z]*i|--in-place\b)|\b[gm]?awk\b[^|;&\n]*\s-i\s*inplace\b|\bsponge\b|\bdd\b[^|;&\n]*\bof=|\bpython3?\b|\bnode\b|\bruby\b|\bed\b|\bex\s)'
 # fd plumbing (2>/dev/null, 2>&1, &>/dev/null) writes no file
 c_w="$(C="$c" perl -e '$_ = $ENV{C}; s/&?\d*>>?\s*(?:&\d+|&-|\/dev\/null\b)//g; print')"
-# the audit log is the record of what the agent did: rewriting, truncating or deleting it needs the human (reading it is fine)
-re 'audit\.jsonl' "$c" \
-  && re '(>|\b(rm|mv|cp|truncate|shred|unlink|tee|sponge)\b|\bdd\b[^|;&\n]*\bof=|\b(sed|perl)\b[^|;&\n]*\s(-[0-9a-zA-Z]*i|--in-place\b))' "$c_w" \
-  && ask "changing or deleting the audit log (.agent/local/audit.jsonl) — read it with .agent/scripts/kit-audit: $cmd"
+# The audit log is the record of what the agent did: rewriting, truncating or deleting it needs the human; reading is
+# free. Only the pipeline segment that names the log decides, so `tail audit.jsonl | python3 -m json.tool` stays a read
+# while `python3 -c "...audit.jsonl...write_text()"` — which needs no shell redirection at all — is asked about.
+if W="$writes" C="$c_w" perl -e '
+  my ($w, $s) = ($ENV{W}, $ENV{C});
+  my ($SQ, $DQ, $BS) = (chr(39), chr(34), chr(92));
+  # split on UNQUOTED separators only, keeping quoted text: the ; in
+  # python3 -c "from pathlib import Path; Path(...).write_text()" does not start a new command
+  my ($seg, $q, @segs, $n) = ("", "");
+  $n = length $s;
+  for (my $i = 0; $i < $n; $i++) {
+    my $ch = substr($s, $i, 1);
+    if ($q eq "") {
+      if ($ch eq $BS) { $seg .= substr($s, ++$i, 1) if $i < $n; next }
+      if ($ch eq $SQ || $ch eq $DQ) { $q = $ch; next }
+      if ($ch =~ /[|;&\n]/) { push @segs, $seg; $seg = ""; next }
+      $seg .= $ch; next;
+    }
+    if ($ch eq $q) { $q = ""; next }
+    if ($q eq $DQ && $ch eq $BS) { $seg .= substr($s, ++$i, 1) if $i < $n; next }
+    $seg .= $ch;
+  }
+  push @segs, $seg;
+  for my $g (@segs) {
+    next unless $g =~ /audit\.jsonl/;
+    exit 0 if $g =~ /$w/ || $g =~ /\b(rm|mv|cp|truncate|shred|unlink)\b/;
+  }
+  exit 1;
+'; then
+  ask "changing or deleting the audit log (.agent/local/audit.jsonl) — read it with .agent/scripts/kit-audit: $cmd"
+fi
 re '(?:^|[^`A-Za-z])CONFIRMED:' "$c" && re "$writes" "$c_w" \
   && ask "writing 'CONFIRMED:' from the shell — only a human confirms an assumption: $cmd"
 re '(?i)status:\s*[\\"\x27]*(accepted|rejected)' "$c" && re "$writes" "$c_w" \
