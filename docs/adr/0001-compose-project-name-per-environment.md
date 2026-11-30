@@ -2,7 +2,7 @@
 id: ADR-0001
 title: One Docker Compose project per environment, named from the kit project name
 status: accepted            # proposed | accepted | superseded by ADR-XXXX | rejected — only a human decides: kit-adr accept|reject
-decided_by:  tungnt               # written by kit-adr accept|reject (the human who decided)
+decided_by: tungnt          # written by kit-adr accept|reject (the human who decided)
 decided: 2026-11-30
 date: 2026-11-30
 task:
