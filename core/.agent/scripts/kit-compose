@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# kit-compose [--env <dev|staging|prod>] <config|up|down|ps|logs|profiles|files> [args...]
-# Spring-style Docker Compose profile runner: merges base compose file(s) + environment overlay + .env.<env>.
-# Reads layout from .agent/project.yaml (compose_dir, compose_base, compose_env_dir, compose_default_env,
-# compose_override_<env>). Supports both single-file app compose and multi-base DE compose directories.
+# kit-compose [--env <dev|staging|prod>] <config|up|down|ps|logs|profiles|files|project> [args...]
+# Spring-style Docker Compose profile runner: merges base compose file(s) + environment overlay + .env.<env>,
+# and runs each environment as its OWN Compose project so staging/prod never touch the dev containers/volumes.
+# Reads layout from .agent/project.yaml (compose_project, compose_dir, compose_base, compose_env_dir,
+# compose_default_env, compose_override_<env>). Single-file app compose and multi-base DE directories both work.
 source "$(dirname "$0")/lib.sh"
 cd "$KIT_ROOT"
 
@@ -41,6 +42,28 @@ if [ -z "$cdir" ]; then
 fi
 cdir="${cdir%/}"
 [ -n "$cdir" ] || cdir="."
+
+compose_project() { # compose_project <env> → the Docker Compose project name for that environment
+  local p
+  p="$(cfg compose_project "")"
+  [ -n "$p" ] || p="$(cfg name "$(basename "$KIT_ROOT")")"
+  p="$(ascii_slug "$p" 40)"   # Docker wants [a-z0-9][a-z0-9_-]*
+  [ -n "$p" ] || p=kit
+  # dev keeps the bare name, so a hand-typed `docker compose up` and `kit-compose --env dev` stay one stack.
+  # Every other environment is suffixed: without it they share dev's container and volume names, and
+  # `--env staging up` reconciles (stops, recreates) the dev containers and reads/writes dev data.
+  case "$1" in dev) printf '%s' "$p" ;; *) printf '%s-%s' "$p" "$1" ;; esac
+}
+
+remember_project() { # warn when the project was renamed — Docker keeps the old stack running under the old name
+  local st="$KIT_DIR/local/compose-project.$env_name" prev
+  mkdir -p "$KIT_DIR/local" 2>/dev/null || return 0
+  prev="$(cat "$st" 2>/dev/null || true)"
+  if [ -n "$prev" ] && [ "$prev" != "$project" ]; then
+    warn "compose project for '$env_name' is now '$project' (was '$prev'). The containers and volumes of '$prev' still exist and are no longer managed here — stop them with:  docker compose -p $prev down   (add -v to drop their volumes)"
+  fi
+  printf '%s\n' "$project" > "$st" 2>/dev/null || true
+}
 
 resolve_path() { # resolve_path <rel_or_root_path> — checks as-is from KIT_ROOT, then under $cdir
   local p="$1"
@@ -132,6 +155,13 @@ find_env_file() { # find_env_file <env_name> <allow_example: 0|1>
   return 1
 }
 
+project="$(compose_project "$env_name")"
+
+if [ "$sub" = project ]; then   # used by kit-doctor and by humans checking which stack they are about to touch
+  printf '%s\n' "$project"
+  exit 0
+fi
+
 if [ "$sub" = profiles ]; then
   [ ${#base_files[@]} -gt 0 ] || { echo "no compose_base found"; exit 0; }
   printf 'compose_dir: %s\nbase: %s\nenv_dir: %s\ndefault_env: %s\n' "$cdir" "${base_files[*]}" "$edir" "$(cfg compose_default_env dev)"
@@ -149,7 +179,7 @@ if [ "$sub" = profiles ]; then
       shared_warn="${shared_warn:+$shared_warn }$p"
       shared_env="$ef"
     fi
-    printf '  %-8s overlay=%-32s env=%s%s\n' "$p" "${of:-(none)}" "${ef:-(none)}" "$note_env"
+    printf '  %-8s project=%-24s overlay=%-32s env=%s%s\n' "$p" "$(compose_project "$p")" "${of:-(none)}" "${ef:-(none)}" "$note_env"
   done
   [ -z "$shared_warn" ] || warn "$shared_warn fall back to shared '$shared_env' — add per-env .env.<env> files (and profile overlays) so staging/prod stay isolated from dev"
   exit 0
@@ -169,7 +199,9 @@ if [ -z "$env_file" ]; then
   fi
 fi
 
-compose_args=()
+# -p wins over a `name:` inside any compose file, so this holds for the kit's own base and for a repo that
+# brought its own compose files (verified: `docker compose -p x config` reports name: x over name: in the file)
+compose_args=(-p "$project")
 for f in "${base_files[@]}"; do compose_args+=(-f "$f"); done
 [ -z "$ovr_file" ] || compose_args+=(-f "$ovr_file")
 [ -z "$env_file" ] || compose_args+=(--env-file "$env_file")
@@ -180,4 +212,7 @@ if [ "$sub" = files ]; then
 fi
 
 command -v docker >/dev/null 2>&1 || die "docker is required for kit-compose"
+# only record (and warn about) the project name for commands that actually touch a stack: remembering it after a
+# plain `config` would later claim containers exist for a project that was never started
+case "$sub" in up|down|start|stop|restart|run|exec|create|rm|kill|build|pull) remember_project ;; esac
 exec docker compose "${compose_args[@]}" "$sub" "$@"

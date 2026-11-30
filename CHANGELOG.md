@@ -2,6 +2,23 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.21.0 — Mỗi môi trường là một Compose project riêng (ADR-0001)
+
+> **Lưu ý nâng cấp:**
+> - `kit-compose` giờ truyền `-p <project>`: **dev giữ tên trần**, `staging`/`prod` thành `<project>-staging` / `<project>-prod`.
+>   Trước đây cả ba dùng chung một project, nên `--env staging up` **stop + recreate container của dev** và dùng chung named volume với dev.
+> - **dev không cần migrate** — tên không đổi, `docker compose up` gõ tay vẫn cùng stack với `kit-compose --env dev`.
+>   Nếu bạn từng chạy `--env staging|prod` trên project dùng chung thì nên `docker compose -p <project> down` một lần trước khi dùng tên mới,
+>   nếu không sẽ tồn tại hai stack.
+> - Tên project đọc từ `compose_project:` trong `.agent/project.yaml`, để trống thì lấy slug của `name:` — **đổi `name:` là stack đổi tên theo**.
+>   Docker không tự migrate: `kit-compose` nhớ tên đã dùng ở `.agent/local/compose-project.<env>` và in sẵn lệnh `docker compose -p <tên-cũ> down`;
+>   `kit-doctor` cũng báo. `kit upgrade` thêm key `compose_project:` (để trống) vào `project.yaml`.
+> - `kit-compose project` in ra tên project đang hiệu lực; `kit-compose profiles` thêm cột `project=`.
+
+- Quyết định và các phương án đã cân nhắc: **`docs/adr/0001-compose-project-name-per-environment.md`** (`-p` ở wrapper thay vì `name:` trong overlay —
+  `-p` thắng mọi `name:` trong file nên đúng cả với repo mang compose sẵn có, với môi trường không có overlay, và dự án đã cài nhận fix qua
+  `kit upgrade` mà không phải sửa file compose nào).
+
 ## 0.20.1 — Sửa theo review: giữ file người dùng đã sửa, che secret trong nhật ký, thống nhất phát hiện layout compose
 
 > **Lưu ý nâng cấp:**

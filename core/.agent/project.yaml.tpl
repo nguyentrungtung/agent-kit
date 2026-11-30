@@ -35,6 +35,9 @@ cmd_dup: npx -y jscpd@4.0.5 --config .agent/config/jscpd.json .
 cmd_lint_staged:             # optional fast lint for pre-commit (e.g. lint-staged, ruff on changed files)
 
 # --- Docker Compose profiles (kit-compose; Spring-like base + dev/staging/prod overlays) ---
+# Each environment runs as its own Compose project: dev keeps the bare name, staging/prod are suffixed
+# (<project>-staging, <project>-prod), so they never reconcile dev's containers or share its named volumes.
+compose_project:              # empty = slug of `name:` above, so renaming the project renames the stack; set to pin it
 compose_dir:
 compose_base:
 compose_env_dir:

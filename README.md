@@ -132,7 +132,7 @@ Preset chọn sẵn bộ module: **`app`** (mặc định), **`data`**, **`platf
 | Nhóm | Lệnh chính | Mục đích |
 |---|---|---|
 | **Dự án** | `kit init` · `kit add` · `kit doctor [--run]` · `kit upgrade` | Cài đặt, thêm module, khám bệnh môi trường, nâng cấp |
-| **Compose Profiles** | `.agent/scripts/kit-compose [--env dev\|staging\|prod] <cmd>` | Ghép `base` + overlay môi trường (`Application-{profile}` style) |
+| **Compose Profiles** | `.agent/scripts/kit-compose [--env dev\|staging\|prod] <cmd\|profiles\|project>` | Ghép `base` + overlay môi trường (`Application-{profile}` style); mỗi env là một Compose project riêng (dev tên trần, `staging`/`prod` có hậu tố) nên không đụng container/volume của dev |
 | **Task & Song song** | `.agent/scripts/kit-task new\|start\|checkpoint\|rollback\|verify\|finish\|merged` | Vòng đời task, worktree (`--worktree`), backup & mở PR/MR |
 | **Board & Sync** | `.agent/scripts/kit-board [--ready] [--json\|--html]` · `kit-task sync\|pull` | Kanban từ các nhánh task, đồng bộ GitHub/GitLab Issues |
 | **Kiểm soát & Lịch sử** | `.agent/scripts/kit-questions [--state]` · `kit-adr list\|accept\|reject` · `kit-audit [summary\|timeline TASK-NNN]` | Việc chờ người trả lời, người quyết ADR, nhật ký lệnh bị chặn / hỏi người / bước task |

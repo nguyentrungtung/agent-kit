@@ -62,6 +62,18 @@ else
     [ -z "$ign" ] || meh "your $ign_src ignores kit files:$ign — teammates and CI will not see them (remove those lines to share the kit)"
   fi
 fi
+# a renamed project renames its Compose project, and Docker keeps the old containers running under the old name
+if [ -x "$KIT_DIR/scripts/kit-compose" ]; then
+  for sf in "$KIT_DIR"/local/compose-project.*; do
+    [ -f "$sf" ] || continue
+    ce="$(basename "$sf")"; ce="${ce#compose-project.}"
+    cw="$("$KIT_DIR/scripts/kit-compose" --env "$ce" project 2>/dev/null || true)"
+    cp_prev="$(tr -d ' \r\n' < "$sf" 2>/dev/null || true)"
+    if [ -n "$cw" ] && [ -n "$cp_prev" ] && [ "$cw" != "$cp_prev" ]; then
+      meh "compose project for '$ce' is now '$cw' but '$cp_prev' was last used — that stack is no longer managed here: docker compose -p $cp_prev down   (add -v to drop its volumes)"
+    fi
+  done
+fi
 # an agent CLI on this machine without its adapter runs without the kit's context and (Claude Code) without the runtime hooks
 harn="$(sed -n 's/^harnesses:[[:space:]]*//p' "$KIT_DIR/kit.lock" 2>/dev/null | head -n1 | tr -d ' \r')"
 with_h() { case "${harn:-none}" in none) echo "$1" ;; *) echo "$harn,$1" ;; esac; }   # keep the harnesses already configured

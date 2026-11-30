@@ -982,6 +982,8 @@ generate_compose() {
   {
     echo "# Shared Docker Compose base — invariants only (Spring application.yml style)."
     echo "# Run per environment: .agent/scripts/kit-compose --env dev|staging|prod <config|up|down>"
+    echo "# name: below is the dev project, and only applies to a hand-typed \`docker compose\`; kit-compose passes"
+    echo "# -p (from compose_project / name: in .agent/project.yaml) so staging and prod get their own project."
     echo "name: $proj_slug"
     echo "services:"
     for i in "${!C_PATH[@]}"; do

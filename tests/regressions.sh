@@ -1914,6 +1914,30 @@ ct_f=0; ct_out="$(cd "$CT" && .agent/scripts/kit-task start TASK-001 2>&1)" || c
 ct_d=0; (cd "$CT" && .agent/scripts/kit-task start TASK-002 >/dev/null 2>&1) || ct_d=$?
 check "a feature task cannot start without PROJECT.md when the gate is on" "[ $ct_f -ne 0 ] && printf '%s' \"\$ct_out\" | grep -q 'PROJECT.md does not exist'"
 check "a docs task may still start (it is what fills the charter)"          "[ $ct_d -eq 0 ]"
+
+# ADR-0001: each environment is its own Compose project, so staging/prod cannot reconcile dev containers or
+# share its named volumes. dev keeps the bare name (no migration, same stack as a hand-typed docker compose).
+CP="$WORK/cr-project"
+ad "$CP" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --modules devops
+cp_dev="$(cd "$CP" && .agent/scripts/kit-compose --env dev project 2>/dev/null || true)"
+cp_stg="$(cd "$CP" && .agent/scripts/kit-compose --env staging project 2>/dev/null || true)"
+cp_prd="$(cd "$CP" && .agent/scripts/kit-compose --env prod project 2>/dev/null || true)"
+check "dev keeps the bare project name, staging/prod are suffixed" "[ -n \"\$cp_dev\" ] && [ \"\$cp_stg\" = \"\$cp_dev-staging\" ] && [ \"\$cp_prd\" = \"\$cp_dev-prod\" ]"
+cp_base_name="$(sed -n 's/^name: //p' "$CP/compose.yaml" | head -n1)"
+check "the generated base names the dev project (a hand-typed docker compose hits the same stack)" "[ \"\$cp_base_name\" = \"\$cp_dev\" ]"
+cp_f="$(cd "$CP" && .agent/scripts/kit-compose --env prod files 2>/dev/null | tr '\n' ' ')"
+check "kit-compose passes -p before the -f files" "printf '%s' \"\$cp_f\" | grep -q -- \"^-p \$cp_prd -f \""
+# the name is read on every run, so renaming the project renames its stack
+perl -pi -e 's/^name: .*/name: Renamed Thing/' "$CP/.agent/project.yaml"
+cp_ren="$(cd "$CP" && .agent/scripts/kit-compose --env prod project 2>/dev/null || true)"
+check "renaming the project renames the Compose project" "[ \"\$cp_ren\" = 'renamed-thing-prod' ]"
+# ... and the rename is reported with the command that cleans up the stack left behind
+mkdir -p "$CP/.agent/local"; printf 'old-name-prod\n' > "$CP/.agent/local/compose-project.prod"
+cp_doc="$(cd "$CP" && .agent/scripts/kit-doctor 2>&1 || true)"
+check "kit-doctor reports the stack left behind by a rename" "printf '%s' \"\$cp_doc\" | grep -q 'docker compose -p old-name-prod down'"
+perl -pi -e 's/^compose_project:.*/compose_project: pinned-stack/' "$CP/.agent/project.yaml"
+cp_pin="$(cd "$CP" && .agent/scripts/kit-compose --env prod project 2>/dev/null || true)"
+check "compose_project pins the name when set" "[ \"\$cp_pin\" = 'pinned-stack-prod' ]"
 fi
 
 if [ "$SHARD_TOTAL" -gt 0 ]; then
