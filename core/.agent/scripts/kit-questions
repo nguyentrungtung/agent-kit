@@ -2,6 +2,7 @@
 # kit-questions [--json] [--state] [--check] — everything waiting for a HUMAN answer, across every open task (all task branches)
 #   · questions in a task's "## 2. Clarifications" table that have no answer yet
 #   · ASSUMPTION: lines nobody has confirmed (task files, and docs/ outside archives)
+#   · unanswered rows of an interview Q&A table (docs/ba/BRIEF.md, docs/architecture/SOLUTION.md §0, openspec/changes/*/proposal.md)
 #   · ADRs still `proposed` (a human accepts or rejects them: kit-adr accept|reject <NNNN>)
 #   --state  write the list into .agent/memory/STATE.md › "## Open questions for the human" between kit:questions markers
 #            (lines you wrote yourself in that section stay)
@@ -59,37 +60,45 @@ if [ -d docs ]; then
       }' >> "$rows"
   done < <(grep -rlE --include='*.md' '(^|[^`A-Za-z])ASSUMPTION:' docs 2>/dev/null | grep -vE '^docs/(.*/)?(archive|_templates?)/|/_TEMPLATE\.md$' || true)
 fi
-# Q&A tables of the interview docs (docs/ba/BRIEF.md, docs/architecture/SOLUTION.md §0 …): a row that has a question
-# and no answer yet is owed by a human. The column order differs per template, so the header row decides which column
-# is the question and which is the answer — the first match wins, so "Người trả lời / Ngày" is not read as the answer.
-if [ -d docs ]; then
+# Q&A tables of the interview documents (docs/ba/BRIEF.md, docs/architecture/SOLUTION.md §0, an OpenSpec proposal …):
+# a row that has a question and no answer yet is owed by a human. Column order differs per template, so the header
+# row names the columns — anchored at the start, so "Người trả lời / Ngày" is never read as the answer column.
+qa_roots=""
+[ -d docs ] && qa_roots="docs"
+[ -d openspec/changes ] && qa_roots="${qa_roots:+$qa_roots }openspec/changes"
+if [ -n "$qa_roots" ]; then
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     blank_md < "$f" | F="$f" perl -e '
       my $f = $ENV{F};
-      my ($qi, $ai, $ni);
+      my ($qi, $ai, $ni, $state) = (undef, undef, undef, "out");
       while (my $l = <STDIN>) {
         chomp $l;
-        if ($l !~ /^\s*\|/) { ($qi, $ai, $ni) = (undef) x 3; next }          # a table ends at the first other line
-        next if $l =~ /^\s*\|[\s:|-]+\|?\s*$/;                               # ---|---|--- separator
-        my @c = split /\|/, $l, -1;
-        s/^\s+|\s+$//g for @c;
-        if (!defined $qi) {                                                  # header row
+        if ($l !~ /^\s*\|/) { ($qi, $ai, $ni) = (undef) x 3; $state = "out"; next }   # the table ends here
+        next if $l =~ /^\s*\|[\s:|-]+\|?\s*$/;                                        # ---|---|--- separator
+        my $t = $l; $t =~ s/\\\|/\x1f/g;              # an escaped pipe is data, not a column boundary
+        my @c = split /\|/, $t, -1;
+        for (@c) { s/\x1f/|/g; s/^\s+|\s+$//g }
+        if ($state eq "out") {           # ONLY the first row of a table is its header: a later data row that
+          $state = "skip";               # happens to read "Question | Answer" must not become one
           for my $i (1 .. $#c) {
             my $h = $c[$i];
-            $qi = $i if !defined $qi && ($h =~ /question/i || index($h, "hỏi") >= 0);
-            $ai = $i if !defined $ai && ($h =~ /answer/i   || index($h, "lời") >= 0);
+            $qi = $i if !defined $qi && $h =~ /^(question|câu hỏi)/i;
+            $ai = $i if !defined $ai && $h =~ /^(answer|trả lời)/i;
             $ni = $i if !defined $ni && $h =~ /^#$/;
           }
-          ($qi, $ai, $ni) = (undef) x 3 unless defined $qi && defined $ai && $qi != $ai;
+          if (defined $qi && defined $ai && $qi != $ai) { $state = "rows" }
+          else { ($qi, $ai, $ni) = (undef) x 3 }
           next;
         }
+        next if $state eq "skip";
         my ($q, $a) = ($c[$qi] // "", $c[$ai] // "");
         next if $q eq "" || $a ne "";
         my $n = (defined $ni && ($c[$ni] // "") ne "") ? $c[$ni] : "?";
         print "question\t$f #$n\t" . substr($q, 0, 160) . "\n";
       }' >> "$rows"
-  done < <(grep -rlE --include='*.md' '^[[:space:]]*\|.*([Qq]uestion|hỏi)' docs 2>/dev/null | grep -vE '^docs/(.*/)?(archive|_templates?)/|/_TEMPLATE\.md$' || true)
+  done < <(grep -rilE --include='*.md' '^[[:space:]]*\|.*(question|câu hỏi)' $qa_roots 2>/dev/null \
+           | grep -vE '(^|/)(archive|_templates?)/|/_TEMPLATE\.md$' || true)
 fi
 for a in docs/adr/[0-9]*.md; do
   [ -f "$a" ] || continue

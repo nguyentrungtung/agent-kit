@@ -1977,22 +1977,37 @@ check "project.yaml carries questions_per_round"        "grep -q '^questions_per
 check "the shared question-round rule is installed"     "[ -f \"\$QR/.agent/rules/core/questions.md\" ] && grep -q 'add more' \"\$QR/.agent/rules/core/questions.md\""
 check "the interview tables carry a round column"       "grep -q '^| # | Vòng |' \"\$QR/docs/ba/BRIEF.md\" && grep -q '^| # | Round |' \"\$QR/docs/architecture/SOLUTION.md\""
 # round 1: two answered, one still owed — and a second round numbered 7, also owed
-python3 - "$QR" <<'PY'
+python3 - "$QR" <<'PYQR'
 import pathlib, sys
 q = pathlib.Path(sys.argv[1])
 b = q / "docs/ba/BRIEF.md"; s = b.read_text()
-s = s.replace("| 1 | 1 | A | | | | |", "| 1 | 1 | A | Đo bằng chỉ số nào? a) GMV b) số đơn | b | b | tungnt / 2026-11-30 |")
-s = s.replace("| 2 | 1 | B | | | | |", "| 2 | 1 | B | Ai được duyệt đơn? a) admin b) manager | b |  |  |")
-s = s.replace("| 3 | 1 | C | | | | |", "| 3 | 1 | C | Có xuất hoá đơn không? | b | b | tungnt / 2026-11-30 |\n| 7 | 2 | D | Đơn huỷ có hoàn kho? a) có b) không | a |  |  |")
+# the respondent column is moved BEFORE the answer column: matching "lời" anywhere would pick the wrong one
+s = s.replace("| # | Vòng | Chiều | Câu hỏi (kèm lựa chọn) | Đề xuất | Trả lời | Người trả lời / Ngày |",
+              "| # | Vòng | Chiều | Câu hỏi (kèm lựa chọn) | Đề xuất | Người trả lời / Ngày | Trả lời |")
+s = s.replace("| 1 | 1 | A | | | | |", "| 1 | 1 | A | Đo bằng chỉ số nào? a) GMV b) số đơn | b | tungnt / 2026-11-30 | b |")
+# row 2 is unanswered but HAS a respondent value — only the real answer column may close a row
+s = s.replace("| 2 | 1 | B | | | | |", "| 2 | 1 | B | Ai được duyệt đơn? a) admin b) manager | b | tungnt / 2026-11-30 |  |")
+# row 3 carries an escaped pipe; the Term/Meaning table after it must not be read as a Q&A table
+s = s.replace("| 3 | 1 | C | | | | |",
+              "| 3 | 1 | C | Chọn a \\| b? | a | | |\n| 7 | 2 | D | Đơn huỷ có hoàn kho? a) có b) không | a | | |\n"
+              "\n| Term | Meaning |\n|---|---|\n| Question | Answer |\n| Optional |  |\n")
 b.write_text(s)
 a = q / "docs/architecture/SOLUTION.md"; t = a.read_text()
 t = t.replace("|---|---|---|---|---|---|---|\n", "|---|---|---|---|---|---|---|\n| 1 | 1 | Scale | Tải đỉnh bao nhiêu rps? | 200 |  |  |\n", 1)
 a.write_text(t)
-PY
+# an OpenSpec proposal, with SHOUTED headers, is scanned too; an archived one is not
+for d, hdr in (("openspec/changes/add-x", "| # | QUESTION | ANSWER | Who / date |"),
+               ("openspec/changes/archive/old", "| # | Question | Answer | Who / date |")):
+    c = q / d; c.mkdir(parents=True, exist_ok=True)
+    (c / "proposal.md").write_text("## Clarifications\n" + hdr + "\n|---|---|---|---|\n| 1 | Có cần audit log không? | | |\n")
+PYQR
 qr_out="$(cd "$QR" && .agent/scripts/kit-questions 2>&1)"
 check "kit-questions lists the unanswered interview questions (both templates)" "printf '%s' \"\$qr_out\" | grep -q 'docs/ba/BRIEF.md #2' && printf '%s' \"\$qr_out\" | grep -q 'docs/ba/BRIEF.md #7' && printf '%s' \"\$qr_out\" | grep -q 'docs/architecture/SOLUTION.md #1'"
-check "an answered row is not asked again"                                      "! printf '%s' \"\$qr_out\" | grep -q 'BRIEF.md #1' && ! printf '%s' \"\$qr_out\" | grep -q 'BRIEF.md #3'"
-check "the 'Người trả lời / Ngày' column is not read as the answer"             "printf '%s' \"\$qr_out\" | grep -c 'BRIEF.md' | grep -qx 2"
+check "an answered row is not asked again"                                      "! printf '%s' \"\$qr_out\" | grep -q 'BRIEF.md #1'"
+check "a respondent column before the answer column is not read as the answer"  "printf '%s' \"\$qr_out\" | grep -q 'BRIEF.md #2'"
+check "an escaped pipe inside a cell does not shift the columns"                "printf '%s' \"\$qr_out\" | grep -qF 'BRIEF.md #3 — Chọn a | b?'"
+check "a data row that reads like a header does not start a Q&A table"          "! printf '%s' \"\$qr_out\" | grep -q Optional"
+check "an OpenSpec proposal is scanned (SHOUTED headers too), its archive is not" "printf '%s' \"\$qr_out\" | grep -q 'openspec/changes/add-x/proposal.md #1' && ! printf '%s' \"\$qr_out\" | grep -q archive"
 qr_state=0; (cd "$QR" && .agent/scripts/kit-questions --state >/dev/null 2>&1) || qr_state=$?
 check "they reach STATE.md, so a new session sees what is owed" "[ $qr_state -eq 0 ] && grep -q 'BRIEF.md #7' \"\$QR/.agent/memory/STATE.md\""
 fi
