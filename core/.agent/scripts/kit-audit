@@ -138,6 +138,8 @@ cmd_timeline() {
       END { print JSON::PP->new->canonical->encode({ task => $ENV{ID}, events => \@r // [] }), "\n" }'
     return
   fi
+  # Sorted on the local wall clock: only audit events carry an offset — progress-log, tag and commit times do not — so
+  # across a daylight-saving change two events within the repeated hour can still be shown in the wrong order.
   printf '%s%s timeline%s %s\n' "$c_grn" "$id" "$c_off" "$(fmv "$c" title)"
   [ -s "$tl" ] || { echo "  (nothing recorded yet)"; return; }
   sort -s -t"$(printf '\t')" -k1,1 "$tl" | awk -F'\t' '{ printf "  %s  %-12s %s\n", substr($1, 1, 16), $2, $3 }'

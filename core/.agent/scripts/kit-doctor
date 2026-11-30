@@ -43,7 +43,16 @@ else  # a hook manager (Husky, lefthook, …) may own the hooks and call the kit
 fi
 # kit files hidden by .gitignore or .git/info/exclude stay on this machine only
 if [ $local_only -eq 1 ]; then
-  ok "local-only mode: kit files kept in .git/info/exclude (git status stays clean)"
+  # check the exclusions instead of trusting the lock: once those lines are gone the kit shows up in git status,
+  # which is exactly what --local promised not to do. A tracked file is shared on purpose and never excluded.
+  lo_miss=""
+  for f in AGENTS.md .agent/project.yaml .agent/githooks/pre-commit .claude/settings.json; do
+    [ -e "$f" ] || continue
+    git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && continue
+    git check-ignore -q -- "$f" 2>/dev/null || lo_miss="$lo_miss $f"
+  done
+  if [ -z "$lo_miss" ]; then ok "local-only mode: kit files kept out of git (.git/info/exclude)"
+  else bad "local-only mode, but these kit files are NOT ignored:$lo_miss — they appear in git status. Restore their lines in .git/info/exclude (kit upgrade . rewrites them), or re-run kit init without --local to share the kit"; fi
 else
   ign_raw="$( { printf '%s\n' AGENTS.md .claude/CLAUDE.md .claude/settings.json .agent/project.yaml .agent/githooks/pre-commit docs/GLOSSARY.md; awk '!/^#/ {print $2}' .agent/kit.manifest 2>/dev/null; } \
          | awk 'NF && !seen[$0]++' | while IFS= read -r f; do [ -e "$f" ] && printf '%s\n' "$f"; done | git check-ignore -v --stdin 2>/dev/null || true)"
@@ -86,6 +95,30 @@ if [ "${n_rules:-0}" -gt 0 ]; then ok "$n_rules rule file(s) in .agent/rules"; e
 for f in .agent/stack/*/snippets; do
   [ -d "$f" ] && meh "snippets to merge by kit-onboard: $f/ ($(ls "$f" | tr '\n' ' '))"
 done
+
+split_and() { # stdin → one command per line, split on UNQUOTED && only: `bash -c 'true && true'` is ONE command,
+              # and splitting inside its quotes invented a second program named "true'" that doctor reported as missing
+  perl -e '
+    my $s = do { local $/; <STDIN> }; $s = "" unless defined $s;
+    my ($SQ, $DQ, $BS) = (chr(39), chr(34), chr(92));
+    my ($cur, $q, @out) = ("", "");
+    my $n = length $s;
+    for (my $i = 0; $i < $n; $i++) {
+      my $ch = substr($s, $i, 1);
+      if ($q eq "") {
+        if ($ch eq $BS) { $cur .= $ch; $cur .= substr($s, ++$i, 1) if $i < $n; next }
+        if ($ch eq $SQ || $ch eq $DQ) { $q = $ch; $cur .= $ch; next }
+        if ($ch eq "&" && substr($s, $i + 1, 1) eq "&") { push @out, $cur; $cur = ""; $i++; next }
+        $cur .= $ch; next;
+      }
+      $cur .= $ch;
+      if ($q eq $DQ && $ch eq $BS) { $cur .= substr($s, ++$i, 1) if $i < $n; next }
+      $q = "" if $ch eq $q;
+    }
+    push @out, $cur;
+    for my $c (@out) { $c =~ s/^\s+//; $c =~ s/\s+\z//; print "$c\n" if length $c }
+  '
+}
 
 # exe_of "<command>" -> prints "<dir>|<executable>" for the first real program of each (cd dir && cmd) segment
 check_cmd() { # check_cmd <step> <command>
@@ -130,7 +163,7 @@ check_cmd() { # check_cmd <step> <command>
       else
         echo "missing|$dir|$exe"
       fi
-    done < <(printf '%s\n' "$inner" | perl -pe 's/[[:space:]]*&&[[:space:]]*/\n/g')
+    done < <(printf '%s\n' "$inner" | split_and)
   done < <(printf '%s\n' "$cmd" | perl -pe 's/\)[[:space:]]*&&[[:space:]]*/)\n/g; s/[[:space:]]*&&[[:space:]]*\(cd /\n(cd /g')
 }
 

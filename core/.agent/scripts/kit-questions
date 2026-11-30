@@ -78,7 +78,9 @@ if [ $state -eq 1 ]; then
   st_file="$KIT_DIR/memory/STATE.md"; [ -f "$st_file" ] || die "no .agent/memory/STATE.md"
   blk="$(mktemp)"
   { echo "<!-- kit:questions:start (kit-questions --state, $(now); edits inside are overwritten) -->"
-    if [ "$n" -eq 0 ]; then echo "- none open"; else list_md | head -n 15; [ "$n" -le 15 ] || echo "- … $((n - 15)) more: .agent/scripts/kit-questions"; fi
+    # { … || true; }: past 15 items head closes the pipe first, and the producer dying on SIGPIPE must not take the
+    # script down through pipefail/errexit before STATE.md is written
+    if [ "$n" -eq 0 ]; then echo "- none open"; else { list_md || true; } | head -n 15; [ "$n" -le 15 ] || echo "- … $((n - 15)) more: .agent/scripts/kit-questions"; fi
     echo "<!-- kit:questions:end -->"; } > "$blk"
   if grep -q '<!-- kit:questions:start' "$st_file"; then
     BLK="$blk" perl -0pi -e 'local $/; open my $b, "<", $ENV{BLK}; my $x = <$b>; $x =~ s/\n+\z//; s/<!-- kit:questions:start.*?<!-- kit:questions:end -->/$x/s' "$st_file"

@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # SessionStart hook: stdout is injected into the agent's context. Keep it SHORT.
 cd "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null || exit 0
-src="$(cat | sed -n 's/.*"source"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' | head -n1)"   # startup | resume | clear | compact
+# startup | resume | clear | compact — parsed as JSON: a newline between "source": and its value is still valid JSON,
+# and a regex over the raw text would then record the wrong event.
+src="$(cat | perl -MJSON::PP -0 -ne 'my $j = eval { JSON::PP->new->decode($_) };
+  my $s = (ref $j eq "HASH" && defined $j->{source} && !ref $j->{source}) ? $j->{source} : "";
+  $s =~ s/[^a-z]//g; print $s' 2>/dev/null || true)"
 if [ -f .agent/scripts/lib-audit.sh ]; then
   ( PROJECT_DIR="$(pwd -P)"; source .agent/scripts/lib-audit.sh; audit_event session_start actor=agent source="${src:-startup}" ) 2>/dev/null || true
 fi

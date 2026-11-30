@@ -128,7 +128,12 @@ require_project_context() { # require_project_context <type> — product work st
   case "$1" in docs|chore) return 0 ;; esac                    # inception / onboard / migrate tasks fill it
   [ "$(cfg require_project_context false)" = true ] || return 0  # projects upgraded from < 0.20 get false
   local pm="$KIT_DIR/context/PROJECT.md"
-  [ -f "$pm" ] || return 0
+  if [ ! -f "$pm" ]; then   # a missing charter is not a finished one — the gate is on, so it must stop the task
+    audit_event gate_blocked gate=project_context task_type="$1" reason=missing
+    die "$(printf '%s\n  %s\n  %s' ".agent/context/PROJECT.md does not exist — a $1 task would have no goal to trace back to." \
+      "New project: run the kit-inception playbook (a docs task). Existing code: kit-onboard (kit-migrate first if it has old agent rules)." \
+      "Deliberately skipping it: set require_project_context: false in .agent/project.yaml.")"
+  fi
   perl -0pe 's/<!--.*?-->//gs' "$pm" | grep -qw TODO || return 0
   audit_event gate_blocked gate=project_context task_type="$1"
   die "$(printf '%s\n  %s\n  %s' ".agent/context/PROJECT.md still has TODO — a $1 task would have no goal to trace back to." \
@@ -202,11 +207,20 @@ start_worktree() { # start_worktree <id> <task-file> <type> <base>
   else git worktree add -q -b "$br" "$path" "$from"; git -C "$path" tag -f "kit/$id/base" >/dev/null; fi
   rel="${f#"$KIT_ROOT"/}"
   [ -f "$path/$rel" ] || { mkdir -p "$(dirname "$path/$rel")"; cp "$f" "$path/$rel"; }
+  # require_project_context ran against THIS checkout; the worktree was created from the base branch, where a charter
+  # that was filled in but not committed yet does not exist. Carry it over in that direction only (complete here,
+  # still TODO there), so the task does not start in a worktree without the context its gate just approved.
+  local ppm="$KIT_ROOT/.agent/context/PROJECT.md" wpm="$path/.agent/context/PROJECT.md"
+  if [ -f "$ppm" ] && [ -f "$wpm" ] && ! perl -0pe 's/<!--.*?-->//gs' "$ppm" | grep -qw TODO \
+     && perl -0pe 's/<!--.*?-->//gs' "$wpm" | grep -qw TODO; then
+    cp "$ppm" "$wpm"
+    info "carried the completed .agent/context/PROJECT.md into the worktree (it is not committed on $base yet)"
+  fi
   fm_set "$path/$rel" status in-progress; fm_set "$path/$rel" branch "$br"
   fm_set "$path/$rel" worktree "../$(basename "$path")"; fm_set "$path/$rel" started "$(today)"
   log_progress "$path/$rel" "started in worktree ../$(basename "$path") on $br (base: $from)"
   audit_event task action=start task="$id" branch="$br" worktree="$(basename "$path")"
-  ( cd "$path" && git add -A .agent/tasks && git commit -q -m "chore($id): start task (worktree)" ) || true
+  ( cd "$path" && git add -A .agent/tasks .agent/context && git commit -q -m "chore($id): start task (worktree)" ) || true
   info "worktree ready: $path  (branch $br, restore point kit/$id/base)"
   info "next: cd $path && .agent/scripts/kit-run install   — then open a NEW agent session in that folder"
   echo "$path"
