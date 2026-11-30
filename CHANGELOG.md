@@ -2,6 +2,21 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.22.1 — Sửa bộ đọc bảng Q&A: không bỏ sót câu tiếng Việt viết hoa, không nhầm cột "Answered by"
+
+Năm lỗi của 0.22.0, tái hiện được trước khi sửa:
+
+- **Cột `Answered by / date` bị dùng làm cột đáp án.** 0.22.0 khớp tên cột theo *tiền tố*, mà `Answered by` bắt đầu bằng `Answer`.
+  Kết quả **ngược hẳn**: câu chưa trả lời (nhưng đã điền người) bị bỏ qua, câu đã trả lời lại bị báo là còn nợ. Giờ khớp theo
+  **ranh giới từ** nên `Answered by` / `Questions answered` là cột khác, không được dùng.
+- **Header tiếng Việt VIẾT HOA bị bỏ qua lặng lẽ.** Perl `/i` không fold được ký tự ngoài ASCII nếu chưa decode, nên `CÂU HỎI` /
+  `TRẢ LỜI` không khớp — trong khi grep lọc file *có* khớp, nên file được mở rồi trả về 0 dòng. Đây là **đường mặc định**
+  (`docs_language: vi`, header của `BRIEF.md`). Giờ decode UTF-8 nên hoa/thường đều đọc được.
+- **Dòng của vòng sau, nối sau một dòng trống, bị mất.** Dòng trống không còn kết thúc bảng — đúng với điều rule dặn là cứ nối thêm dòng.
+- **Bảng không có cột `#`**: mọi dòng đều hiện `#?`, không phân biệt được dòng nào. Giờ là `#row 1`, `#row 2`.
+- CHANGELOG 0.22.0 ghi "9 playbook" nhưng liệt kê 8; rule ghi bảng §2 của task có "three columns" trong khi template có 4
+  (ba cột đầu mới là phần đọc theo vị trí). Đã sửa cả hai.
+
 ## 0.22.0 — Hỏi nhiều vòng: "hỏi tiếp" được, và nhớ xuyên phiên
 
 > **Lưu ý nâng cấp:** `kit upgrade` thêm key `questions_per_round: 6` vào `.agent/project.yaml` và cài rule mới
@@ -14,7 +29,7 @@ Trước đây mỗi playbook hỏi **một lượt rồi dừng**, không có c
 - **Rule chung `.agent/rules/core/questions.md`** (mới): cỡ một vòng, câu đóng + đáp án đề xuất, **đánh số liên tục qua các vòng**
   (vòng 1 = 1…6, vòng 2 = 7…12), khi nào mở vòng mới, và **trigger của người**: *"hỏi tiếp" / "add more" / "thêm N câu"*.
   Không giới hạn số vòng — dừng khi đủ để viết tài liệu mà không phải đoán, không phải khi chạm một con số.
-  Cấm hỏi lại câu đã có đáp án. 9 playbook (`kit-inception`, `kit-ba`, `kit-sa`, `kit-data`, `kit-analysis`, `kit-catalog`,
+  Cấm hỏi lại câu đã có đáp án. 8 playbook (`kit-inception`, `kit-ba`, `kit-sa`, `kit-data`, `kit-analysis`, `kit-catalog`,
   `kit-devops`, `kit-appsec`) trỏ về rule này thay vì mỗi nơi chép một kiểu.
 - **`questions_per_round` trong `.agent/project.yaml`** (mặc định 6): đổi một chỗ là mọi playbook đổi theo; người vẫn nói
   "thêm 10 câu" để ghi đè một lần.

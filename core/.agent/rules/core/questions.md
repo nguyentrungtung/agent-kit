@@ -23,8 +23,9 @@ A new round:
 - **Continues the numbering** (round 1 = 1…6, round 2 = 7…12). A number is never reused, so an answer given later
   still points at the right question.
 - Records its round number in the `Round` / `Vòng` column of an **interview document** (`BRIEF.md`, `SOLUTION.md` §0,
-  an OpenSpec proposal). A **task file's §2 table has no such column and must not gain one** — its three columns are
-  read by position in `kit-task verify` and `kit-questions` — so there the continuous numbering is the round marker.
+  an OpenSpec proposal). A **task file's §2 table must not gain one** — `kit-task verify` and `kit-questions` read its
+  `#`, `Question` and `Answer` columns **by position**, so a new column in front of them breaks both; there the
+  continuous numbering is the round marker.
 - **Never repeats an answered question.** Re-read the table first; a question already answered, or already marked
   `ASSUMPTION:`/`CONFIRMED:`, is closed. Asking it again wastes the human's time and is treated as a defect.
 - Rounds have no limit. Stop when you can write the document without guessing, not when you hit a number.
@@ -37,8 +38,10 @@ a question that only exists in the chat is lost the moment the session ends.
 `.agent/scripts/kit-questions` reads those tables — under `docs/` and `openspec/changes/`, archives excluded — and lists
 every row that has a question and no answer yet, so a new session sees what is still owed instead of starting the
 interview again. The same list appears at session start (`kit-context`) and in `STATE.md` (`kit-questions --state`).
-A table it can read names its columns in the **header row**: one starting with `Question` / `Câu hỏi` and one starting
-with `Answer` / `Trả lời`. Put the respondent in a separate column (`Who / date`, `Người trả lời / Ngày`).
+A table it can read starts every row with `|` and names its columns in the **header row**: one that is `Question` /
+`Câu hỏi` and one that is `Answer` / `Trả lời` (case does not matter; a longer name like `Answered by` or
+`Questions answered` is a different column and is not used). Keep the respondent in its own column (`Who / date`,
+`Người trả lời / Ngày`). Append the next round's rows to the same table — a blank line between them is fine.
 
 ## No human available
 Write each unknown as `ASSUMPTION: <your recommended answer>` in the same row and keep going; the document stays a
