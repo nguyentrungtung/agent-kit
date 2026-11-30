@@ -1799,11 +1799,22 @@ source .agent/scripts/lib-audit.sh
 audit_event blocked reason="export DB_PASSWORD='hunter two three'"
 audit_event blocked reason='psql "password=my long secret" -h db'
 audit_event blocked reason='git commit -m "fix: tidy the readme" && npm test'
+# a secret can also arrive with no = or : after its name: a space-separated CLI flag, curl -u user:pass,
+# or an identifier argument (aws configure set <key> <value>)
+audit_event blocked reason="curl -u 'user:my pass' https://x.test"
+audit_event blocked reason="aws configure set aws_secret_access_key 'AB CD EF'"
+audit_event blocked reason="mysql --password 'my db pass' -h db"
+# …while these carry no secret and must survive untouched
+audit_event blocked reason='docker run -u 1000 --rm alpine'
+audit_event blocked reason='kubectl get secret my-secret -o yaml'
+audit_event blocked reason='echo "the secret sauce recipe"'
 RS
 (cd "$CR" && KIT_ROOT="$CR" bash .agent/local/redact.sh) >/dev/null 2>&1 || true
 rm -f "$CR/.agent/local/redact.sh"
 check "audit: a quoted secret value with spaces is redacted whole" "[ -s \"\$CRL\" ] && ! grep -q 'hunter two' \"\$CRL\" && ! grep -q 'long secret' \"\$CRL\""
 check "audit: ordinary command metadata survives redaction"       "grep -q 'tidy the readme' \"\$CRL\" && grep -q 'npm test' \"\$CRL\""
+check "audit: a secret with no = or : after its name is redacted too" "! grep -q 'my pass' \"\$CRL\" && ! grep -q 'AB CD EF' \"\$CRL\" && ! grep -q 'my db pass' \"\$CRL\""
+check "audit: -u 1000, a secret-named resource and plain prose are not redacted" "grep -q -- '-u 1000' \"\$CRL\" && grep -q 'my-secret -o yaml' \"\$CRL\" && grep -q 'secret sauce recipe' \"\$CRL\""
 
 # re-running kit init on an existing project.yaml must still record the harness selection it installed
 CH="$WORK/cr-lock"; fresh "$CH"; (cd "$CH" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)

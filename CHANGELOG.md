@@ -20,6 +20,9 @@ Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit u
 - Quyết định và các phương án đã cân nhắc: **`docs/adr/0001-compose-project-name-per-environment.md`** (`-p` ở wrapper thay vì `name:` trong overlay —
   `-p` thắng mọi `name:` trong file nên đúng cả với repo mang compose sẵn có, với môi trường không có overlay, và dự án đã cài nhận fix qua
   `kit upgrade` mà không phải sửa file compose nào).
+- **Nhật ký (`.agent/local/audit.jsonl`) che thêm 3 dạng secret không có `=`/`:` sau tên key:** cờ CLI tách bằng dấu cách
+  (`mysql --password 'my db pass'`), `curl -u user:pass`, và tham số định danh (`aws configure set aws_secret_access_key 'AB CD EF'`).
+  Chỉ nhận định danh **có `_` hoặc `-`**, nên `docker run -u 1000`, `kubectl get secret my-secret` và chữ "secret" trong câu văn giữ nguyên.
 
 ## 0.20.1 — Sửa theo review: giữ file người dùng đã sửa, che secret trong nhật ký, thống nhất phát hiện layout compose
 

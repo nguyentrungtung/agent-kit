@@ -48,6 +48,18 @@ audit_event() {
       $v =~ s/($skey["\x27]?\s*[=:]\s*)["\x27][^"\x27]*\z/$1\[REDACTED]/gi;
       # bare value: ends at whitespace or a shell separator
       $v =~ s/($skey["\x27]?\s*[=:]\s*(?:(?:Bearer|Basic|Token|ApiKey)\s+)?)[^\s"\x27&;|]+/$1\[REDACTED]/gi;
+      # --password <value>: a CLI flag separated by a SPACE has no = or : for the rules above to anchor on
+      my $sflag = qr/--(?:password|passwd|pwd|token|secret|credential|api[-_]?key|access[-_]?key|private[-_]?key|client[-_]?secret|auth[-_]?token)/i;
+      $v =~ s/($sflag[= ]\s*)(["\x27])(?:(?!\2).)*\2/$1$2\[REDACTED]$2/gi;
+      $v =~ s/($sflag[= ]\s*)(?!-)[^\s"\x27&;|]+/$1\[REDACTED]/gi;
+      # -u user:pass (curl, git): only the credential form, so `docker run -u 1000` keeps its value
+      $v =~ s/((?:^|\s)(?:-u|--user)[= ]\s*)(["\x27])(?:(?!\2).)*:(?:(?!\2).)*\2/$1$2\[REDACTED]$2/gi;
+      $v =~ s/((?:^|\s)(?:-u|--user)[= ]\s*)[^\s"\x27&;|]*:[^\s"\x27&;|]+/$1\[REDACTED]/gi;
+      # aws configure set aws_secret_access_key <value>: the key is an IDENTIFIER (it must carry a _ or -),
+      # so an ordinary English "secret" or "token" in a message is not treated as one
+      my $sid = qr/(?=[A-Za-z0-9_-]*[_-])[A-Za-z0-9_-]*(?:secret|token|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|private[_-]?key|credential)[A-Za-z0-9_-]*/i;
+      $v =~ s/\b($sid\s+)(["\x27])(?:(?!\2).)*\2/$1$2\[REDACTED]$2/gi;
+      $v =~ s/\b($sid\s+)(?!-)[^\s"\x27&;|]+/$1\[REDACTED]/gi;
       $v =~ s/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})/[REDACTED]/g;
       $v =~ s{(://[^:/\s@]+:)[^@\s]+@}{$1\[REDACTED]@}g;
       $v = substr($v, 0, 400) . "..." if length $v > 400;
