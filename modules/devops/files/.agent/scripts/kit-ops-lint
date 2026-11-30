@@ -99,7 +99,7 @@ else
 fi
 
 # Terraform
-tfdirs="$(files '*.tf' | xargs -n1 dirname 2>/dev/null | sort -u)"
+tfdirs="$(files '*.tf' | while IFS= read -r f; do dirname "$f"; done | sort -u)"   # no xargs: GNU xargs runs dirname once on empty input
 if [ -n "$tfdirs" ]; then
   if command -v terraform >/dev/null 2>&1; then
     run "terraform fmt" terraform fmt -check -recursive
@@ -109,7 +109,7 @@ if [ -n "$tfdirs" ]; then
 fi
 
 # Kubernetes manifests
-k8s="$(files 'deploy/*.yaml' 'deploy/*.yml' 'k8s/*.yaml' 'k8s/*.yml' 'deploy/**/*.yaml' 'k8s/**/*.yaml' | xargs grep -l '^apiVersion:' 2>/dev/null || true)"
+k8s="$(files 'deploy/*.yaml' 'deploy/*.yml' 'k8s/*.yaml' 'k8s/*.yml' 'deploy/**/*.yaml' 'k8s/**/*.yaml' | while IFS= read -r f; do grep -l '^apiVersion:' "$f" 2>/dev/null; done || true)"
 if [ -n "$k8s" ]; then
   if command -v kubeconform >/dev/null 2>&1; then run "kubeconform" kubeconform -strict -summary $k8s
   elif have_docker; then run "kubeconform (docker)" docker run --rm -v "$KIT_ROOT:/w" -w /w "$KUBECONFORM_IMG" -strict -summary $k8s

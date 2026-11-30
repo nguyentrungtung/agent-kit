@@ -1380,6 +1380,7 @@ LF="$WORK/local-finish"; fresh "$LF"
 ( cd "$LF" && git init -q -b main && git config user.name T && git config user.email t@example.com \
   && printf '{"name":"x","version":"1.0.0"}\n' > package.json && git add -A && git -c core.hooksPath=/dev/null commit -qm "chore: init" )
 "$KIT" init "$LF" --stack node --modules none --harness none --local --yes --no-deps --no-setup --no-tools >"$LF.log" 2>&1 || true
+perl -pi -e 's/^cmd_test:.*/cmd_test:/' "$LF/.agent/project.yaml" 2>/dev/null || true   # finish runs kit-run check: no npm needed here
 lf_rc=0; lf_out="$(cd "$LF" && git checkout -q -b develop && .agent/scripts/kit-task new "Tidy readme" --type chore >/dev/null 2>&1 \
   && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1 && f="$(ls .agent/tasks/TASK-001-*.md)" \
   && perl -0pi -e 's/(## 1\. Understand\n(?:<!--.*?-->\n)?)/$1Source: readme request (T, 2026-11-30)\n/s; s/^- \[ \] (.*)$/- [x] $1 — n\/a: chore/mg; s/(## 3\. Solution\n(?:<!--.*?-->\n)?)/$1Edit README only.\n/s; s/(## 7\. Result\n(?:<!--.*?-->\n)?)/$1README tidied.\n/s' "$f" \

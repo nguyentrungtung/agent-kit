@@ -410,7 +410,7 @@ re '(--target[= ]+(prod|production)\b|\b(dbt|sqlmesh)\b.*\bprod(uction)?\b|airfl
   && ask "data command against production / scheduler state: $cmd"
 
 # 7) Local docker is fine via kit-run/kit-compose (dev); staging/prod mutations or destroying data/images need a human
-norm_c="$(printf '%s' "$c" | tr -d "\"'\\")"
+norm_c="$(printf '%s' "$c" | tr -d "\"'\\\\")"   # tr gets "'\\ — a lone trailing \ makes GNU tr warn on stderr
 def_cenv="$(cfg_hook compose_default_env)"; def_cenv="${def_cenv:-dev}"
 if re '\b(kit-compose|docker(-compose|\s+compose))\b.*\b(up|down|restart|stop|rm|exec|pull|create|start|kill|build|run)\b' "$norm_c"; then
   if re '((--env|--profile)([= ]|\s+)+(staging|prod|production)\b|KIT_ENV=(staging|prod|production)\b|(-f|--file|--env-file)([= ]|\s+)*[^ ]*(staging|prod|production)[^ ]*)' "$norm_c"; then
