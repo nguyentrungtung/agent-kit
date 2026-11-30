@@ -124,18 +124,23 @@ cmd_new() {
 sha_of() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1; else sha256sum "$1" | cut -d' ' -f1; fi; }
 result_of() { printf '%s.result.txt' "${1%.sql}"; }
 
+_Q_TMP=""   # global: the EXIT trap runs after cmd_query returns under set -u
 cmd_query() {
   local f="${1:-}" out rc=0 n max res
   [ -n "$f" ] && [ -f "$f" ] || die "usage: kit-dq query <analysis/<topic>/<name>.sql>  (file not found: ${f:-none})"
   case "$f" in *.sql) ;; *) die "$f: an analysis query is a .sql file" ;; esac
   [ -n "$SQLCMD" ] || die "cmd_sql is empty in .agent/project.yaml — set your read-only SQL client (see kit-dq --help)"
-  read_only "$f" || die "$f: not a single read-only SELECT / WITH … SELECT — kit-dq never writes"
-  out="$(run_sql "$(body "$f")")" || rc=$?
+  # One snapshot for the read-only check, the run and the hash: reading $f three times lets an edit made while the
+  # query runs pair this output with the hash of different SQL, which kit-dq cite would then accept as its evidence.
+  _Q_TMP="$(mktemp "${TMPDIR:-/tmp}/kit-dq-q.XXXXXX")"; trap 'rm -f "${_Q_TMP:-}"' EXIT
+  cat "$f" > "$_Q_TMP"
+  read_only "$_Q_TMP" || die "$f: not a single read-only SELECT / WITH … SELECT — kit-dq never writes"
+  out="$(run_sql "$(body "$_Q_TMP")")" || rc=$?
   [ $rc -eq 0 ] || { printf '%s\n' "$out" | tail -n 5 >&2; die "$f: the query failed (exit $rc) — nothing saved"; }
   n="$(printf '%s\n' "$out" | grep -c . || true)"; max="$(cfg analysis_max_rows 200)"
   [ "$n" -le $((max + 2)) ] || die "$f: $n result lines > analysis_max_rows ($max) — aggregate (GROUP BY / COUNT / SUM); row-level data never goes into a result file"
   res="$(result_of "$f")"
-  { echo "-- query: $f"; echo "-- query-sha256: $(sha_of "$f")"; echo "-- ran: $(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "-- lines: $n"; echo
+  { echo "-- query: $f"; echo "-- query-sha256: $(sha_of "$_Q_TMP")"; echo "-- ran: $(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "-- lines: $n"; echo
     printf '%s\n' "$out"; } > "$res"
   printf '%s\n' "$out"
   info "saved $res — cite \`$f\` next to every number it supports (kit-dq cite checks it)"
@@ -157,10 +162,18 @@ cmd_cite() {
     while IFS= read -r line; do
       [ -n "$line" ] || continue
       warn "$r: finding without a query — cite the analysis/…sql that produced it: ${line:0:120}"; bad=$((bad+1))
+    # A finding is the WHOLE list item: its citation may sit on an indented continuation line. Every CommonMark
+    # marker counts (-, *, + and "1." / "1)"), or an uncited finding slips through next to a cited one.
     done < <(awk '
-      /^## / { f = ($0 ~ /^## ([0-9]+\.[[:space:]]+)?(Findings|Kết quả|Phát hiện)/); next }
-      f && /^[[:space:]]*([-*]|[0-9]+\.)([[:space:]]|$)/ { if ($0 !~ /(^|[^A-Za-z0-9_.\/-])analysis\/[A-Za-z0-9_.\/-]+\.sql/) print }' "$_CITE_TMP")
-    nb="$(awk '/^## / { f = ($0 ~ /^## ([0-9]+\.[[:space:]]+)?(Findings|Kết quả|Phát hiện)/); next } f && /^[[:space:]]*([-*]|[0-9]+\.)([[:space:]]|$)/ { n++ } END { print n + 0 }' "$_CITE_TMP")"
+      function flush() { if (item != "") { if (item !~ /(^|[^A-Za-z0-9_.\/-])analysis\/[A-Za-z0-9_.\/-]+\.sql/) print first }
+                         item = ""; first = "" }
+      /^## / { flush(); f = ($0 ~ /^## ([0-9]+\.[[:space:]]+)?(Findings|Kết quả|Phát hiện)/); next }
+      !f { flush(); next }
+      /^[[:space:]]*([-*+]|[0-9]+[.)])([[:space:]]|$)/ { flush(); first = $0; item = $0; next }
+      item != "" && /^[[:space:]]+[^[:space:]]/ { item = item " " $0; next }
+      { flush() }
+      END { flush() }' "$_CITE_TMP")
+    nb="$(awk '/^## / { f = ($0 ~ /^## ([0-9]+\.[[:space:]]+)?(Findings|Kết quả|Phát hiện)/); next } f && /^[[:space:]]*([-*+]|[0-9]+[.)])([[:space:]]|$)/ { n++ } END { print n + 0 }' "$_CITE_TMP")"
     [ "$nb" -gt 0 ] || { warn "$r: no bullet under '## Findings' — write each finding as a bullet with its query"; bad=$((bad+1)); }
     # every cited query: exists, was run, and the result comes from its current text
     for q in $(perl -ne 'print "$1\n" while m{(?<![A-Za-z0-9_./-])(analysis/[A-Za-z0-9_./-]+\.sql)}g' "$_CITE_TMP" | sort -u); do
