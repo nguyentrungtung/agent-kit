@@ -14,6 +14,11 @@ Năm lỗi của 0.22.0, tái hiện được trước khi sửa:
   (`docs_language: vi`, header của `BRIEF.md`). Giờ decode UTF-8 nên hoa/thường đều đọc được.
 - **Dòng của vòng sau, nối sau một dòng trống, bị mất.** Dòng trống không còn kết thúc bảng — đúng với điều rule dặn là cứ nối thêm dòng.
 - **Bảng không có cột `#`**: mọi dòng đều hiện `#?`, không phân biệt được dòng nào. Giờ là `#row 1`, `#row 2`.
+- **Bảng Q&A nằm ngay sau một bảng khác bị bỏ qua** (lỗi do chính bản vá "dòng trống" sinh ra): dòng trống giờ chỉ kết thúc bảng
+  khi phía sau là một cặp header + dòng ngăn cách mới, nên vừa giữ được dòng nối của vòng sau, vừa nhận ra bảng mới.
+- **Bước lọc file không còn phụ thuộc locale**: `grep -i` chỉ fold được ASCII dưới locale `C`/`POSIX`, nên `CÂU HỎI` bị loại
+  trước khi parser kịp đọc. Giờ mọi file có bảng markdown đều đưa cho parser (đã decode UTF-8) quyết định — đo trên dự án
+  thử: 0.40s, không chậm hơn trước.
 - CHANGELOG 0.22.0 ghi "9 playbook" nhưng liệt kê 8; rule ghi bảng §2 của task có "three columns" trong khi template có 4
   (ba cột đầu mới là phần đọc theo vị trí). Đã sửa cả hai.
 
