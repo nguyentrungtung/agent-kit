@@ -30,10 +30,22 @@ A new round:
   `ASSUMPTION:`/`CONFIRMED:`, is closed. Asking it again wastes the human's time and is treated as a defect.
 - Rounds have no limit. Stop when you can write the document without guessing, not when you hit a number.
 
-## Where the answers live (this is the memory)
-Each playbook writes its Q&A into the table of the document it owns — `docs/ba/BRIEF.md` › *Clarifications Q&A*,
-`docs/architecture/SOLUTION.md` §0, and so on. Write the question down **when you ask it**, not when it is answered:
-a question that only exists in the chat is lost the moment the session ends.
+## Where the answers live (this is the memory) — a row applies when that plugin is installed
+Each playbook writes its Q&A into the *Clarifications* table of the document it owns. Write the question down
+**when you ask it**, not when it is answered: a question that only exists in the chat is lost the moment the
+session ends.
+
+| Playbook | Table |
+|---|---|
+| `kit-inception`, and any task | the task file's `## 2. Clarifications` |
+| `kit-ba` | `docs/ba/BRIEF.md` |
+| `kit-sa` | `docs/architecture/SOLUTION.md` §0 |
+| `kit-data` | `docs/data/DATA-ARCHITECTURE.md` |
+| `kit-analysis` | the task's `## 2. Clarifications` — an analysis report is never archived, so rows left there would be listed for ever |
+| `kit-catalog` | `docs/data/catalog/README.md` |
+| `kit-devops` | `docs/platform/PLATFORM.md` |
+| `kit-appsec` | `docs/security/THREAT-MODEL.md` |
+| an OpenSpec change | its `proposal.md` › Clarifications |
 
 `.agent/scripts/kit-questions` reads those tables — under `docs/` and `openspec/changes/`, archives excluded — and lists
 every row that has a question and no answer yet, so a new session sees what is still owed instead of starting the
