@@ -7,12 +7,13 @@ updated:
 # Data architecture
 <!-- Owned by the data engineer (kit-data). Living document. Decisions → docs/adr/. -->
 
-## Làm rõ với người (Clarifications Q&A)
-<!-- Vòng hỏi: .agent/rules/core/questions.md — mỗi vòng questions_per_round câu đóng + đáp án đề xuất.
-     Ghi câu hỏi vào đây NGAY KHI HỎI (đừng đợi có đáp án): kit-questions đọc bảng này nên phiên sau biết còn nợ câu nào.
-     Vòng sau đánh số tiếp (7, 8, …) và điền cột Vòng; không hỏi lại câu đã có đáp án.
-     Không có người trả lời → "ASSUMPTION: <đáp án đề xuất>"; chỉ con người đổi thành "CONFIRMED: <đáp án> (ai, ngày)". -->
-| # | Vòng | Câu hỏi (kèm lựa chọn) | Đề xuất | Trả lời | Người trả lời / Ngày |
+## Clarifications Q&A
+<!-- Question rounds: .agent/rules/core/questions.md — questions_per_round closed questions with a recommended
+     answer each. Write a question down WHEN YOU ASK IT, not when it is answered: kit-questions reads this table,
+     so the next session sees what is still owed. Later rounds continue the numbering (7, 8, …), fill the Round
+     column, and never re-ask an answered row.
+     No human available → "ASSUMPTION: <recommended>"; only a human rewrites it as "CONFIRMED: <answer> (who, date)". -->
+| # | Round | Question (options) | Recommended | Answer | Who / date |
 |---|---|---|---|---|---|
 | 1 | 1 | | | | |
 

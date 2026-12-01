@@ -41,7 +41,7 @@ session ends.
 | `kit-ba` | `docs/ba/BRIEF.md` |
 | `kit-sa` | `docs/architecture/SOLUTION.md` §0 |
 | `kit-data` | `docs/data/DATA-ARCHITECTURE.md` |
-| `kit-analysis` | the analysis report in `docs/data/analysis/` |
+| `kit-analysis` | the task's `## 2. Clarifications` — an analysis report is never archived, so rows left there would be listed for ever |
 | `kit-catalog` | `docs/data/catalog/README.md` |
 | `kit-devops` | `docs/platform/PLATFORM.md` |
 | `kit-appsec` | `docs/security/THREAT-MODEL.md` |

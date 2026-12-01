@@ -2059,7 +2059,6 @@ root = pathlib.Path(sys.argv[1])
 q_re = re.compile(r'^(question|câu hỏi)\b', re.I); a_re = re.compile(r'^(answer|trả lời)\b', re.I)
 docs = ["docs/ba/BRIEF.md", "docs/architecture/SOLUTION.md", "docs/data/DATA-ARCHITECTURE.md",
         "docs/data/catalog/README.md", "docs/platform/PLATFORM.md", "docs/security/THREAT-MODEL.md"]
-docs += [str(p.relative_to(root)) for p in sorted((root / "docs/data/analysis").glob("*.md")) if p.name != "README.md"]
 for d in docs:
     f = root / d
     if not f.exists(): print("ABSENT", d); continue
@@ -2082,11 +2081,11 @@ qd_missing=""
 for d in docs/ba/BRIEF.md docs/architecture/SOLUTION.md docs/data/DATA-ARCHITECTURE.md docs/data/catalog/README.md docs/platform/PLATFORM.md docs/security/THREAT-MODEL.md; do
   printf '%s' "$qd_out" | grep -qF "PROBE $d" || qd_missing="$qd_missing $d"
 done
-printf '%s' "$qd_out" | grep -q 'PROBE docs/data/analysis/' || qd_missing="$qd_missing docs/data/analysis/<report>"
 check "every interview document ships a Q&A table kit-questions can read" "[ -z \"\$qd_missing\" ] || { printf '       missing:%s\\n' \"\$qd_missing\"; false; }"
 
-# grep exits 1 when nothing matches, and lib.sh runs with pipefail+errexit: a tree with no table at all, or one
-# where every table is archived, must still report and still write STATE.md
+# The scan is a top-level pipeline, so grep is in the errexit path and exits 1 when it matches nothing. Two
+# shapes must both survive: a tree whose only table is excluded (the second grep returns nothing) and a tree
+# with no table at all (the first one does). These guard the pipeline shape introduced in 0.22.2.
 QN="$WORK/cr-notables"; fresh "$QN"; (cd "$QN" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)
 "$KIT" init "$QN" --yes --no-deps --no-setup --no-tools --stack node --modules none --harness none >"$QN.log" 2>&1 || true
 rm -rf "$QN/docs"; mkdir -p "$QN/docs/archive"
@@ -2094,8 +2093,13 @@ printf '# Only prose here\n' > "$QN/docs/plain.md"
 printf '| # | Question | Answer |\n|---|---|---|\n| 1 | Archived, must be ignored |  |\n' > "$QN/docs/archive/old.md"
 qn_rc=0; qn_out="$(cd "$QN" && .agent/scripts/kit-questions 2>&1)" || qn_rc=$?
 qn_src=0; (cd "$QN" && .agent/scripts/kit-questions --state >/dev/null 2>&1) || qn_src=$?
-check "a documentation tree with no readable table still reports"      "[ $qn_rc -eq 0 ] && printf '%s' \"\$qn_out\" | grep -q 'nothing is waiting'"
+check "a tree whose only table is archived still reports"              "[ $qn_rc -eq 0 ] && printf '%s' \"\$qn_out\" | grep -q 'nothing is waiting'"
 check "...and --state still writes STATE.md instead of dying on grep"  "[ $qn_src -eq 0 ] && grep -q 'kit:questions:start' \"\$QN/.agent/memory/STATE.md\""
+rm -rf "$QN/docs/archive" "$QN/.agent/memory/STATE.md"
+cp "$QN/.agent/memory/STATE.md.bak" "$QN/.agent/memory/STATE.md" 2>/dev/null || printf '# State\n\n## Open questions for the human\n- none\n' > "$QN/.agent/memory/STATE.md"
+qn_rc2=0; qn_out2="$(cd "$QN" && .agent/scripts/kit-questions 2>&1)" || qn_rc2=$?
+qn_src2=0; (cd "$QN" && .agent/scripts/kit-questions --state >/dev/null 2>&1) || qn_src2=$?
+check "a tree with NO table at all still reports and writes STATE.md"  "[ $qn_rc2 -eq 0 ] && [ $qn_src2 -eq 0 ] && printf '%s' \"\$qn_out2\" | grep -q 'nothing is waiting' && grep -q 'kit:questions:start' \"\$QN/.agent/memory/STATE.md\""
 cl_n="$(grep -n 'playbook (`kit-inception`' "$ROOT/CHANGELOG.md" | head -n1 | cut -d: -f1)"
 cl_said="$(sed -n "${cl_n}p" "$ROOT/CHANGELOG.md" | grep -oE '[0-9]+ playbook' | grep -oE '^[0-9]+')"
 cl_names="$(sed -n "${cl_n},$((cl_n + 1))p" "$ROOT/CHANGELOG.md" | grep -oE '`kit-[a-z-]+`' | sort -u | grep -c .)"

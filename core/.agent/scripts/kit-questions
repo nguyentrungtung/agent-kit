@@ -71,9 +71,10 @@ fi
 # ONE perl, which blanks comments/fences itself. Two processes per file cost 5s on a 200-document tree, and
 # kit-context runs this at the start of every session.
 if [ -n "$qa_roots" ]; then
-  # `grep` exits 1 when it matches nothing, and lib.sh runs with pipefail+errexit: a documentation tree with no
-  # table at all would otherwise end kit-questions here, before it reports or writes STATE.md. Only grep's status
-  # is neutralised — a perl failure must still surface.
+  # This is a top-level pipeline, so unlike the process substitution it replaced it IS in the errexit path:
+  # `grep` exits 1 when it matches nothing, and lib.sh runs with pipefail, so a documentation tree with no table
+  # would end kit-questions here before it reports or writes STATE.md. Only grep's own status is neutralised —
+  # a perl failure must still surface.
   { grep -rlE --include='*.md' '^[[:space:]]*\|' $qa_roots 2>/dev/null || true; } \
     | { grep -vE '(^|/)(archive|_templates?)/|/_TEMPLATE\.md$' || true; } \
     | perl -e '
