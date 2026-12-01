@@ -49,8 +49,12 @@ for name in $(task_names_all); do
       if (q != "" && a == "") printf "question\t%s §2 #%s\t%s\n", id, n, q }' >> "$rows"
   printf '%s\n' "$clean" | ID="$id" perl -ne 'if (/(?:^|[^`A-Za-z])ASSUMPTION:\s*(.*)$/) { my $t = $1; $t =~ s/\s*\|.*$//; print "assumption\t$ENV{ID}\t" . substr($t, 0, 160) . "\n" }' >> "$rows"
 done
-# assumptions in docs (specs, BA, data contracts …) on the current branch — archives and templates are history
-if [ -d docs ]; then
+# where the long-lived documents live; the same roots feed the ASSUMPTION scan and the Q&A table scan
+qa_roots=""
+[ -d docs ] && qa_roots="docs"
+[ -d openspec/changes ] && qa_roots="${qa_roots:+$qa_roots }openspec/changes"
+# assumptions in those documents on the current branch — archives and templates are history
+if [ -n "$qa_roots" ]; then
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     blank_md < "$f" | F="$f" perl -ne '
@@ -58,7 +62,7 @@ if [ -d docs ]; then
         my $t = $1; $t =~ s/\s*\|.*$//;
         print "assumption\t$ENV{F}:$.\t" . substr($t, 0, 160) . "\n";
       }' >> "$rows"
-  done < <(grep -rlE --include='*.md' '(^|[^`A-Za-z])ASSUMPTION:' docs 2>/dev/null | grep -vE '^docs/(.*/)?(archive|_templates?)/|/_TEMPLATE\.md$' || true)
+  done < <(grep -rlE --include='*.md' '(^|[^`A-Za-z])ASSUMPTION:' $qa_roots 2>/dev/null | grep -vE '(^|/)(archive|_templates?)/|/_TEMPLATE\.md$' || true)
 fi
 # Q&A tables of the interview documents (docs/ba/BRIEF.md, docs/architecture/SOLUTION.md §0, an OpenSpec proposal …):
 # a row that has a question and no answer yet is owed by a human. Column order differs per template, so the header
@@ -66,12 +70,12 @@ fi
 # decoded UTF-8 (grep -i folds only ASCII under a C locale and would drop CÂU HỎI) — so the whole list goes through
 # ONE perl, which blanks comments/fences itself. Two processes per file cost 5s on a 200-document tree, and
 # kit-context runs this at the start of every session.
-qa_roots=""
-[ -d docs ] && qa_roots="docs"
-[ -d openspec/changes ] && qa_roots="${qa_roots:+$qa_roots }openspec/changes"
 if [ -n "$qa_roots" ]; then
-  grep -rlE --include='*.md' '^[[:space:]]*\|' $qa_roots 2>/dev/null \
-    | grep -vE '(^|/)(archive|_templates?)/|/_TEMPLATE\.md$' \
+  # `grep` exits 1 when it matches nothing, and lib.sh runs with pipefail+errexit: a documentation tree with no
+  # table at all would otherwise end kit-questions here, before it reports or writes STATE.md. Only grep's status
+  # is neutralised — a perl failure must still surface.
+  { grep -rlE --include='*.md' '^[[:space:]]*\|' $qa_roots 2>/dev/null || true; } \
+    | { grep -vE '(^|/)(archive|_templates?)/|/_TEMPLATE\.md$' || true; } \
     | perl -e '
       use utf8;                       # the headers are Vietnamese: /i folds Â→â only on DECODED characters
       use Encode qw(decode_utf8 encode_utf8);

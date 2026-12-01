@@ -14,6 +14,12 @@ Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit u
   OpenSpec proposal mới thật sự có bảng đó. Với `kit-data`, `kit-analysis`, `kit-catalog`, `kit-devops`, `kit-appsec`,
   câu đã hỏi mà đang chờ **không được lưu ở đâu cả** → mất khi hết phiên, đúng thứ tính năng này sinh ra để tránh.
   Năm tài liệu đó giờ đều có bảng *Clarifications*, và rule liệt kê bản đồ playbook → bảng để tài liệu khớp code.
+- **`kit-questions` không còn chết khi `docs/` không có bảng nào.** `grep` trả 1 khi không khớp, mà `lib.sh` chạy
+  `set -euo pipefail` — nên một cây tài liệu toàn văn xuôi (hoặc mọi bảng đều nằm trong `archive/`) làm script
+  thoát trước khi in gì, và `--state` **không ghi STATE.md**. Giờ chỉ trung hoà exit code của `grep`, lỗi của perl
+  vẫn nổi lên.
+- **`ASSUMPTION:` trong `openspec/changes/*/proposal.md` được gom lại.** Trước đây chỉ quét file task và `docs/`,
+  nên giả định chưa xác nhận trong một proposal không hiện ở đâu cả — dù cùng dòng đó nằm trong file task thì có.
 - **`kit-questions` nhanh hơn 32 lần trên repo nhiều tài liệu.** Bản vá locale ở 0.22.1 làm bước lọc nhận mọi file có
   bảng markdown, mà mỗi file tốn 2 process perl (`blank_md` + parser). Đo với 215 file docs: **5.08s** — và
   `kit-context` chạy nó ở **đầu mỗi phiên**. Giờ cả danh sách đi qua **một** process perl (tự blank comment/fence):
