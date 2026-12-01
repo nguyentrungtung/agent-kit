@@ -9,7 +9,8 @@ Per-change code review stays with **kit-security** / `security-reviewer`.
 
 ## 1. Inputs
 `docs/architecture/SOLUTION.md` (containers, integrations), `docs/platform/PLATFORM.md` (zones, secrets), `docs/ba/` (actors, data),
-`openspec/specs/` (current behaviour). Ask ONE round about: data sensitivity, users/regions (VN / EU), compliance, threat actors, budget. More rounds whenever the human asks or an answer opens a new unknown: `.agent/rules/core/questions.md`.
+`openspec/specs/` (current behaviour). Ask ONE round about: data sensitivity, users/regions (VN / EU), compliance, threat actors, budget.
+Record every Q and A in `docs/security/THREAT-MODEL.md` › *Clarifications Q&A* as you ask it — `kit-questions` reads it, so the next session knows what is still owed; further rounds continue the numbering (`.agent/rules/core/questions.md`).
 
 ## 2. Threat model → `docs/security/THREAT-MODEL.md`
 1. **Data-flow diagram** with trust boundaries (internet ↔ edge ↔ app ↔ data ↔ third parties), assets and entry points.

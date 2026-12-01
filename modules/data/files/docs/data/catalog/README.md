@@ -3,6 +3,15 @@
 > Read this before writing SQL. Built and kept by the **kit-catalog** playbook. Column meanings: the dbt `.yml` files (`dbt docs`).
 > Entities and keys: [entities.md](entities.md) · Metrics: [metrics.md](metrics.md) · Mandatory filters and gotchas: [rules.md](rules.md)
 
+## Làm rõ với người (Clarifications Q&A)
+<!-- Vòng hỏi: .agent/rules/core/questions.md — mỗi vòng questions_per_round câu đóng + đáp án đề xuất.
+     Ghi câu hỏi vào đây NGAY KHI HỎI (đừng đợi có đáp án): kit-questions đọc bảng này nên phiên sau biết còn nợ câu nào.
+     Vòng sau đánh số tiếp (7, 8, …) và điền cột Vòng; không hỏi lại câu đã có đáp án.
+     Không có người trả lời → "ASSUMPTION: <đáp án đề xuất>"; chỉ con người đổi thành "CONFIRMED: <đáp án> (ai, ngày)". -->
+| # | Vòng | Câu hỏi (kèm lựa chọn) | Đề xuất | Trả lời | Người trả lời / Ngày |
+|---|---|---|---|---|---|
+| 1 | 1 | | | | |
+
 ## Question → table
 | Question (business words) | Use | Grain (one row = …) | Refresh | Owner | Notes |
 |---|---|---|---|---|---|

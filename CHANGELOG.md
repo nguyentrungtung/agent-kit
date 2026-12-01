@@ -2,6 +2,23 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.22.2 — Mọi playbook phỏng vấn đều có chỗ ghi câu hỏi, và quét nhanh lại 32 lần
+
+> **Lưu ý nâng cấp:** `kit upgrade` thêm mục *Clarifications Q&A* vào `docs/data/DATA-ARCHITECTURE.md`,
+> `docs/data/catalog/README.md`, `docs/platform/PLATFORM.md`, `docs/security/THREAT-MODEL.md` và template báo cáo
+> `kit-new analysis`. File bạn đã sửa được giữ nguyên, bản mới nằm ở `*.kit-new` — thêm mục đó bằng tay nếu muốn
+> câu hỏi của các playbook này được `kit-questions` gom lại.
+
+- **5/8 playbook phỏng vấn trước đây không có chỗ ghi Q&A được gom lại.** Rule 0.22.0 hứa *"mỗi playbook ghi Q&A vào
+  bảng của tài liệu nó sở hữu, kit-questions đọc các bảng đó"*, nhưng chỉ `kit-inception`, `kit-ba`, `kit-sa` và
+  OpenSpec proposal mới thật sự có bảng đó. Với `kit-data`, `kit-analysis`, `kit-catalog`, `kit-devops`, `kit-appsec`,
+  câu đã hỏi mà đang chờ **không được lưu ở đâu cả** → mất khi hết phiên, đúng thứ tính năng này sinh ra để tránh.
+  Năm tài liệu đó giờ đều có bảng *Clarifications*, và rule liệt kê bản đồ playbook → bảng để tài liệu khớp code.
+- **`kit-questions` nhanh hơn 32 lần trên repo nhiều tài liệu.** Bản vá locale ở 0.22.1 làm bước lọc nhận mọi file có
+  bảng markdown, mà mỗi file tốn 2 process perl (`blank_md` + parser). Đo với 215 file docs: **5.08s** — và
+  `kit-context` chạy nó ở **đầu mỗi phiên**. Giờ cả danh sách đi qua **một** process perl (tự blank comment/fence):
+  **0.16s**, nhanh hơn cả 0.40s trước khi có lỗi locale.
+
 ## 0.22.1 — Sửa bộ đọc bảng Q&A: không bỏ sót câu tiếng Việt viết hoa, không nhầm cột "Answered by"
 
 Năm lỗi của 0.22.0, tái hiện được trước khi sửa:

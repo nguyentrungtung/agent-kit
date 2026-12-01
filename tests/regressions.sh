@@ -2030,6 +2030,55 @@ check "rows appended after a blank line stay in the same table"        "printf '
 check "without a # column each row still gets its own reference"       "printf '%s' \"\$qr_edge\" | grep -q 'edge/nonum.md #row 1' && printf '%s' \"\$qr_edge\" | grep -q 'edge/nonum.md #row 2'"
 check "a Q&A table right after another table is still read"            "printf '%s' \"\$qr_edge\" | grep -q 'edge/two.md #1'"
 check "the file prefilter does not depend on the caller's locale"      "printf '%s' \"\$qr_c\" | grep -q 'edge/vi.md #1' && [ \"\$(printf '%s' \"\$qr_c\" | grep -c 'edge/')\" = \"\$(printf '%s' \"\$qr_edge\" | grep -c 'edge/')\" ]"
+# kit-context runs this at every session start: the scan must not cost one process per document.
+# 300 plain tables took ~7.5s with two perls per file and ~0.2s with a single pass; the bound separates them
+# with room for a slow runner.
+mkdir -p "$QR/docs/bulk"
+python3 - "$QR/docs/bulk" <<'PYBULK'
+import pathlib, sys
+d = pathlib.Path(sys.argv[1])
+for i in range(300):
+    (d / f"doc{i}.md").write_text(f"# Doc {i}\n\n| Term | Meaning | Owner |\n|---|---|---|\n| a | b | c |\n")
+PYBULK
+qr_t0="$(date +%s)"; (cd "$QR" && .agent/scripts/kit-questions >/dev/null 2>&1) || true; qr_dt=$(( $(date +%s) - qr_t0 ))
+rm -rf "$QR/docs/bulk"
+check "the Q&A scan stays one pass over the document tree (300 tables < 5s)" "[ $qr_dt -lt 5 ]"
+# every interview playbook must own a table kit-questions can actually read, or its questions die with the session.
+# Checked end to end: drop an unanswered probe row into each table and see whether kit-questions reports it.
+QD="$WORK/cr-qdocs"; fresh "$QD"; (cd "$QD" && git init -q -b main && printf '[project]\nname="d"\n' > pyproject.toml)
+"$KIT" init "$QD" --yes --no-deps --no-setup --no-tools --stack python --modules ba,sa,data,devops,security --harness none >"$QD.log" 2>&1 || true
+(cd "$QD" && .agent/scripts/kit-new analysis "Probe" >/dev/null 2>&1) || true
+python3 - "$QD" <<'PYQD'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+q_re = re.compile(r'^(question|câu hỏi)\b', re.I); a_re = re.compile(r'^(answer|trả lời)\b', re.I)
+docs = ["docs/ba/BRIEF.md", "docs/architecture/SOLUTION.md", "docs/data/DATA-ARCHITECTURE.md",
+        "docs/data/catalog/README.md", "docs/platform/PLATFORM.md", "docs/security/THREAT-MODEL.md"]
+docs += [str(p.relative_to(root)) for p in sorted((root / "docs/data/analysis").glob("*.md")) if p.name != "README.md"]
+for d in docs:
+    f = root / d
+    if not f.exists(): print("ABSENT", d); continue
+    lines = f.read_text().split("\n"); hit = None
+    for k, l in enumerate(lines):
+        if not l.lstrip().startswith("|"): continue
+        if k + 1 >= len(lines) or not re.match(r'^\s*\|[\s:|-]+\|?\s*$', lines[k + 1]): continue
+        cells = [c.strip() for c in l.split("|")]
+        qi = next((i for i, c in enumerate(cells) if q_re.match(c)), None)
+        ai = next((i for i, c in enumerate(cells) if a_re.match(c)), None)
+        if qi is not None and ai is not None and qi != ai: hit = (k, len(cells), qi); break
+    if hit is None: print("NOTABLE", d); continue
+    k, n, qi = hit
+    row = ["" for _ in range(n)]; row[qi] = "PROBE " + d
+    lines.insert(k + 2, "|".join(row))
+    f.write_text("\n".join(lines))
+PYQD
+qd_out="$(cd "$QD" && .agent/scripts/kit-questions 2>&1)"
+qd_missing=""
+for d in docs/ba/BRIEF.md docs/architecture/SOLUTION.md docs/data/DATA-ARCHITECTURE.md docs/data/catalog/README.md docs/platform/PLATFORM.md docs/security/THREAT-MODEL.md; do
+  printf '%s' "$qd_out" | grep -qF "PROBE $d" || qd_missing="$qd_missing $d"
+done
+printf '%s' "$qd_out" | grep -q 'PROBE docs/data/analysis/' || qd_missing="$qd_missing docs/data/analysis/<report>"
+check "every interview document ships a Q&A table kit-questions can read" "[ -z \"\$qd_missing\" ] || { printf '       missing:%s\\n' \"\$qd_missing\"; false; }"
 cl_n="$(grep -n 'playbook (`kit-inception`' "$ROOT/CHANGELOG.md" | head -n1 | cut -d: -f1)"
 cl_said="$(sed -n "${cl_n}p" "$ROOT/CHANGELOG.md" | grep -oE '[0-9]+ playbook' | grep -oE '^[0-9]+')"
 cl_names="$(sed -n "${cl_n},$((cl_n + 1))p" "$ROOT/CHANGELOG.md" | grep -oE '`kit-[a-z-]+`' | sort -u | grep -c .)"
