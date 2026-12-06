@@ -1,17 +1,24 @@
-# agent-kit: cargo-deny — advisories, licenses, bans, sources
+# agent-kit: cargo-deny — advisories, licenses, bans, sources.
+# No `version` keys: cargo-deny >= 0.17 dropped them and the v2 semantics below are the default.
 [advisories]
-version = 2
 yanked = "deny"
+unmaintained = "workspace"   # "all" once your transitive tree is clean
+ignore = []                  # each entry needs a reason + an ADR, never a bare RUSTSEC id
 
 [licenses]
-version = 2
-allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib"]
+# Allowed outbound licenses. A crate outside this list needs an ADR, then an [[licenses.exceptions]] entry.
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "CDLA-Permissive-2.0"]
 confidence-threshold = 0.9
+exceptions = []
 
 [bans]
-multiple-versions = "warn"
-wildcards = "deny"
+multiple-versions = "warn"   # "deny" once the duplicates are gone, with skip-tree for the stubborn ones
+wildcards = "deny"           # no `foo = "*"`: unreproducible builds
+deny = []                    # e.g. { crate = "openssl", use-instead = "rustls" }
+skip = []
+skip-tree = []
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+allow-git = []               # a git dependency is a release-blocker: pin it here with a reason

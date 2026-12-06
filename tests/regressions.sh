@@ -1139,6 +1139,11 @@ N="$WORK/ex-node-slim"; ad "$N" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" >
 check "existing node without depcruise skips .dependency-cruiser.cjs" "[ ! -e \"\$N/.dependency-cruiser.cjs\" ]"
 R="$WORK/ex-rust-slim"; ad "$R" 'printf "[package]\nname=\"x\"\nversion=\"0.1.0\"\n" > Cargo.toml && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack rust
 check "existing rust without cargo-deny skips deny.toml" "[ ! -e \"\$R/deny.toml\" ]"
+# a plain rust project (no framework) must have its own skeletons, and Rust module paths must be snake_case
+check "plain rust ships both skeletons" "[ -f \"\$R/.agent/stack/rust/skeletons/modular.txt\" ] && [ -f \"\$R/.agent/stack/rust/skeletons/layered.txt\" ]"
+check "kit-new module renders {{module_snake}} for rust" "(cd \"\$R\" && .agent/scripts/kit-new module 'order items' --style layered | grep -qx 'src/domain/order_items/')"
+check "kit-new module keeps crate folders kebab-case" "(cd \"\$R\" && .agent/scripts/kit-new module 'order items' --style modular | grep -qx 'crates/modules/order-items/src/')"
+check "rust modular skeleton stays kebab-case (crate names)" "! grep -rl '{{module_snake}}' \"\$R\"/.agent/stack/rust/skeletons/modular.txt >/dev/null"
 G0="$WORK/ex-go-slim"; ad "$G0" 'printf "module example.com/x\n\ngo 1.23\n" > go.mod && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack go
 check "existing go without golangci-lint skips .golangci.yml" "[ ! -e \"\$G0/.golangci.yml\" ]"
 

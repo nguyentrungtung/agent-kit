@@ -48,6 +48,7 @@ SPECS=(
   'python-airflow|data|printf "apache-airflow\n" > requirements.txt'
   'go|app|printf "module example.com/x\n\ngo 1.23\n" > go.mod'
   'rust|app|printf "[package]\nname=\"x\"\nversion=\"0.1.0\"\n" > Cargo.toml'
+  'rust-axum|app|printf "[package]\nname=\"x\"\nversion=\"0.1.0\"\n\n[dependencies]\naxum = \"0.8\"\n" > Cargo.toml'
   'dotnet|app|touch App.csproj'
   'dbt|data|printf "name: x\nprofile: x\n" > dbt_project.yml'
   'monorepo|app|mkdir -p backend frontend; printf "<project><parent><artifactId>spring-boot-starter-parent</artifactId></parent></project>\n" > backend/pom.xml; printf "{\"dependencies\":{\"react\":\"^18\"}}\n" > frontend/package.json'
@@ -96,6 +97,12 @@ done
 d="$WORK/monorepo"; printf '\n== monorepo extras\n'
 check "per-framework skeletons kept apart" "[ -f '$d/.agent/stack/node/skeletons/react/modular.txt' ]"
 check "kit-new module uses the frontend skeleton" "(cd '$d' && .agent/scripts/kit-new module orders --component frontend | grep 'frontend/src/features/orders' >/dev/null)"
+
+d="$WORK/rust-axum"; printf '\n== rust extras\n'
+check "axum framework detected"              "grep -q '^components:.*rust+axum' '$d/.agent/project.yaml'"
+check "axum skeletons kept under the framework" "[ -f '$d/.agent/stack/rust/skeletons/axum/modular.txt' ] && [ -f '$d/.agent/stack/rust/skeletons/modular.txt' ]"
+check "kit-new module uses snake_case Rust module paths" "(cd '$d' && .agent/scripts/kit-new module 'order items' --style layered | grep -qx 'src/domain/order_items/')"
+check "kit-new module (modular) creates the module crate" "(cd '$d' && .agent/scripts/kit-new module 'order items' --style modular | grep -qx 'crates/modules/order-items/src/')"
 
 d="$WORK/harness-opt"; rm -rf "$d"; mkdir -p "$d"; (cd "$d" && touch app.py)
 "$KIT" init "$d" --harness gemini,codex,antigravity --yes --no-deps --no-setup --no-tools >/dev/null 2>&1

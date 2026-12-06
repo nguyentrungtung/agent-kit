@@ -1,3 +1,5 @@
       - uses: dtolnay/rust-toolchain@stable
-        with: { components: 'rustfmt, clippy' }
-      - run: cargo install cargo-deny --locked
+        with: { components: 'rustfmt, clippy, llvm-tools-preview' }
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with: { tool: 'cargo-deny,cargo-llvm-cov' }

@@ -1,0 +1,42 @@
+# agent-kit: starting point for the ROOT Cargo.toml of a workspace (see .agent/stack/rust/skeletons/).
+# One workspace, one Cargo.lock, one target/ — and the crate graph is the architecture gate: a crate can
+# only call what its own [dependencies] list allows, so the compiler rejects a layer violation.
+
+[workspace]
+resolver = "3"                      # edition 2024 / rust-version aware resolver
+members = ["apps/*", "crates/*", "crates/modules/*"]
+
+# Every version in ONE place; members write `axum = { workspace = true }`.
+[workspace.package]
+edition = "2024"
+rust-version = "1.90"               # your MSRV: CI should build it too
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+axum = "0.8"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace", "timeout", "limit", "request-id"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "uuid", "chrono"] }
+thiserror = "2"                     # libraries: typed errors
+anyhow = "1"                        # binaries only: context at the boundary
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+# test-only
+rstest = "0.26"
+wiremock = "0.6"
+
+# Lints: paste [workspace.lints.*] from Cargo-lints.toml here, then `[lints] workspace = true` in every member.
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"                     # drop this if you catch panics at a boundary
+strip = "symbols"
+
+[profile.dev]
+debug = "line-tables-only"          # much smaller target/, still usable backtraces
