@@ -2038,6 +2038,135 @@ qr_state=0; (cd "$QR" && .agent/scripts/kit-questions --state >/dev/null 2>&1) |
 check "they reach STATE.md, so a new session sees what is owed" "[ $qr_state -eq 0 ] && grep -q 'BRIEF.md #7' \"\$QR/.agent/memory/STATE.md\""
 fi
 
+# ---------------------------------------------------------------- 11. obsidian module: cross-project knowledge vault (kit-kb)
+if in_shard 11; then
+printf '\n== obsidian module: harvest → inbox, promote → knowledge, recall at task start\n'
+KBW="$WORK/kb"; fresh "$KBW"
+unset KIT_OBSIDIAN_VAULT
+export KIT_KB_CONFIG_DIR="$KBW/conf" KIT_KB_STATE_DIR="$KBW/state" KIT_KB_DATA_DIR="$KBW/data" KIT_KB_LAUNCHD_DIR="$KBW/agents" KIT_KB_NO_LAUNCHCTL=1
+OB="$WORK/ob"; ad "$OB" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack node --modules obsidian
+kb="$OB/.agent/scripts/kit-kb"
+check "module installs kit-kb, its playbook and plugin hooks" "[ -x \"\$kb\" ] && [ -f \"\$OB/.agent/skills/kit-kb/SKILL.md\" ] && [ -f \"\$OB/.agent/plugins/obsidian/context.sh\" ] && [ -f \"\$OB/.agent/plugins/obsidian/task.sh\" ] && grep -q 'kit-kb search' \"\$OB/AGENTS.md\""
+kb_rc=0; kb_err="$("$kb" search dbt 2>&1)" || kb_rc=$?
+co_none="$(cd "$OB" && .agent/scripts/kit-context --topic dbt 2>&1)"
+check "no vault yet: search says how to set one up, kit-context stays quiet" "[ $kb_rc -ne 0 ] && printf '%s' \"\$kb_err\" | grep -q 'kit-kb init' && ! printf '%s' \"\$co_none\" | grep -q VAULT"
+V="$KBW/vault"; "$kb" init "$V" >/dev/null
+check "init remembers the vault per machine and creates inbox + knowledge folders" "grep -qx \"vault=\$V\" \"\$KBW/conf/kb.conf\" && [ -d \"\$V/00-inbox\" ] && [ -d \"\$V/20-knowledge/lessons-learned\" ] && [ -d \"\$V/20-knowledge/patterns\" ]"
+printf '%s\n' '\bACMECORP\b' >> "$KBW/conf/kb-redact"
+mkdir -p "$OB/docs/adr"
+cat >> "$OB/.agent/memory/LESSONS.md" <<'EOF'
+- 2026-12-01 [dbt] incremental model without unique_key duplicated rows → set unique_key
+- 2026-12-02 [auth] token ghp_abcdefghijklmnopqrstuvwxyz0123456789AB leaked in a log → rotate it
+- 2026-12-03 [api] the ACMECORP gateway answers 200 on errors → check body.status
+EOF
+printf -- '---\nid: ADR-0001\ntitle: Use DuckDB in CI\nstatus: accepted\n---\n# ADR-0001\n' > "$OB/docs/adr/0001-use-duckdb.md"
+printf -- '---\nid: ADR-0002\ntitle: Maybe Kafka\nstatus: proposed            # proposed | accepted\n---\n' > "$OB/docs/adr/0002-kafka.md"
+SP="$KBW/repo with space"; mkdir -p "$SP/docs/adr"; git -C "$SP" init -q
+printf -- '---\nid: ADR-0007\ntitle: Spaced repo decision\nstatus: accepted\n---\n' > "$SP/docs/adr/0007-spaced.md"
+echo "$KBW/gone-repo" > "$KBW/conf/kb-repos"   # a repo that moved away must not stop the others
+"$kb" register "$OB" >/dev/null; "$kb" register "$SP" >/dev/null
+hv_rc=0; "$kb" harvest >"$KBW/h1.log" 2>&1 || hv_rc=$?
+inbox="$(cat "$V"/00-inbox/harvest-*.md 2>/dev/null || true)"
+check "harvest collects new lessons and accepted ADRs into the inbox, with their source" "printf '%s' \"\$inbox\" | grep -q '^- \[ \] 2026-12-01 \[dbt\] incremental.*ob@[0-9a-f]*:.agent/memory/LESSONS.md:L[0-9]' && printf '%s' \"\$inbox\" | grep -q 'ADR-0001: Use DuckDB in CI'"
+check "a proposed ADR is not harvested"                     "! printf '%s' \"\$inbox\" | grep -q 'Maybe Kafka'"
+check "a lesson with a secret is withheld, never copied"    "printf '%s' \"\$inbox\" | grep -q 'withheld: possible secret' && ! printf '%s' \"\$inbox\" | grep -q ghp_"
+check "redact-list terms are masked in the inbox"           "printf '%s' \"\$inbox\" | grep -q 'the ‹redacted› gateway' && ! printf '%s' \"\$inbox\" | grep -q ACMECORP"
+check "a repo path with spaces is read (its ADRs too)"      "printf '%s' \"\$inbox\" | grep -q 'ADR-0007: Spaced repo decision'"
+check "an unreadable repo is reported and fails the run, the others are still harvested" "[ $hv_rc -ne 0 ] && grep -q 'cannot read .*gone-repo' \"\$KBW/h1.log\" && printf '%s' \"\$inbox\" | grep -q 'ADR-0007'"
+"$kb" unregister "$KBW/gone-repo" >/dev/null
+n1="$(cat "$V"/00-inbox/harvest-*.md | grep -c '^- \[ \]')"
+"$kb" harvest >"$KBW/h2.log" 2>&1
+n2="$(cat "$V"/00-inbox/harvest-*.md | grep -c '^- \[ \]')"
+echo '- 2026-12-04 [dbt] seeds with a header typo load silently → test the column list' >> "$OB/.agent/memory/LESSONS.md"
+"$kb" harvest >/dev/null 2>&1
+n3="$(cat "$V"/00-inbox/harvest-*.md | grep -c '^- \[ \]')"
+check "harvest twice adds nothing; a new lesson is added once" "grep -q 'nothing new' \"\$KBW/h2.log\" && [ \"$n1\" = \"$n2\" ] && [ \"$n3\" = \"\$(( $n2 + 1 ))\" ]"
+FN="$KBW/old-repo"; mkdir -p "$FN/.agent/memory"; git -C "$FN" init -q; echo '- 2025-01-01 [ci] an old lesson' > "$FN/.agent/memory/LESSONS.md"
+"$kb" register --from-now "$FN" >/dev/null; "$kb" harvest >/dev/null 2>&1
+check "register --from-now skips what the repo already has"   "! cat \"\$V\"/00-inbox/harvest-*.md | grep -q 'an old lesson'"
+# promote: the only door into 20-knowledge/, and it refuses secrets and client names
+p_rc1=0; printf 'Set password = "hunter2hunter2" in the job\n' | "$kb" promote --type lesson --title "Job password" --tags ci --source t >/dev/null 2>&1 || p_rc1=$?
+p_rc2=0; printf 'The ACMECORP gateway lies\n' | "$kb" promote --type lesson --title "Gateway status" --tags api --source t >/dev/null 2>&1 || p_rc2=$?
+check "promote refuses a secret and a redact-list term, writing nothing" "[ $p_rc1 -ne 0 ] && [ $p_rc2 -ne 0 ] && [ -z \"\$(ls \"\$V/20-knowledge/lessons-learned\")\" ]"
+printf '## Vấn đề\nModel incremental không có unique_key sinh dòng trùng.\n' > "$KBW/body.md"
+np="$("$kb" promote --type lesson --title "Bẫy incremental dbt: trùng dòng" --tags "dbt, #Incremental Models" --source "ob@abc:.agent/memory/LESSONS.md:L5" --body-file "$KBW/body.md")"
+nf="$V/$np"
+check "promote writes a schema note with an ASCII file name from a Vietnamese title" "[ \"\$np\" = 20-knowledge/lessons-learned/bay-incremental-dbt-trung-dong.md ] && grep -q '^type: lesson' \"\$nf\" && grep -q '^  - incremental-models' \"\$nf\" && grep -q '^last_verified: ' \"\$nf\" && grep -q '^# Bẫy incremental dbt' \"\$nf\""
+p_rc3=0; "$kb" promote --type lesson --title "Bẫy incremental dbt: trùng dòng" --tags dbt --source t --body-file "$KBW/body.md" >/dev/null 2>&1 || p_rc3=$?
+sed -i.bak 's/^created: .*/created: 2020-01-01/' "$nf" && rm -f "$nf.bak"
+"$kb" promote --type lesson --title "Bẫy incremental dbt: trùng dòng" --tags perf --source "other@def:x" --update --body-file "$KBW/body.md" >/dev/null
+check "an existing note is revised only with --update, which merges tags/sources and keeps created" "[ $p_rc3 -ne 0 ] && grep -q '^created: 2020-01-01' \"\$nf\" && grep -q 'ob@abc' \"\$nf\" && grep -q 'other@def' \"\$nf\" && grep -q '^  - incremental-models' \"\$nf\" && grep -q '^  - perf' \"\$nf\""
+check "search finds a note by tag; --paths gives the file"    "\"\$kb\" search dbt | grep -q 'Bẫy incremental dbt' && [ \"\$(\"\$kb\" search 'node\\.js|dbt' --paths)\" = \"\$nf\" ]"
+co_topic="$(cd "$OB" && .agent/scripts/kit-context --topic dbt)"
+check "kit-context --topic shows vault notes"                 "printf '%s' \"\$co_topic\" | grep -q 'VAULT KNOWLEDGE' && printf '%s' \"\$co_topic\" | grep -q 'bay-incremental-dbt'"
+fill_project "$OB"; commit_all "$OB"
+kid="$(cd "$OB" && .agent/scripts/kit-task new "Fix duplicate rows" --tags '[dbt]' | tail -n1)"
+ks="$(cd "$OB" && .agent/scripts/kit-task start "$kid" 2>&1)"
+check "kit-task start lists vault notes for the task's tags" "printf '%s' \"\$ks\" | grep -q 'Knowledge from other projects' && printf '%s' \"\$ks\" | grep -q 'bay-incremental-dbt'"
+co_full="$(cd "$OB" && .agent/scripts/kit-context)"; co_brief="$(cd "$OB" && .agent/scripts/kit-context --brief)"   # on the task branch: tags [dbt]
+check "the full context of a [dbt] task shows vault notes; its session-start brief does not" "printf '%s' \"\$co_full\" | grep -q 'VAULT KNOWLEDGE' && printf '%s' \"\$co_brief\" | grep -q 'ACTIVE TASK' && ! printf '%s' \"\$co_brief\" | grep -q 'VAULT KNOWLEDGE'"
+printf -- '---\ntitle: No tags\ntype: lesson\nsource: x\nupdated: 2026-01-01\n---\nx\n' > "$V/20-knowledge/lessons-learned/no-tags.md"
+l_rc1=0; "$kb" lint "$np" >/dev/null 2>&1 || l_rc1=$?
+l_rc2=0; l_out="$("$kb" lint 2>&1)" || l_rc2=$?
+check "lint passes a promoted note and fails a note without tags" "[ $l_rc1 -eq 0 ] && [ $l_rc2 -ne 0 ] && printf '%s' \"\$l_out\" | grep -q 'no-tags.md: missing tags'"
+printf -- '---\ntitle: Old\ntype: pattern\ntags: [k8s]\nsource: x\nlast_verified: 2020-01-01\n---\nx\n' > "$V/20-knowledge/patterns/old.md"
+st1="$("$kb" stale)"; "$kb" verify 20-knowledge/patterns/old.md >/dev/null; st2="$("$kb" stale)"
+check "stale lists a note not verified for 180 days; verify clears it" "printf '%s' \"\$st1\" | grep -q 'old.md — last verified 2020-01-01' && ! printf '%s' \"\$st2\" | grep -q 'old.md'"
+KIT_KB_SCHEDULER=launchd "$kb" schedule install --at 2:05 >/dev/null 2>&1
+pl="$KBW/agents/com.agent-kit.kb-harvest.plist"
+s_rc1=0; KIT_KB_SCHEDULER=launchd "$kb" schedule status >/dev/null 2>&1 || s_rc1=$?
+echo '# local change' >> "$KBW/data/kit-kb"
+s_rc2=0; KIT_KB_SCHEDULER=launchd "$kb" schedule status >/dev/null 2>&1 || s_rc2=$?
+check "schedule install writes a launchd job that runs a copy of kit-kb harvest at the hour asked" "grep -q '<string>harvest</string>' \"\$pl\" && grep -q '<key>Hour</key><integer>2</integer><key>Minute</key><integer>5</integer>' \"\$pl\" && grep -q \"\$KBW/data/kit-kb\" \"\$pl\" && [ $s_rc1 -eq 0 ]"
+check "schedule status notices the job runs an older kit-kb"   "[ $s_rc2 -eq 2 ]"
+KIT_KB_SCHEDULER=launchd "$kb" schedule remove >/dev/null 2>&1
+cron_line="$(KIT_KB_SCHEDULER=cron "$kb" schedule install --at 23:59 2>/dev/null)"
+check "schedule remove deletes the job; on Linux install prints a crontab line" "[ ! -e \"\$pl\" ] && printf '%s' \"\$cron_line\" | grep -q '^59 23 \* \* \* .*kit-kb.* harvest'"
+# review findings of the first version — each check fails without its fix
+H1="$(ls "$V"/00-inbox/harvest-*.md | head -n1)"
+echo '- 2026-12-05 [dbt] a lesson written while the inbox was read-only → keep it' >> "$OB/.agent/memory/LESSONS.md"
+chmod 444 "$H1"; w_rc=0; "$kb" harvest >/dev/null 2>&1 || w_rc=$?; chmod 644 "$H1"
+"$kb" harvest >/dev/null 2>&1
+check "an inbox that cannot be written fails the harvest and loses nothing" "[ $w_rc -ne 0 ] && grep -q 'inbox was read-only' \"\$H1\""
+AC="$KBW/acmecorp-portal"; mkdir -p "$AC/.agent/memory" "$AC/docs/adr"; echo '- 2026-12-01 [sso] tokens expire early → refresh ahead' > "$AC/.agent/memory/LESSONS.md"
+printf -- '---\ntitle: Pick the IdP\nstatus: accepted\n---\n' > "$AC/docs/adr/0004-acmecorp-sso.md"
+"$kb" register "$AC" >/dev/null; "$kb" harvest >/dev/null 2>&1
+check "a client name is masked in repo names and ADR file names too" "grep -q 'tokens expire early' \"\$H1\" && ! grep -qi acmecorp \"\$H1\" && grep -q '‹redacted›-portal' \"\$H1\""
+printf 'acme(\n' >> "$KBW/conf/kb-redact"
+echo '- 2026-12-06 [dbt] after a typo in kb-redact → still harvested later' >> "$OB/.agent/memory/LESSONS.md"
+r_rc=0; r_out="$("$kb" harvest 2>&1)" || r_rc=$?
+r_rc2=0; printf 'x\n' | "$kb" promote --type lesson --title "Any" --tags x --source s >/dev/null 2>&1 || r_rc2=$?
+sed -i.bak '/^acme($/d' "$KBW/conf/kb-redact" && rm -f "$KBW/conf/kb-redact.bak"
+"$kb" harvest >/dev/null 2>&1
+check "a broken kb-redact line fails harvest and promote loudly, and loses nothing" "[ $r_rc -ne 0 ] && printf '%s' \"\$r_out\" | grep -q 'kb-redact line [0-9]* is not a valid regex' && [ $r_rc2 -ne 0 ] && grep -q 'typo in kb-redact' \"\$H1\""
+printf -- '---\ntitle: Kafka\nstatus: accepted\n---\n' > "$OB/docs/adr/0003-chọn-kafka.md"
+"$kb" harvest >/dev/null 2>&1
+UV="$KBW/Kiến thức"; mkdir -p "$UV"
+u_np="$(printf 'x\n' | KIT_OBSIDIAN_VAULT="$UV" "$kb" promote --type pattern --title "Bẫy kafka" --tags kafka --source s 2>&1)"
+u_s="$(KIT_OBSIDIAN_VAULT="$UV" "$kb" search kafka)"
+check "non-ASCII vault paths and file names stay intact" "grep -q 'docs/adr/0003-chọn-kafka.md' \"\$H1\" && [ -f \"\$UV/20-knowledge/patterns/bay-kafka.md\" ] && [ \"\$(ls \"\$KBW\" | grep -c '^Ki')\" = 1 ] && printf '%s' \"\$u_s\" | grep -q 'Bẫy kafka — 20-knowledge/patterns/bay-kafka.md'"
+printf -- 'x\n' | "$kb" promote --type pattern --title "Keep my keys" --tags '*alias,{x},2024' --confidence high --source s >/dev/null
+kp="$V/20-knowledge/patterns/keep-my-keys.md"
+perl -0pi -e 's/^---\n# /aliases:\n  - Keep\nrelated: "[[x]]"\n---\n# /m' "$kp"
+printf 'y\n' | "$kb" promote --type pattern --title "Keep my keys" --tags more --source t --update >/dev/null
+check "promote --update keeps keys it does not manage and the note's confidence" "grep -q '^confidence: high' \"\$kp\" && grep -q '^  - Keep' \"\$kp\" && grep -q '^related: \"\[\[x\]\]\"' \"\$kp\""
+check "tags are reduced to what YAML and Obsidian accept"   "grep -q '^  - alias\$' \"\$kp\" && grep -q '^  - x\$' \"\$kp\" && ! grep -q '^  - 2024' \"\$kp\" && ! grep -q '[*{]' \"\$kp\""
+mkdir "$KBW/state/harvest.lock"; echo 999999 > "$KBW/state/harvest.lock/pid"
+lk_rc=0; "$kb" harvest >/dev/null 2>&1 || lk_rc=$?
+mkdir "$KBW/state/harvest.lock"; echo $$ > "$KBW/state/harvest.lock/pid"
+lk_rc2=0; "$kb" harvest >/dev/null 2>&1 || lk_rc2=$?
+rm -f "$KBW/state/harvest.lock/pid"; rmdir "$KBW/state/harvest.lock"
+check "a lock left by a dead harvest is taken over; a live one is respected" "[ $lk_rc -eq 0 ] && [ $lk_rc2 -ne 0 ]"
+xs_pl="$(env -u KIT_KB_CONFIG_DIR -u KIT_KB_STATE_DIR XDG_CONFIG_HOME="$KBW/x d%g" XDG_STATE_HOME="$KBW/xs" KIT_OBSIDIAN_VAULT="$V" KIT_KB_SCHEDULER=launchd "$kb" schedule install >/dev/null 2>&1; cat "$pl")"
+xs_cr="$(env -u KIT_KB_CONFIG_DIR -u KIT_KB_STATE_DIR XDG_CONFIG_HOME="$KBW/x d%g" XDG_STATE_HOME="$KBW/xs" KIT_OBSIDIAN_VAULT="$V" KIT_KB_SCHEDULER=cron "$kb" schedule install 2>/dev/null | grep harvest)"
+KIT_KB_SCHEDULER=launchd "$kb" schedule remove >/dev/null 2>&1
+check "the scheduled job gets the config/state dirs this shell resolved (XDG_*)" "printf '%s' \"\$xs_pl\" | grep -q \"<string>\$KBW/x d%g/agent-kit</string>\" && printf '%s' \"\$xs_pl\" | grep -q \"<string>\$KBW/xs/agent-kit/kb</string>\""
+check "the crontab line quotes paths and escapes %"         "printf '%s' \"\$xs_cr\" | grep -qF \"KIT_KB_CONFIG_DIR='\$KBW/x d\\%g/agent-kit'\""
+dr="$(cd "$OB" && .agent/scripts/kit-doctor 2>&1 || true)"
+check "kit doctor reports the vault and that this repo is registered" "printf '%s' \"\$dr\" | grep -q 'knowledge vault:' && printf '%s' \"\$dr\" | grep -q 'registered for the lessons harvest'"
+unset KIT_KB_CONFIG_DIR KIT_KB_STATE_DIR KIT_KB_DATA_DIR KIT_KB_LAUNCHD_DIR KIT_KB_NO_LAUNCHCTL
+fi
+
 if [ "$SHARD_TOTAL" -gt 0 ]; then
   printf '%d\n' "$fail" > "$WORK/.fail"
   exit $((fail > 0 ? 1 : 0))

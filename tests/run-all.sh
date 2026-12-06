@@ -16,7 +16,7 @@ while [ $# -gt 0 ]; do
 done
 
 t0=$(date +%s)
-for f in kit tests/*.sh core/.agent/scripts/kit-* core/.agent/scripts/lib*.sh core/.agent/hooks/*.sh core/.agent/githooks/* modules/*/setup.sh modules/*/files/.agent/plugins/*/*.sh; do
+for f in kit tests/*.sh core/.agent/scripts/kit-* core/.agent/scripts/lib*.sh core/.agent/hooks/*.sh core/.agent/githooks/* modules/*/setup.sh modules/*/files/.agent/plugins/*/*.sh modules/*/files/.agent/scripts/kit-*; do
   [ -f "$f" ] || continue
   bash -n "$f"
 done

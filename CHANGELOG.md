@@ -2,6 +2,25 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.24.0 — Module `obsidian`: kho tri thức xuyên dự án (`kit-kb`)
+
+Module tuỳ chọn (`kit add obsidian`, không nằm trong preset nào). Tài liệu dự án vẫn ở trong dự án; vault Obsidian cá nhân
+(ngoài repo, cấu hình theo máy ở `~/.config/agent-kit/`) chỉ giữ tri thức dùng lại được ở nhiều dự án.
+
+- **`kit-kb harvest`** (script, không LLM; chạy hằng đêm bằng `kit-kb schedule install` — launchd trên macOS, in dòng crontab
+  ở nơi khác): dòng mới của `.agent/memory/LESSONS.md` và ADR `accepted` của mọi repo đã `kit-kb register` → `00-inbox/harvest-<ngày>.md`,
+  mỗi mục kèm nguồn `repo@sha:path:Ldòng`. Chạy lại không thêm trùng; ghi inbox lỗi (vault không ghi được, đầy đĩa) thì không mất
+  mục nào — chỉ đánh dấu "đã thu" sau khi ghi xong. Dòng có secret bị giữ lại; từ trong `kb-redact` (tên khách hàng, host) bị che
+  cả trong tên repo và tên file ADR. Một dòng `kb-redact` sai cú pháp làm harvest/promote báo lỗi rõ (exit ≠ 0), không lặng lẽ bỏ qua.
+- **`kit-kb promote`**: đường duy nhất ghi vào `20-knowledge/`, sinh frontmatter chuẩn (`type`, `tags`, `source`, `confidence`,
+  `last_verified`), tên file ASCII từ tiêu đề tiếng Việt; từ chối secret và từ trong `kb-redact`; sửa note có sẵn chỉ khi có `--update`.
+- **Nhớ lại**: `kit-task start` và `kit-context --topic <tag>` liệt kê tối đa 5 note khớp tag. Brief đầu phiên (`--brief`) không đổi.
+- **Playbook `kit-kb`** (`/kit-kb`): chắt lọc inbox thành note, người duyệt từng note trước khi ghi; `kit-kb stale`/`verify` cho
+  tri thức cũ; bài học lặp ở ≥ 3 dự án → đề xuất rule cho agent-kit qua PR.
+- `kit doctor` báo vault, repo đã đăng ký chưa, và job đêm có đang chạy bản `kit-kb` cũ không.
+- Core: `kit-context` có thêm hook plugin `topic <tags>` (plugin cũ không xử lý hook này thì bỏ qua, không ảnh hưởng).
+  `tests/run-all.sh` kiểm tra cú pháp cả script của module (`modules/*/files/.agent/scripts/kit-*`).
+
 ## 0.22.1 — Sửa bộ đọc bảng Q&A: không bỏ sót câu tiếng Việt viết hoa, không nhầm cột "Answered by"
 
 Năm lỗi của 0.22.0, tái hiện được trước khi sửa:
