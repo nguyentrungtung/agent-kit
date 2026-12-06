@@ -4,12 +4,15 @@
 
 [workspace]
 resolver = "3"                      # edition 2024 / rust-version aware resolver
-members = ["apps/*", "crates/*", "crates/modules/*"]
+# `crates/*` is NOT used: it would also match the `crates/modules` container, which has no Cargo.toml,
+# and cargo then refuses to load the workspace at all. List shared crates explicitly.
+members = ["apps/*", "crates/modules/*", "crates/shared-kernel", "crates/platform"]
 
 # Every version in ONE place; members write `axum = { workspace = true }`.
 [workspace.package]
 edition = "2024"
-rust-version = "1.90"               # your MSRV: CI should build it too
+rust-version = "1.94"               # your MSRV: CI should build it too. Raise it to the highest MSRV
+                                    # of your dependencies — sqlx 0.9 below already needs 1.94.
 license = "UNLICENSED"
 publish = false
 

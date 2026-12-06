@@ -30,7 +30,10 @@ Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit u
   làm mọi test đỏ), `Cargo-lints.toml` thêm `unused_must_use`, `print_stderr`, `indexing_slicing`,
   `mod_module_files` và hướng dẫn `[workspace.lints]` + `lints.workspace = true` cho từng member, thêm snippet
   `rust-toolchain.toml` và `Cargo-workspace.toml` (version dùng chung, `resolver = "3"`, profile release).
-  `cmd_lint`/`cmd_typecheck`/`cmd_test`/`cmd_build` chạy theo `--workspace`; `check_file` chạy `rustfmt --check`.
+  `cmd_lint`/`cmd_typecheck`/`cmd_test`/`cmd_build` chạy theo `--workspace`. **Không** có gate `check_file`
+  cho rust: `rustfmt` gọi trực tiếp (khác `cargo fmt`) đi theo `mod foo;` sang file con, nên sửa một module
+  đang khai báo file con chưa viết sẽ lỗi "couldn't read" và chặn lượt vì một file agent không hề chạm.
+  Format vẫn được chặn ở `cmd_format_check` (`kit-run check`).
 - Dockerfile pin `rust:1-bookworm` (khớp glibc với `distroless/cc-debian12`; `rust:1` có thể nhảy sang trixie và
   sinh binary không chạy được) và build `--locked`.
 

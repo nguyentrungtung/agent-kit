@@ -43,6 +43,10 @@ glob_hits() { # glob_hits <glob> <name> — matches the crate name or its worksp
   return 1
 }
 
+# No pathname expansion from here on: the rule globs are match patterns, and a repo file named
+# "tower-notes.md" must not turn the `tower*` rule into a no-op (the gate would then pass silently).
+set -f
+
 fail=0
 while IFS= read -r rule; do
   rule="${rule%%#*}"

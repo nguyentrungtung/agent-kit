@@ -1144,6 +1144,17 @@ check "plain rust ships both skeletons" "[ -f \"\$R/.agent/stack/rust/skeletons/
 check "kit-new module renders {{module_snake}} for rust" "(cd \"\$R\" && .agent/scripts/kit-new module 'order items' --style layered | grep -qx 'src/domain/order_items/')"
 check "kit-new module keeps crate folders kebab-case" "(cd \"\$R\" && .agent/scripts/kit-new module 'order items' --style modular | grep -qx 'crates/modules/order-items/src/')"
 check "rust modular skeleton stays kebab-case (crate names)" "! grep -rl '{{module_snake}}' \"\$R\"/.agent/stack/rust/skeletons/modular.txt >/dev/null"
+# arch-layers.sh: a forbidden entry is a MATCH pattern, not a path. It used to undergo pathname
+# expansion, so a repo file named tower-notes.md replaced the `tower*` rule and the gate passed SILENTLY.
+AL="$WORK/arch-layers"; fresh "$AL"; mkdir -p "$AL/bin"
+cat > "$AL/bin/cargo" <<'EOS'
+#!/bin/sh
+echo '{"workspace_root":"/w","packages":[{"name":"shared-kernel","manifest_path":"/w/crates/shared-kernel/Cargo.toml","dependencies":[{"name":"tower-http","kind":null}]}]}'
+EOS
+chmod +x "$AL/bin/cargo"; touch "$AL/tower-notes.md"
+alrc=0; alout="$(cd "$AL" && PATH="$AL/bin:$PATH" bash "$ROOT/stacks/rust/snippets/arch-layers.sh" 2>&1)" || alrc=$?
+check "arch-layers: a repo file matching a forbidden glob does not disable the rule" \
+  "[ $alrc -eq 1 ] && printf '%s' \"\$alout\" | grep -q 'must not depend on tower-http'"
 G0="$WORK/ex-go-slim"; ad "$G0" 'printf "module example.com/x\n\ngo 1.23\n" > go.mod && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack go
 check "existing go without golangci-lint skips .golangci.yml" "[ ! -e \"\$G0/.golangci.yml\" ]"
 

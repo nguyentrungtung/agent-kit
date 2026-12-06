@@ -9,6 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use tower::ServiceBuilder;
 use tower_http::{
     limit::RequestBodyLimitLayer, timeout::TimeoutLayer, trace::TraceLayer,
 };
@@ -20,15 +21,17 @@ pub struct Config {
     pub bind_addr: std::net::SocketAddr,
 }
 
+// `+ Send + Sync` is required: axum's `with_state` wants `S: Clone + Send + Sync + 'static`, and a
+// `dyn Trait` object is neither unless the trait declares them as supertraits.
 #[derive(Clone)]
 pub struct AppState {
-    pub orders: Arc<dyn crate::ports::OrderRepository>,
+    pub orders: Arc<dyn crate::ports::OrderRepository + Send + Sync>,
     pub config: Arc<Config>,
 }
 
 // Hand a module only the part of the state it needs: `State(orders): State<OrdersState>`.
 #[derive(Clone)]
-pub struct OrdersState(pub Arc<dyn crate::ports::OrderRepository>);
+pub struct OrdersState(pub Arc<dyn crate::ports::OrderRepository + Send + Sync>);
 impl FromRef<AppState> for OrdersState {
     fn from_ref(state: &AppState) -> Self {
         Self(Arc::clone(&state.orders))
@@ -69,13 +72,18 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Middleware order IS the behaviour — outermost first. Keep this the only place it is decided.
+/// Middleware order IS the behaviour, so keep this the only place it is decided.
+/// Read ServiceBuilder top-to-bottom as OUTERMOST first — a request enters at the top. (Bare
+/// `.layer()` calls read the other way round: the last one added ends up outermost.)
 pub fn router(state: AppState) -> Router {
+    let middleware = ServiceBuilder::new()
+        .layer(TraceLayer::new_for_http())
+        .layer(TimeoutLayer::new(std::time::Duration::from_secs(10)))
+        .layer(RequestBodyLimitLayer::new(1024 * 1024));
+
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .merge(crate::routes::orders::routes())
-        .layer(TimeoutLayer::new(std::time::Duration::from_secs(10)))
-        .layer(RequestBodyLimitLayer::new(1024 * 1024))
-        .layer(TraceLayer::new_for_http())
+        .layer(middleware)
         .with_state(state)
 }

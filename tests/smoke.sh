@@ -101,8 +101,8 @@ check "kit-new module uses the frontend skeleton" "(cd '$d' && .agent/scripts/ki
 d="$WORK/rust-axum"; printf '\n== rust extras\n'
 check "axum framework detected"              "grep -q '^components:.*rust+axum' '$d/.agent/project.yaml'"
 check "axum skeletons kept under the framework" "[ -f '$d/.agent/stack/rust/skeletons/axum/modular.txt' ] && [ -f '$d/.agent/stack/rust/skeletons/modular.txt' ]"
-check "kit-new module uses snake_case Rust module paths" "(cd '$d' && .agent/scripts/kit-new module 'order items' --style layered | grep -qx 'src/domain/order_items/')"
-check "kit-new module (modular) creates the module crate" "(cd '$d' && .agent/scripts/kit-new module 'order items' --style modular | grep -qx 'crates/modules/order-items/src/')"
+check "kit-new module uses snake_case Rust module paths" "(cd '$d' && .agent/scripts/kit-new module 'order items' --style layered | grep -x 'src/domain/order_items/' >/dev/null)"
+check "kit-new module (modular) creates the module crate" "(cd '$d' && .agent/scripts/kit-new module 'order items' --style modular | grep -x 'crates/modules/order-items/src/' >/dev/null)"
 
 d="$WORK/harness-opt"; rm -rf "$d"; mkdir -p "$d"; (cd "$d" && touch app.py)
 "$KIT" init "$d" --harness gemini,codex,antigravity --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
