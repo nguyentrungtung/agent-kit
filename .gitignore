@@ -5,6 +5,9 @@
 .DS_Store
 Thumbs.db
 
+# Per-machine agent settings
+.claude/settings.local.json
+
 # Editor / IDE
 .idea/
 .vscode/

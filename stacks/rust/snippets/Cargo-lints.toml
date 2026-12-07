@@ -1,7 +1,19 @@
-# agent-kit: merge into Cargo.toml (or [workspace.lints] for workspaces)
+# agent-kit: merge into Cargo.toml.
+# Single crate  → use [lints.rust] / [lints.clippy] as written below.
+# Workspace     → rename both tables to [workspace.lints.rust] / [workspace.lints.clippy] in the root
+#                 Cargo.toml, and add `[lints] workspace = true` to EVERY member crate (lints are not
+#                 inherited otherwise, so a member without it silently runs unlinted).
+# The test relaxations for unwrap/expect/panic/dbg/print/indexing live in clippy.toml.
+# `cmd_lint` runs clippy with `-D warnings`, so a "warn" here also fails CI — that is the point.
+# Disagree with a lint? Set it to "allow" here with a reason; never leave warnings lying around.
+
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "forbid"           # forbid cannot be lifted by a local allow: code that truly needs
+                                 # unsafe goes in its own crate (with "deny" + an ADR), not in a module here
 missing_docs = "warn"
+unused_must_use = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
@@ -9,6 +21,11 @@ unwrap_used = "deny"
 expect_used = "warn"
 panic = "deny"
 todo = "deny"
+unimplemented = "deny"
 dbg_macro = "deny"
 print_stdout = "deny"
+print_stderr = "deny"           # use tracing, not println!
+indexing_slicing = "warn"       # prefer .get(..) over a slice index that can panic
+mod_module_files = "deny"       # one module style: foo.rs + foo/, never foo/mod.rs
 module_name_repetitions = "allow"
+must_use_candidate = "allow"

@@ -1,0 +1,8 @@
+# agent-kit: copy to the repo root as rust-toolchain.toml — every developer, CI job and Docker build
+# then uses the same toolchain (rustup installs it on first use).
+# Pin an exact version ("1.90.0") for a release branch; "stable" is fine while clippy warnings are a gate
+# you can fix, because a new stable can add lints.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy", "llvm-tools-preview"]   # llvm-tools-preview: cargo llvm-cov
+profile = "minimal"

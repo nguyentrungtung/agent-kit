@@ -1,5 +1,8 @@
-# agent-kit: stable rustfmt options only
-edition = "2021"
+# agent-kit: stable rustfmt options only. Keep `edition`/`style_edition` in sync with Cargo.toml:
+# a crate still on edition 2021 sets both to "2021" (editors run rustfmt directly, cargo fmt reads Cargo.toml).
+edition = "2024"
+style_edition = "2024"
 max_width = 100
+newline_style = "Unix"
 use_field_init_shorthand = true
 use_try_shorthand = true

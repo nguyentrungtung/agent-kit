@@ -2,6 +2,41 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.23.0 — Stack `rust` đủ bộ: skeleton kiến trúc, framework `axum`, config theo Rust 2024
+
+> **Lưu ý nâng cấp:** `kit upgrade` ghi lại `rustfmt.toml`, `clippy.toml`, `deny.toml` và `docker/Dockerfile`
+> của stack rust nếu bạn chưa sửa chúng; file bạn đã sửa vẫn được giữ, bản mới nằm ở `*.kit-new`.
+> `rustfmt.toml` giờ đặt `edition`/`style_edition` = **2024** — crate còn ở edition 2021 phải sửa cả hai về `"2021"`.
+> `deny.toml` bỏ hai khoá `version = 2` (cargo-deny >= 0.17 đã loại bỏ) và thêm `unmaintained`, nên cần
+> `cargo install cargo-deny --locked` bản mới. CI rust thêm cache + cài `cargo-llvm-cov` (trước đây
+> `kit-run coverage` chạy trong CI là **thiếu tool**).
+
+- **`kit-new module` dùng được cho rust.** Stack rust là stack duy nhất không có `skeletons/`, nên
+  `kit-new module <name>` **chết** với `no 'modular' skeleton for stack rust` — tức là cả nhánh "tạo dự án mới"
+  của kit không dùng được với Rust. Giờ có `modular.txt` (một crate cho mỗi module trong Cargo workspace:
+  `crates/modules/<module>/{api,application,domain/ports,infrastructure}`) và `layered.txt` (một crate, chia theo
+  layer), kèm README giải thích hướng phụ thuộc trong từng thư mục.
+- **Placeholder `{{module_snake}}`.** Tên crate theo quy ước là `kebab-case` còn **module path trong Rust bắt buộc
+  `snake_case`** — một placeholder không thể vừa cả hai. `kit-new module "order items"` giờ tạo
+  `crates/modules/order-items/` nhưng `src/domain/order_items/`. Các stack khác không đổi.
+- **Framework overlay `axum` 0.8** (`--framework axum`, tự nhận qua `Cargo.toml` hoặc `Cargo.lock`): rule riêng
+  (state có kiểu, error là `IntoResponse`, thứ tự tower middleware, graceful shutdown, test bằng
+  `ServiceExt::oneshot`), skeleton workspace `apps/api` + `crates/modules/*` + `shared-kernel`/`platform`, và
+  snippet `AppState.rs` cho composition root.
+- **Cổng kiến trúc cho Rust** (`snippets/arch-layers.sh`, bật bằng `cmd_arch`): đọc `cargo metadata` và chặn
+  cạnh phụ thuộc sai giữa các crate (`*-domain` không được chạm `sqlx`/`axum`/`*-api`…), chỉ xét dependency
+  thường — dev/build dependency được phép. Cùng kiểu opt-in như depguard (go) và import-linter (python).
+- **Config theo hệ sinh thái hiện tại:** `clippy.toml` thêm `allow-*-in-tests` (thiếu chúng thì `unwrap_used = deny`
+  làm mọi test đỏ), `Cargo-lints.toml` thêm `unused_must_use`, `print_stderr`, `indexing_slicing`,
+  `mod_module_files` và hướng dẫn `[workspace.lints]` + `lints.workspace = true` cho từng member, thêm snippet
+  `rust-toolchain.toml` và `Cargo-workspace.toml` (version dùng chung, `resolver = "3"`, profile release).
+  `cmd_lint`/`cmd_typecheck`/`cmd_test`/`cmd_build` chạy theo `--workspace`. **Không** có gate `check_file`
+  cho rust: `rustfmt` gọi trực tiếp (khác `cargo fmt`) đi theo `mod foo;` sang file con, nên sửa một module
+  đang khai báo file con chưa viết sẽ lỗi "couldn't read" và chặn lượt vì một file agent không hề chạm.
+  Format vẫn được chặn ở `cmd_format_check` (`kit-run check`).
+- Dockerfile pin `rust:1-bookworm` (khớp glibc với `distroless/cc-debian12`; `rust:1` có thể nhảy sang trixie và
+  sinh binary không chạy được) và build `--locked`.
+
 ## 0.22.2 — Mọi playbook phỏng vấn đều có chỗ ghi câu hỏi, và quét nhanh lại 32 lần
 
 > **Lưu ý nâng cấp:** `kit upgrade` thêm mục *Clarifications Q&A* vào `docs/data/DATA-ARCHITECTURE.md`,

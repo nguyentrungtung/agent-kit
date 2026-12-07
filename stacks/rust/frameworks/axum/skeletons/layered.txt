@@ -1,0 +1,10 @@
+# axum layered (one crate, layer-first): fine for a service with a handful of modules; move to
+# `--style modular` once two modules start reaching into each other. Dependencies point one way:
+# api → application → domain, infrastructure implements the domain's ports, main.rs wires them.
+# Each layer folder gets a {{module_snake}}.rs sibling declaring it (`mod {{module_snake}};`): no mod.rs.
+src/api/{{module_snake}}/            # handlers + request/response DTOs + `pub fn routes() -> Router<AppState>`. Validation and status-code mapping only.
+src/application/{{module_snake}}/    # use cases over the ports; transaction boundaries live here.
+src/domain/{{module_snake}}/         # types, newtypes, invariants, domain errors (thiserror). Pure, unit-tested, no async.
+src/domain/{{module_snake}}/ports/   # repository/gateway traits the use cases depend on.
+src/infrastructure/{{module_snake}}/ # sqlx repositories and HTTP clients implementing the ports.
+tests/{{module_snake}}/              # integration tests against the assembled Router (oneshot), not per-layer mocks.

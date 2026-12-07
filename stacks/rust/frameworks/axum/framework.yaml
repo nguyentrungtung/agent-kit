@@ -1,0 +1,3 @@
+title: axum — tokio + tower service, typed state, errors as IntoResponse, workspace crates per layer
+detect: Cargo.toml~axum Cargo.lock~^name[[:space:]]*=[[:space:]]*"axum"$
+app_port: 8080

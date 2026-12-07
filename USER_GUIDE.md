@@ -79,6 +79,9 @@ kit init . --stack java-maven::spring --services postgres,redis --yes
 # Dự án Python FastAPI
 kit init . --stack python::fastapi --yes
 
+# Dự án Rust axum (workspace, Postgres)
+kit init . --stack rust::axum --services postgres --yes
+
 # Repo dữ liệu trên GitLab tự host: Python (ingestion/) + dbt (transform/), trunk-based, giữ hook cũ
 kit init . --preset data --provider gitlab --flow trunk --hooks keep --yes
 ```
