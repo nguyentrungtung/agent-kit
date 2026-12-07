@@ -16,7 +16,7 @@ descriptions in the dbt `.yml` and its line in the catalog — `.agent/scripts/k
 Read the task source and `.agent/context/PROJECT.md` (plus `docs/ba/` when the `ba` plugin is installed) and ask ONE round
 (or **mp-grilling** rounds when the `eng-skills` plugin is installed): which decisions/dashboards/models consume the data, the business questions,
 required **freshness** (e.g. by 07:00 ICT), history depth/backfill window, volumes and growth, accuracy tolerance, PII involved, budget.
-Record every Q and A in `docs/data/DATA-ARCHITECTURE.md` › *Làm rõ với người* as you ask it — `kit-questions` reads it, so the next session knows what is still owed; further rounds continue the numbering (`.agent/rules/core/questions.md`).
+Record every Q and A in `docs/data/DATA-ARCHITECTURE.md` › *Clarifications Q&A* as you ask it — `kit-questions` reads it, so the next session knows what is still owed; further rounds continue the numbering (`.agent/rules/core/questions.md`).
 
 ## 2. Architecture (ADR) → `docs/data/DATA-ARCHITECTURE.md`
 - **Batch vs streaming**: batch (hourly/daily ELT) unless a consumer needs < minutes latency; streaming (Kafka/Debezium CDC + stream processing) only with a real-time use case and ops maturity.

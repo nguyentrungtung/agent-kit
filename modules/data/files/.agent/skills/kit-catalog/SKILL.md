@@ -32,7 +32,7 @@ agent (`kit-da`, `kit-data`, a dev) starts from the same map. Inspired by the "d
 - **Always filter out**: test data, internal units, deleted / inactive rows, duplicates the source sends.
 - **Gotchas**: what new analysts get wrong (wrong table, double counting through a 1-n join, string-typed bronze, time zone, late data).
 Unanswered → an `ASSUMPTION:` line in the file and a question in the task; never invent a formula.
-Record every Q and A in `docs/data/catalog/README.md` › *Làm rõ với người* as you ask it — `kit-questions` reads it, so the next session knows what is still owed; further rounds continue the numbering (`.agent/rules/core/questions.md`).
+Record every Q and A in `docs/data/catalog/README.md` › *Clarifications Q&A* as you ask it — `kit-questions` reads it, so the next session knows what is still owed; further rounds continue the numbering (`.agent/rules/core/questions.md`).
 
 ## 3. Write the catalog (`docs/data/catalog/`, in `docs_language`)
 - `README.md`: question → table/mart, grain, refresh, owner; "do not use X for Y, because…". Short, scannable — agents load it first.

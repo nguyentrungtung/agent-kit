@@ -2083,6 +2083,30 @@ for d in docs/ba/BRIEF.md docs/architecture/SOLUTION.md docs/data/DATA-ARCHITECT
 done
 check "every interview document ships a Q&A table kit-questions can read" "[ -z \"\$qd_missing\" ] || { printf '       missing:%s\\n' \"\$qd_missing\"; false; }"
 
+# ... and each playbook must POINT AT a heading that really exists: the table above being readable is
+# no use if the skill sends the agent to a section nobody has. 0.22.2 shipped kit-data and kit-catalog
+# pointing at "Lam ro voi nguoi", a heading no template carries, so those questions were written
+# nowhere and kit-questions found nothing — exactly what the table exists to prevent.
+qp_bad="$(cd "$ROOT" && python3 - . <<'PYQP'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+bad = []
+for f in sorted(root.glob("modules/*/files/.agent/skills/*/SKILL.md")):
+    mod = f.relative_to(root).parts[1]
+    for line in f.read_text().split("\n"):
+        m = re.search(r"Record every Q and A in \x60([^\x60]+\.md)\x60\s*\u203a\s*\*([^*]+)\*", line)
+        if not m: continue
+        doc, head = m.group(1), m.group(2).strip()
+        tpl = root / "modules" / mod / "files" / doc
+        if not tpl.exists():
+            bad.append(f"{doc}: no such template for {mod}")
+        elif not any(head in l for l in tpl.read_text().split("\n") if l.startswith("#")):
+            bad.append(f"{doc}: no heading contains " + repr(head))
+print(" | ".join(bad))
+PYQP
+)"
+check "every playbook points at a Q&A heading its template really has" "[ -z \"\$qp_bad\" ] || { printf '       %s\\n' \"\$qp_bad\"; false; }"
+
 # The scan is a top-level pipeline, so grep is in the errexit path and exits 1 when it matches nothing. Two
 # shapes must both survive: a tree whose only table is excluded (the second grep returns nothing) and a tree
 # with no table at all (the first one does). These guard the pipeline shape introduced in 0.22.2.
