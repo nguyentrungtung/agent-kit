@@ -1,0 +1,11 @@
+# Rust layered (single crate): src/<layer>/{{module_snake}}. Dependencies point one way only — api → application
+# → domain, with infrastructure implementing the domain's ports. Good up to a few modules; past that
+# switch to `--style modular` (crate per module) so the compiler enforces the boundary instead of review.
+# Each layer folder gets a {{module_snake}}.rs sibling that declares it (`mod {{module_snake}};`): no mod.rs files.
+src/api/{{module_snake}}/              # axum handlers/routes + request/response DTOs (serde). Validate here; no SQL, no business rules.
+src/application/{{module_snake}}/      # use cases; take the ports as generics or `Arc<dyn Port>`. Where transactions begin and end.
+src/domain/{{module_snake}}/           # types, newtypes, invariants, domain errors (thiserror). Pure functions, no I/O, unit-tested.
+src/domain/{{module_snake}}/ports/     # the traits the use cases need; infrastructure implements them.
+src/infrastructure/{{module_snake}}/   # sqlx repositories, HTTP clients, queue adapters — the only place with I/O details.
+migrations/                      # SQL migrations (sqlx migrate / refinery), checked in, forward-only.
+tests/{{module_snake}}/                # integration tests through the public surface (router or lib.rs), not per-layer mocks.

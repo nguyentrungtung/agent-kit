@@ -1,0 +1,18 @@
+# axum modular monolith (the production default): one thin binary + one crate per module in a Cargo
+# workspace. apps/api owns the Router, config and startup; it is the ONLY crate that knows axum.
+# Modules talk to each other through the use cases their lib.rs re-exports, never through each other's
+# tables. Root Cargo.toml + profiles: .agent/stack/rust/snippets/Cargo-workspace.toml.
+# After kit-new: `cargo new --lib crates/modules/{{module}}`, add it to [workspace] members and to
+# apps/api's [dependencies], then mount its routes in the composition root.
+apps/api/src/                                       # main.rs: config → tracing → pool → Router → graceful shutdown. No business logic.
+apps/api/src/routes/                                # composition root: merges each module's Router and the tower middleware stack (trace, timeout, body limit, request id).
+crates/modules/{{module}}/src/                      # lib.rs = the PUBLIC API: `pub use` the use cases, DTOs and error type other crates may touch.
+crates/modules/{{module}}/src/api/                  # this module's axum handlers + its own `pub fn routes() -> Router<AppState>`; extractors validate and convert to domain types here.
+crates/modules/{{module}}/src/application/          # one type per use case, calling the ports. No axum types, no sqlx types.
+crates/modules/{{module}}/src/domain/               # entities, newtypes, invariants, domain errors (thiserror). Pure: no async, no I/O.
+crates/modules/{{module}}/src/domain/ports/         # traits the use cases need (repository, clock, gateway); infrastructure implements them.
+crates/modules/{{module}}/src/infrastructure/       # sqlx repositories and outbound clients implementing the ports.
+crates/modules/{{module}}/migrations/               # module-owned SQL migrations; no cross-module foreign keys.
+crates/modules/{{module}}/tests/                    # integration tests: build the module's Router and drive it with tower::ServiceExt::oneshot.
+crates/shared-kernel/src/                           # shared, dependency-free: ids, Clock, pagination, auth claims, error envelope. Keep it SMALL — it is a dependency of everything.
+crates/platform/src/                                # cross-cutting plumbing: config loading, db pool, telemetry init, http client. Knows nothing about any module.

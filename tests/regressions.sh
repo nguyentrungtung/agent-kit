@@ -1139,6 +1139,22 @@ N="$WORK/ex-node-slim"; ad "$N" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" >
 check "existing node without depcruise skips .dependency-cruiser.cjs" "[ ! -e \"\$N/.dependency-cruiser.cjs\" ]"
 R="$WORK/ex-rust-slim"; ad "$R" 'printf "[package]\nname=\"x\"\nversion=\"0.1.0\"\n" > Cargo.toml && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack rust
 check "existing rust without cargo-deny skips deny.toml" "[ ! -e \"\$R/deny.toml\" ]"
+# a plain rust project (no framework) must have its own skeletons, and Rust module paths must be snake_case
+check "plain rust ships both skeletons" "[ -f \"\$R/.agent/stack/rust/skeletons/modular.txt\" ] && [ -f \"\$R/.agent/stack/rust/skeletons/layered.txt\" ]"
+check "kit-new module renders {{module_snake}} for rust" "(cd \"\$R\" && .agent/scripts/kit-new module 'order items' --style layered | grep -qx 'src/domain/order_items/')"
+check "kit-new module keeps crate folders kebab-case" "(cd \"\$R\" && .agent/scripts/kit-new module 'order items' --style modular | grep -qx 'crates/modules/order-items/src/')"
+check "rust modular skeleton stays kebab-case (crate names)" "! grep -rl '{{module_snake}}' \"\$R\"/.agent/stack/rust/skeletons/modular.txt >/dev/null"
+# arch-layers.sh: a forbidden entry is a MATCH pattern, not a path. It used to undergo pathname
+# expansion, so a repo file named tower-notes.md replaced the `tower*` rule and the gate passed SILENTLY.
+AL="$WORK/arch-layers"; fresh "$AL"; mkdir -p "$AL/bin"
+cat > "$AL/bin/cargo" <<'EOS'
+#!/bin/sh
+echo '{"workspace_root":"/w","packages":[{"name":"shared-kernel","manifest_path":"/w/crates/shared-kernel/Cargo.toml","dependencies":[{"name":"tower-http","kind":null}]}]}'
+EOS
+chmod +x "$AL/bin/cargo"; touch "$AL/tower-notes.md"
+alrc=0; alout="$(cd "$AL" && PATH="$AL/bin:$PATH" bash "$ROOT/stacks/rust/snippets/arch-layers.sh" 2>&1)" || alrc=$?
+check "arch-layers: a repo file matching a forbidden glob does not disable the rule" \
+  "[ $alrc -eq 1 ] && printf '%s' \"\$alout\" | grep -q 'must not depend on tower-http'"
 G0="$WORK/ex-go-slim"; ad "$G0" 'printf "module example.com/x\n\ngo 1.23\n" > go.mod && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack go
 check "existing go without golangci-lint skips .golangci.yml" "[ ! -e \"\$G0/.golangci.yml\" ]"
 
@@ -2015,6 +2031,10 @@ check "a respondent column before the answer column is not read as the answer"  
 check "an escaped pipe inside a cell does not shift the columns"                "printf '%s' \"\$qr_out\" | grep -qF 'BRIEF.md #3 — Chọn a | b?'"
 check "a data row that reads like a header does not start a Q&A table"          "! printf '%s' \"\$qr_out\" | grep -q Optional"
 check "an OpenSpec proposal is scanned (SHOUTED headers too), its archive is not" "printf '%s' \"\$qr_out\" | grep -q 'openspec/changes/add-x/proposal.md #1' && ! printf '%s' \"\$qr_out\" | grep -q archive"
+# an ASSUMPTION inside a proposal's Clarifications is owed by a human exactly as it is in a task file
+printf '## Clarifications\n| # | Question | Answer | Who / date |\n|---|---|---|---|\n| 1 | Which queue? | ASSUMPTION: Redis Streams |  |\n' > "$QR/openspec/changes/add-x/assume.md"
+qr_as="$(cd "$QR" && .agent/scripts/kit-questions 2>&1)"
+check "an unconfirmed ASSUMPTION in an OpenSpec proposal is reported" "printf '%s' \"\$qr_as\" | grep -q 'Confirm assumption' && printf '%s' \"\$qr_as\" | grep -q 'openspec/changes/add-x/assume.md'"
 # header names must be the column itself, not a longer word starting with it, and Vietnamese must case-fold
 mkdir -p "$QR/docs/edge"
 printf '## Q\n| # | Question | Answered by / date | Answer |\n|---|---|---|---|\n| 1 | Still open? | tungnt / 2026-11-30 |  |\n| 2 | Settled? |  | yes |\n' > "$QR/docs/edge/en.md"
@@ -2030,6 +2050,96 @@ check "rows appended after a blank line stay in the same table"        "printf '
 check "without a # column each row still gets its own reference"       "printf '%s' \"\$qr_edge\" | grep -q 'edge/nonum.md #row 1' && printf '%s' \"\$qr_edge\" | grep -q 'edge/nonum.md #row 2'"
 check "a Q&A table right after another table is still read"            "printf '%s' \"\$qr_edge\" | grep -q 'edge/two.md #1'"
 check "the file prefilter does not depend on the caller's locale"      "printf '%s' \"\$qr_c\" | grep -q 'edge/vi.md #1' && [ \"\$(printf '%s' \"\$qr_c\" | grep -c 'edge/')\" = \"\$(printf '%s' \"\$qr_edge\" | grep -c 'edge/')\" ]"
+# kit-context runs this at every session start: the scan must not cost one process per document.
+# 300 plain tables took ~7.5s with two perls per file and ~0.2s with a single pass; the bound separates them
+# with room for a slow runner.
+mkdir -p "$QR/docs/bulk"
+python3 - "$QR/docs/bulk" <<'PYBULK'
+import pathlib, sys
+d = pathlib.Path(sys.argv[1])
+for i in range(300):
+    (d / f"doc{i}.md").write_text(f"# Doc {i}\n\n| Term | Meaning | Owner |\n|---|---|---|\n| a | b | c |\n")
+PYBULK
+qr_t0="$(date +%s)"; qr_rc=0; (cd "$QR" && .agent/scripts/kit-questions >/dev/null 2>&1) || qr_rc=$?; qr_dt=$(( $(date +%s) - qr_t0 ))
+rm -rf "$QR/docs/bulk"
+# the run must SUCCEED as well as be fast: a scan that dies immediately is not a fast scan
+check "the Q&A scan stays one pass over the document tree (300 tables < 5s)" "[ $qr_rc -eq 0 ] && [ $qr_dt -lt 5 ]"
+# every interview playbook must own a table kit-questions can actually read, or its questions die with the session.
+# Checked end to end: drop an unanswered probe row into each table and see whether kit-questions reports it.
+QD="$WORK/cr-qdocs"; fresh "$QD"; (cd "$QD" && git init -q -b main && printf '[project]\nname="d"\n' > pyproject.toml)
+"$KIT" init "$QD" --yes --no-deps --no-setup --no-tools --stack python --modules ba,sa,data,devops,security --harness none >"$QD.log" 2>&1 || true
+(cd "$QD" && .agent/scripts/kit-new analysis "Probe" >/dev/null 2>&1) || true
+python3 - "$QD" <<'PYQD'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+q_re = re.compile(r'^(question|câu hỏi)\b', re.I); a_re = re.compile(r'^(answer|trả lời)\b', re.I)
+docs = ["docs/ba/BRIEF.md", "docs/architecture/SOLUTION.md", "docs/data/DATA-ARCHITECTURE.md",
+        "docs/data/catalog/README.md", "docs/platform/PLATFORM.md", "docs/security/THREAT-MODEL.md"]
+for d in docs:
+    f = root / d
+    if not f.exists(): print("ABSENT", d); continue
+    lines = f.read_text().split("\n"); hit = None
+    for k, l in enumerate(lines):
+        if not l.lstrip().startswith("|"): continue
+        if k + 1 >= len(lines) or not re.match(r'^\s*\|[\s:|-]+\|?\s*$', lines[k + 1]): continue
+        cells = [c.strip() for c in l.split("|")]
+        qi = next((i for i, c in enumerate(cells) if q_re.match(c)), None)
+        ai = next((i for i, c in enumerate(cells) if a_re.match(c)), None)
+        if qi is not None and ai is not None and qi != ai: hit = (k, len(cells), qi); break
+    if hit is None: print("NOTABLE", d); continue
+    k, n, qi = hit
+    row = ["" for _ in range(n)]; row[qi] = "PROBE " + d
+    lines.insert(k + 2, "|".join(row))
+    f.write_text("\n".join(lines))
+PYQD
+qd_out="$(cd "$QD" && .agent/scripts/kit-questions 2>&1)"
+qd_missing=""
+for d in docs/ba/BRIEF.md docs/architecture/SOLUTION.md docs/data/DATA-ARCHITECTURE.md docs/data/catalog/README.md docs/platform/PLATFORM.md docs/security/THREAT-MODEL.md; do
+  printf '%s' "$qd_out" | grep -qF "PROBE $d" || qd_missing="$qd_missing $d"
+done
+check "every interview document ships a Q&A table kit-questions can read" "[ -z \"\$qd_missing\" ] || { printf '       missing:%s\\n' \"\$qd_missing\"; false; }"
+
+# ... and each playbook must POINT AT a heading that really exists: the table above being readable is
+# no use if the skill sends the agent to a section nobody has. 0.22.2 shipped kit-data and kit-catalog
+# pointing at "Lam ro voi nguoi", a heading no template carries, so those questions were written
+# nowhere and kit-questions found nothing — exactly what the table exists to prevent.
+qp_bad="$(cd "$ROOT" && python3 - . <<'PYQP'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+bad = []
+for f in sorted(root.glob("modules/*/files/.agent/skills/*/SKILL.md")):
+    mod = f.relative_to(root).parts[1]
+    for line in f.read_text().split("\n"):
+        m = re.search(r"Record every Q and A in \x60([^\x60]+\.md)\x60\s*\u203a\s*\*([^*]+)\*", line)
+        if not m: continue
+        doc, head = m.group(1), m.group(2).strip()
+        tpl = root / "modules" / mod / "files" / doc
+        if not tpl.exists():
+            bad.append(f"{doc}: no such template for {mod}")
+        elif not any(head in l for l in tpl.read_text().split("\n") if l.startswith("#")):
+            bad.append(f"{doc}: no heading contains " + repr(head))
+print(" | ".join(bad))
+PYQP
+)"
+check "every playbook points at a Q&A heading its template really has" "[ -z \"\$qp_bad\" ] || { printf '       %s\\n' \"\$qp_bad\"; false; }"
+
+# The scan is a top-level pipeline, so grep is in the errexit path and exits 1 when it matches nothing. Two
+# shapes must both survive: a tree whose only table is excluded (the second grep returns nothing) and a tree
+# with no table at all (the first one does). These guard the pipeline shape introduced in 0.22.2.
+QN="$WORK/cr-notables"; fresh "$QN"; (cd "$QN" && git init -q -b main && printf '{"name":"x","version":"1"}\n' > package.json)
+"$KIT" init "$QN" --yes --no-deps --no-setup --no-tools --stack node --modules none --harness none >"$QN.log" 2>&1 || true
+rm -rf "$QN/docs"; mkdir -p "$QN/docs/archive"
+printf '# Only prose here\n' > "$QN/docs/plain.md"
+printf '| # | Question | Answer |\n|---|---|---|\n| 1 | Archived, must be ignored |  |\n' > "$QN/docs/archive/old.md"
+qn_rc=0; qn_out="$(cd "$QN" && .agent/scripts/kit-questions 2>&1)" || qn_rc=$?
+qn_src=0; (cd "$QN" && .agent/scripts/kit-questions --state >/dev/null 2>&1) || qn_src=$?
+check "a tree whose only table is archived still reports"              "[ $qn_rc -eq 0 ] && printf '%s' \"\$qn_out\" | grep -q 'nothing is waiting'"
+check "...and --state still writes STATE.md instead of dying on grep"  "[ $qn_src -eq 0 ] && grep -q 'kit:questions:start' \"\$QN/.agent/memory/STATE.md\""
+rm -rf "$QN/docs/archive" "$QN/.agent/memory/STATE.md"
+cp "$QN/.agent/memory/STATE.md.bak" "$QN/.agent/memory/STATE.md" 2>/dev/null || printf '# State\n\n## Open questions for the human\n- none\n' > "$QN/.agent/memory/STATE.md"
+qn_rc2=0; qn_out2="$(cd "$QN" && .agent/scripts/kit-questions 2>&1)" || qn_rc2=$?
+qn_src2=0; (cd "$QN" && .agent/scripts/kit-questions --state >/dev/null 2>&1) || qn_src2=$?
+check "a tree with NO table at all still reports and writes STATE.md"  "[ $qn_rc2 -eq 0 ] && [ $qn_src2 -eq 0 ] && printf '%s' \"\$qn_out2\" | grep -q 'nothing is waiting' && grep -q 'kit:questions:start' \"\$QN/.agent/memory/STATE.md\""
 cl_n="$(grep -n 'playbook (`kit-inception`' "$ROOT/CHANGELOG.md" | head -n1 | cut -d: -f1)"
 cl_said="$(sed -n "${cl_n}p" "$ROOT/CHANGELOG.md" | grep -oE '[0-9]+ playbook' | grep -oE '^[0-9]+')"
 cl_names="$(sed -n "${cl_n},$((cl_n + 1))p" "$ROOT/CHANGELOG.md" | grep -oE '`kit-[a-z-]+`' | sort -u | grep -c .)"

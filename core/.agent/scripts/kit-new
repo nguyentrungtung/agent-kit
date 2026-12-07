@@ -87,7 +87,8 @@ case "$kind" in
       case "$line" in ''|'#'*) continue ;; esac
       path="$(printf '%s' "${line%%#*}" | sed 's/[[:space:]]*$//')"; note=""
       [ "${line#*#}" != "$line" ] && note="$(printf '%s' "${line#*#}" | sed 's/^[[:space:]]*//')"
-      path="$(printf '%s' "$path" | sed -e "s#{{module}}#$mod#g" -e "s#{{Module}}#$pascal#g" -e "s#{{package_path}}#$pkgpath#g")"
+      # {{module_snake}} before {{module}}: a Rust module path must be snake_case even when the crate folder is kebab-case
+      path="$(printf '%s' "$path" | sed -e "s#{{module_snake}}#$snake#g" -e "s#{{module}}#$mod#g" -e "s#{{Module}}#$pascal#g" -e "s#{{package_path}}#$pkgpath#g")"
       mkdir -p "$root/$path"
       if [ -n "$note" ] && [ ! -f "$root/$path/README.md" ]; then
         printf '# %s\n\n%s\n\nPart of module **%s** (%s, `%s` style — see .agent/stack/%s/skeletons/%s).\n' \

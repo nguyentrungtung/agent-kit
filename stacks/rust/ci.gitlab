@@ -1,2 +1,2 @@
-rustup component add rustfmt clippy
-cargo install cargo-deny --locked
+rustup component add rustfmt clippy llvm-tools-preview
+cargo install cargo-deny cargo-llvm-cov --locked

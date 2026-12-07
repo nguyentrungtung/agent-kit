@@ -1,21 +1,25 @@
-title: Rust — rustfmt, clippy (-D warnings, pedantic as warn), Rust API Guidelines, cargo-deny
+title: Rust — rustfmt (style edition 2024), clippy (-D warnings, pedantic as warn), Rust API Guidelines, cargo-deny
 detect: Cargo.toml
 globs: **/*.rs
 app_port: 8080
+frameworks: axum
 tools: cargo cargo-deny cargo-llvm-cov
 dev_deps:
 cmd_install: cargo fetch
 cmd_format: cargo fmt --all
 cmd_format_check: cargo fmt --all --check
-cmd_lint: cargo clippy --all-targets --all-features -- -D warnings
-cmd_typecheck: cargo check --all-targets
+cmd_lint: cargo clippy --workspace --all-targets --all-features -- -D warnings
+cmd_typecheck: cargo check --workspace --all-targets
 cmd_arch:
-cmd_test: cargo test --all-features
-cmd_coverage: cargo llvm-cov --all-features --fail-under-lines ${KIT_COVERAGE_MIN}
-cmd_build: cargo build --release
+cmd_test: cargo test --workspace --all-features
+cmd_coverage: cargo llvm-cov --workspace --all-features --fail-under-lines ${KIT_COVERAGE_MIN}
+cmd_build: cargo build --release --workspace
 cmd_audit: cargo deny check
-check_file_ext:
+check_file_ext: rs
+# No per-file gate: standalone rustfmt (unlike `cargo fmt`) follows `mod foo;` into child files, so
+# editing a module that declares a not-yet-written child fails with "couldn't read", blocking the turn
+# over a file the agent never touched. Formatting stays gated by cmd_format_check (kit-run check).
 check_file:
-post_note: merge .agent/stack/rust/snippets/Cargo-lints.toml into Cargo.toml; install cargo-deny: cargo install cargo-deny --locked
+post_note: merge .agent/stack/rust/snippets/Cargo-lints.toml into Cargo.toml ([workspace.lints] for a workspace, then lints.workspace = true in every member); pin the toolchain with .agent/stack/rust/snippets/rust-toolchain.toml; install the tools: cargo install cargo-deny cargo-llvm-cov --locked. For layer rules copy .agent/stack/rust/snippets/arch-layers.sh to scripts/arch-layers.sh, edit its RULES, then set cmd_arch: bash scripts/arch-layers.sh.
 
 ci_image: rust:1

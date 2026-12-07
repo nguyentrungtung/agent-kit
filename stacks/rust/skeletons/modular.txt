@@ -1,0 +1,12 @@
+# Rust modular monolith: one crate per module in a Cargo workspace. The crate boundary IS the module
+# boundary — another module can only call what the crate's lib.rs re-exports, enforced by the compiler.
+# After kit-new: `cargo new --lib crates/modules/{{module}}` (keep the generated Cargo.toml), add it to the
+# root [workspace] members, and paste `[lints] workspace = true` into it. Root Cargo.toml: see snippets/Cargo-workspace.toml.
+crates/modules/{{module}}/src/                      # lib.rs = the PUBLIC API: `pub use` the use cases, DTOs and errors other modules may touch. Nothing else is `pub`.
+crates/modules/{{module}}/src/api/                  # inbound adapters (HTTP handlers, CLI, consumers) + their request/response types.
+crates/modules/{{module}}/src/application/          # use cases: one type per use case, depending on the ports — never on infrastructure.
+crates/modules/{{module}}/src/domain/               # entities, newtypes, invariants, domain errors. Pure: no async, no I/O, no framework types.
+crates/modules/{{module}}/src/domain/ports/         # traits the application needs (repositories, clocks, gateways). The domain owns them; infrastructure implements them.
+crates/modules/{{module}}/src/infrastructure/       # port implementations: sqlx repositories, HTTP clients, queues, caches.
+crates/modules/{{module}}/migrations/               # module-owned SQL migrations. No other module reads these tables — go through the public API.
+crates/modules/{{module}}/tests/                    # integration tests driving the crate through lib.rs only, so refactors inside stay free.

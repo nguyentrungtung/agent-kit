@@ -9,7 +9,8 @@ Decisions that constrain the whole system (hosting model, orchestrator, cloud) a
 
 ## 1. Inputs
 `docs/architecture/SOLUTION.md` (containers, NFR scenarios: availability, RTO/RPO, latency, load), `docs/security/` (zones, secrets),
-`.agent/project.yaml` (components), existing Dockerfiles/compose/infra. Missing numbers → ask ONE round (`questions_per_round`), else `ASSUMPTION:`. More rounds whenever the human asks or an answer opens a new unknown: `.agent/rules/core/questions.md`.
+`.agent/project.yaml` (components), existing Dockerfiles/compose/infra. Missing numbers → ask ONE round (`questions_per_round`), else `ASSUMPTION:`.
+Record every Q and A in `docs/platform/PLATFORM.md` › *Clarifications Q&A* as you ask it — `kit-questions` reads it, so the next session knows what is still owed; further rounds continue the numbering (`.agent/rules/core/questions.md`).
 
 ## 2. Platform design → `docs/platform/PLATFORM.md`
 1. **Environments**: local (compose) · dev/staging · prod — purpose, data (synthetic/anonymised/real), access, promotion path.

@@ -105,7 +105,7 @@ Mỗi stack cài đúng file config tool chuẩn cộng đồng vào component (
 | `node` | Prettier, ESLint `strict-type-checked`, `tsc --noEmit` | dependency-cruiser | `react`, `nestjs` |
 | `python` | Ruff (format + lint), mypy `--strict` | import-linter | `fastapi`, `django`, `airflow`, `pyspark` |
 | `go` | `gofmt` / `gofumpt` / `goimports`, `golangci-lint`, `-race` | depguard (snippet) | — |
-| `rust` | `rustfmt`, `clippy -D warnings` | — | — |
+| `rust` | `rustfmt` (style edition 2024), `clippy -D warnings`, `cargo check` | layer gate theo crate graph (`arch-layers.sh` snippet) | `axum` |
 | `dotnet` | `dotnet format`, Roslyn analyzers | NetArchTest (snippet) | — |
 | `dbt` | SQLFluff, `dbt parse`, `dbt build --target ci` (DuckDB) | `dbt_project_evaluator` | contract `enforced` |
 | `generic` | Điền trong `kit-onboard` | — | — |

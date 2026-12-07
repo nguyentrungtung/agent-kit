@@ -20,6 +20,63 @@ Module tuỳ chọn (`kit add obsidian`, không nằm trong preset nào). Tài l
 - `kit doctor` báo vault, repo đã đăng ký chưa, và job đêm có đang chạy bản `kit-kb` cũ không.
 - Core: `kit-context` có thêm hook plugin `topic <tags>` (plugin cũ không xử lý hook này thì bỏ qua, không ảnh hưởng).
   `tests/run-all.sh` kiểm tra cú pháp cả script của module (`modules/*/files/.agent/scripts/kit-*`).
+## 0.23.0 — Stack `rust` đủ bộ: skeleton kiến trúc, framework `axum`, config theo Rust 2024
+
+> **Lưu ý nâng cấp:** `kit upgrade` ghi lại `rustfmt.toml`, `clippy.toml`, `deny.toml` và `docker/Dockerfile`
+> của stack rust nếu bạn chưa sửa chúng; file bạn đã sửa vẫn được giữ, bản mới nằm ở `*.kit-new`.
+> `rustfmt.toml` giờ đặt `edition`/`style_edition` = **2024** — crate còn ở edition 2021 phải sửa cả hai về `"2021"`.
+> `deny.toml` bỏ hai khoá `version = 2` (cargo-deny >= 0.17 đã loại bỏ) và thêm `unmaintained`, nên cần
+> `cargo install cargo-deny --locked` bản mới. CI rust thêm cache + cài `cargo-llvm-cov` (trước đây
+> `kit-run coverage` chạy trong CI là **thiếu tool**).
+
+- **`kit-new module` dùng được cho rust.** Stack rust là stack duy nhất không có `skeletons/`, nên
+  `kit-new module <name>` **chết** với `no 'modular' skeleton for stack rust` — tức là cả nhánh "tạo dự án mới"
+  của kit không dùng được với Rust. Giờ có `modular.txt` (một crate cho mỗi module trong Cargo workspace:
+  `crates/modules/<module>/{api,application,domain/ports,infrastructure}`) và `layered.txt` (một crate, chia theo
+  layer), kèm README giải thích hướng phụ thuộc trong từng thư mục.
+- **Placeholder `{{module_snake}}`.** Tên crate theo quy ước là `kebab-case` còn **module path trong Rust bắt buộc
+  `snake_case`** — một placeholder không thể vừa cả hai. `kit-new module "order items"` giờ tạo
+  `crates/modules/order-items/` nhưng `src/domain/order_items/`. Các stack khác không đổi.
+- **Framework overlay `axum` 0.8** (`--framework axum`, tự nhận qua `Cargo.toml` hoặc `Cargo.lock`): rule riêng
+  (state có kiểu, error là `IntoResponse`, thứ tự tower middleware, graceful shutdown, test bằng
+  `ServiceExt::oneshot`), skeleton workspace `apps/api` + `crates/modules/*` + `shared-kernel`/`platform`, và
+  snippet `AppState.rs` cho composition root.
+- **Cổng kiến trúc cho Rust** (`snippets/arch-layers.sh`, bật bằng `cmd_arch`): đọc `cargo metadata` và chặn
+  cạnh phụ thuộc sai giữa các crate (`*-domain` không được chạm `sqlx`/`axum`/`*-api`…), chỉ xét dependency
+  thường — dev/build dependency được phép. Cùng kiểu opt-in như depguard (go) và import-linter (python).
+- **Config theo hệ sinh thái hiện tại:** `clippy.toml` thêm `allow-*-in-tests` (thiếu chúng thì `unwrap_used = deny`
+  làm mọi test đỏ), `Cargo-lints.toml` thêm `unused_must_use`, `print_stderr`, `indexing_slicing`,
+  `mod_module_files` và hướng dẫn `[workspace.lints]` + `lints.workspace = true` cho từng member, thêm snippet
+  `rust-toolchain.toml` và `Cargo-workspace.toml` (version dùng chung, `resolver = "3"`, profile release).
+  `cmd_lint`/`cmd_typecheck`/`cmd_test`/`cmd_build` chạy theo `--workspace`. **Không** có gate `check_file`
+  cho rust: `rustfmt` gọi trực tiếp (khác `cargo fmt`) đi theo `mod foo;` sang file con, nên sửa một module
+  đang khai báo file con chưa viết sẽ lỗi "couldn't read" và chặn lượt vì một file agent không hề chạm.
+  Format vẫn được chặn ở `cmd_format_check` (`kit-run check`).
+- Dockerfile pin `rust:1-bookworm` (khớp glibc với `distroless/cc-debian12`; `rust:1` có thể nhảy sang trixie và
+  sinh binary không chạy được) và build `--locked`.
+
+## 0.22.2 — Mọi playbook phỏng vấn đều có chỗ ghi câu hỏi, và quét nhanh lại 32 lần
+
+> **Lưu ý nâng cấp:** `kit upgrade` thêm mục *Clarifications Q&A* vào `docs/data/DATA-ARCHITECTURE.md`,
+> `docs/data/catalog/README.md`, `docs/platform/PLATFORM.md`, `docs/security/THREAT-MODEL.md` và template báo cáo
+> `kit-new analysis`. File bạn đã sửa được giữ nguyên, bản mới nằm ở `*.kit-new` — thêm mục đó bằng tay nếu muốn
+> câu hỏi của các playbook này được `kit-questions` gom lại.
+
+- **5/8 playbook phỏng vấn trước đây không có chỗ ghi Q&A được gom lại.** Rule 0.22.0 hứa *"mỗi playbook ghi Q&A vào
+  bảng của tài liệu nó sở hữu, kit-questions đọc các bảng đó"*, nhưng chỉ `kit-inception`, `kit-ba`, `kit-sa` và
+  OpenSpec proposal mới thật sự có bảng đó. Với `kit-data`, `kit-analysis`, `kit-catalog`, `kit-devops`, `kit-appsec`,
+  câu đã hỏi mà đang chờ **không được lưu ở đâu cả** → mất khi hết phiên, đúng thứ tính năng này sinh ra để tránh.
+  Năm tài liệu đó giờ đều có bảng *Clarifications*, và rule liệt kê bản đồ playbook → bảng để tài liệu khớp code.
+- Gộp thành một pipeline đưa `grep` vào đường errexit (bản cũ nằm trong process substitution nên không bị):
+  `grep` trả 1 khi không khớp, nên cây tài liệu không có bảng nào sẽ làm script thoát trước khi in gì. Đã chặn
+  bằng `|| true` cho riêng `grep`; lỗi perl vẫn nổi lên. **0.22.1 không dính lỗi này** — nó chỉ xuất hiện trong
+  lúc làm 0.22.2.
+- **`ASSUMPTION:` trong `openspec/changes/*/proposal.md` được gom lại.** Trước đây chỉ quét file task và `docs/`,
+  nên giả định chưa xác nhận trong một proposal không hiện ở đâu cả — dù cùng dòng đó nằm trong file task thì có.
+- **`kit-questions` nhanh hơn 32 lần trên repo nhiều tài liệu.** Bản vá locale ở 0.22.1 làm bước lọc nhận mọi file có
+  bảng markdown, mà mỗi file tốn 2 process perl (`blank_md` + parser). Đo với 215 file docs: **5.08s** — và
+  `kit-context` chạy nó ở **đầu mỗi phiên**. Giờ cả danh sách đi qua **một** process perl (tự blank comment/fence):
+  **0.16s**, nhanh hơn cả 0.40s trước khi có lỗi locale.
 
 ## 0.22.1 — Sửa bộ đọc bảng Q&A: không bỏ sót câu tiếng Việt viết hoa, không nhầm cột "Answered by"
 
