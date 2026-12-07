@@ -123,6 +123,9 @@ Tên crate là `kebab-case`, còn module path Rust là `snake_case` — `kit-new
 nhưng `src/domain/order_items/`.
 
 **Sau `kit init` cần làm một lần** (`kit-doctor` nhắc lại các bước này):
+0. `kit-new module` chỉ tạo **thư mục**. Tạo manifest cho từng crate bằng `cargo init --lib <dir>` (`init`, không phải `new` —
+   thư mục đã tồn tại), `cargo init --bin apps/api` cho binary, rồi khai báo chúng trong `[workspace] members`. Thiếu bước này
+   thì mọi lệnh cargo đều lỗi vì workspace trỏ tới member không có manifest.
 1. Merge `.agent/stack/rust/snippets/Cargo-lints.toml` vào `Cargo.toml`. Workspace thì đổi thành `[workspace.lints.*]` **và thêm
    `[lints] workspace = true` vào TỪNG member** — member nào thiếu dòng này sẽ **không được lint** mà không báo gì.
 2. Dùng `.agent/stack/rust/snippets/Cargo-workspace.toml` cho `Cargo.toml` gốc (version dùng chung, `resolver = "3"`, profile release).

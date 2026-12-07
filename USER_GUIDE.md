@@ -96,17 +96,30 @@ axum không cho sẵn DI / ORM / cấu trúc theo convention như Spring — nó
 .agent/scripts/kit-new module "order items" --style modular
 #    → crates/modules/order-items/ (tên crate kebab-case) nhưng src/domain/order_items/ (module path snake_case)
 
-# 2. Cargo.toml gốc + bảng lint
-cat .agent/stack/rust/snippets/Cargo-workspace.toml   # mẫu cho Cargo.toml gốc: version dùng chung, resolver "3", profile release
-cat .agent/stack/rust/snippets/Cargo-lints.toml       # merge vào Cargo.toml
+# 2. kit-new CHỈ tạo thư mục — chưa có Cargo.toml nào. Tạo manifest cho từng crate bằng `init`
+#    (KHÔNG phải `new`: `cargo new` dành cho thư mục mới, còn các thư mục này đã tồn tại):
+cargo init --lib crates/modules/order-items
+cargo init --lib crates/shared-kernel
+cargo init --lib crates/platform
+cargo init --bin apps/api            # binary mỏng giữ Router
+#    Chưa làm bước này thì mọi lệnh cargo đều lỗi: workspace trỏ tới member không có manifest.
+```
 
+Rồi sửa `Cargo.toml` **gốc** theo mẫu `.agent/stack/rust/snippets/Cargo-workspace.toml` (khai báo `[workspace] members`,
+version dùng chung, `resolver = "3"`, profile release) và merge bảng lint từ `Cargo-lints.toml` vào đó. Hai file này là **mẫu để
+đọc và copy nội dung vào `Cargo.toml`**, không phải script chạy được.
+
+```bash
 # 3. Ghim toolchain + cài tool mà CI/coverage cần
 cp .agent/stack/rust/snippets/rust-toolchain.toml .
 cargo install cargo-deny cargo-llvm-cov --locked
 
 # 4. (tuỳ chọn) Cổng kiến trúc: đọc cargo metadata, chặn cạnh phụ thuộc sai giữa các crate
-cp .agent/stack/rust/snippets/arch-layers.sh scripts/
+mkdir -p scripts && cp .agent/stack/rust/snippets/arch-layers.sh scripts/
 # sửa RULES trong file, rồi trong .agent/project.yaml đặt:  cmd_arch: bash scripts/arch-layers.sh
+
+# 5. Kiểm lại toàn bộ
+.agent/scripts/kit-run check
 ```
 
 **Bẫy hay gặp:**

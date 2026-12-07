@@ -16,7 +16,8 @@ manifest: shared versions, release profile) · `rust-toolchain.toml` (pin the to
 
 ## Project shape
 - **One workspace, one `Cargo.lock`, one `target/`.** A thin binary (`apps/<name>`) wires things together;
-  everything testable lives in library crates (`cargo new --lib` + add to `[workspace] members`).
+  everything testable lives in library crates (`cargo init --lib <dir>` — `init`, not `new`, because `kit-new module`
+  already created the folder — then add it to `[workspace] members`).
 - Versions in one place: `[workspace.dependencies]`, members write `dep = { workspace = true }`. Same for
   `[workspace.lints]` + `[lints] workspace = true` in **every** member — a member without it is unlinted.
 - **The crate boundary is the module boundary**: only what `lib.rs` re-exports is reachable, so the compiler
