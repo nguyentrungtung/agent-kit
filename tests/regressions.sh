@@ -2194,8 +2194,11 @@ check "harvest twice adds nothing; a new lesson is added once" "grep -q 'nothing
 FN="$KBW/old-repo"; mkdir -p "$FN/.agent/memory"; git -C "$FN" init -q; echo '- 2025-01-01 [ci] an old lesson' > "$FN/.agent/memory/LESSONS.md"
 "$kb" register --from-now "$FN" >/dev/null; "$kb" harvest >/dev/null 2>&1
 check "register --from-now skips what the repo already has"   "! cat \"\$V\"/00-inbox/harvest-*.md | grep -q 'an old lesson'"
-# promote: the only door into 20-knowledge/, and it refuses secrets and client names
-p_rc1=0; printf 'Set password = "hunter2hunter2" in the job\n' | "$kb" promote --type lesson --title "Job password" --tags ci --source t >/dev/null 2>&1 || p_rc1=$?
+# promote: the only door into 20-knowledge/, and it refuses secrets and client names.
+# The fake secret is deliberately zero-entropy: it still matches kit-kb's pattern (keyword = quoted
+# run of >=8 non-space chars) but not gitleaks' generic-api-key, which needs entropy. A realistic
+# looking value here fails the lint job on a false positive.
+p_rc1=0; printf 'Set password = "xxxxxxxxxxxx" in the job\n' | "$kb" promote --type lesson --title "Job password" --tags ci --source t >/dev/null 2>&1 || p_rc1=$?
 p_rc2=0; printf 'The ACMECORP gateway lies\n' | "$kb" promote --type lesson --title "Gateway status" --tags api --source t >/dev/null 2>&1 || p_rc2=$?
 check "promote refuses a secret and a redact-list term, writing nothing" "[ $p_rc1 -ne 0 ] && [ $p_rc2 -ne 0 ] && [ -z \"\$(ls \"\$V/20-knowledge/lessons-learned\")\" ]"
 printf '## Vấn đề\nModel incremental không có unique_key sinh dòng trùng.\n' > "$KBW/body.md"
