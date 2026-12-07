@@ -21,7 +21,13 @@
 3. Changed a framework skeleton (`stacks/*/frameworks/*/skeletons/*`)? Run `scripts/skeleton-hashes.sh` and commit
    `stacks/skeleton-hashes.txt` (kit upgrade needs every shipped version; regressions.sh fails otherwise).
 4. Every bug fixed gets a test in `tests/regressions.sh` (or smoke/e2e) that **fails without the fix** — try reverting once.
-5. Think about **projects already installed**: `kit upgrade` keeps user-edited files (`.kit-new`), and new gates must not
+5. Writing a test that needs a **fake secret**? The `lint` job pins **gitleaks 8.21.2** and runs it with `--redact`, so a
+   realistic-looking fixture fails CI with `leaks found: 1` and no hint where. Keep fixtures **zero-entropy** — the rules score
+   entropy, so `ghp_` + 36 identical chars still matches a `gh[pousr]_[A-Za-z0-9]{36,}` detector while gitleaks ignores it.
+   To reproduce CI locally, do NOT download its binary: fetch that version's ruleset and point your installed gitleaks at it —
+   `curl -sSL -o /tmp/gl.toml https://raw.githubusercontent.com/gitleaks/gitleaks/v8.21.2/config/gitleaks.toml` then
+   `gitleaks detect --no-git --source . --config /tmp/gl.toml`. A newer local gitleaks reports *no leaks* on what CI rejects.
+6. Think about **projects already installed**: `kit upgrade` keeps user-edited files (`.kit-new`), and new gates must not
    break in-flight work created by older versions (version the template, e.g. `template: 2`). Note breaking changes in README
    and bump `VERSION`.
 

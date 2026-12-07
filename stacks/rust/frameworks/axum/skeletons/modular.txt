@@ -2,7 +2,7 @@
 # workspace. apps/api owns the Router, config and startup; it is the ONLY crate that knows axum.
 # Modules talk to each other through the use cases their lib.rs re-exports, never through each other's
 # tables. Root Cargo.toml + profiles: .agent/stack/rust/snippets/Cargo-workspace.toml.
-# After kit-new: `cargo new --lib crates/modules/{{module}}`, add it to [workspace] members and to
+# After kit-new: `cargo init --lib crates/modules/{{module}}` (init, NOT new: the folder exists), add it to [workspace] members and to
 # apps/api's [dependencies], then mount its routes in the composition root.
 apps/api/src/                                       # main.rs: config → tracing → pool → Router → graceful shutdown. No business logic.
 apps/api/src/routes/                                # composition root: merges each module's Router and the tower middleware stack (trace, timeout, body limit, request id).

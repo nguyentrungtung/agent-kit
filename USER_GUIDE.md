@@ -86,6 +86,50 @@ kit init . --stack rust::axum --services postgres --yes
 kit init . --preset data --provider gitlab --flow trunk --hooks keep --yes
 ```
 
+### Dự án Rust: 4 bước sau `kit init`
+axum không cho sẵn DI / ORM / cấu trúc theo convention như Spring — nó chỉ là routing trên tower/hyper. Nên khung thư mục do
+`kit-new module` dựng, còn lint và cổng kiến trúc phải tự gắn vào `Cargo.toml` (`kit-doctor` sẽ nhắc lại các bước này):
+
+```bash
+# 1. Khung một module. modular = 1 crate/module (ranh giới module = ranh giới crate, COMPILER chặn vi phạm tầng);
+#    layered = 1 crate chia theo tầng, cho service nhỏ vài module.
+.agent/scripts/kit-new module "order items" --style modular
+#    → crates/modules/order-items/ (tên crate kebab-case) nhưng src/domain/order_items/ (module path snake_case)
+
+# 2. kit-new CHỈ tạo thư mục — chưa có Cargo.toml nào. Tạo manifest cho từng crate bằng `init`
+#    (KHÔNG phải `new`: `cargo new` dành cho thư mục mới, còn các thư mục này đã tồn tại):
+cargo init --lib crates/modules/order-items
+cargo init --lib crates/shared-kernel
+cargo init --lib crates/platform
+cargo init --bin apps/api            # binary mỏng giữ Router
+#    Chưa làm bước này thì mọi lệnh cargo đều lỗi: workspace trỏ tới member không có manifest.
+```
+
+Rồi sửa `Cargo.toml` **gốc** theo mẫu `.agent/stack/rust/snippets/Cargo-workspace.toml` (khai báo `[workspace] members`,
+version dùng chung, `resolver = "3"`, profile release) và merge bảng lint từ `Cargo-lints.toml` vào đó. Hai file này là **mẫu để
+đọc và copy nội dung vào `Cargo.toml`**, không phải script chạy được.
+
+```bash
+# 3. Ghim toolchain + cài tool mà CI/coverage cần
+cp .agent/stack/rust/snippets/rust-toolchain.toml .
+cargo install cargo-deny cargo-llvm-cov --locked
+
+# 4. (tuỳ chọn) Cổng kiến trúc: đọc cargo metadata, chặn cạnh phụ thuộc sai giữa các crate
+mkdir -p scripts && cp .agent/stack/rust/snippets/arch-layers.sh scripts/
+# sửa RULES trong file, rồi trong .agent/project.yaml đặt:  cmd_arch: bash scripts/arch-layers.sh
+
+# 5. Kiểm lại toàn bộ
+.agent/scripts/kit-run check
+```
+
+**Bẫy hay gặp:**
+- **Workspace:** đổi bảng lint thành `[workspace.lints.*]` **và thêm `[lints] workspace = true` vào TỪNG member crate**. Member
+  thiếu dòng đó sẽ **không được lint** mà không báo lỗi gì.
+- **Edition:** `rustfmt.toml` đặt `edition` và `style_edition` = `2024`. Crate còn ở edition 2021 phải sửa **cả hai** về `"2021"`.
+- **Không có per-file check:** stack này để trống `check_file` có chủ ý. `rustfmt` gọi trực tiếp (khác `cargo fmt`) đi theo
+  `mod foo;` sang file con, nên sửa một module đang khai báo file con chưa viết sẽ lỗi "couldn't read" và chặn lượt vì một file
+  agent không hề chạm. Format vẫn được chặn ở `kit-run check` / `kit-run format_check`.
+
 ---
 
 ## 4. Kịch bản thực hành mẫu từ A đến Z
@@ -349,6 +393,7 @@ Nhật ký `.agent/local/audit.jsonl` chỉ nằm trên máy bạn (đã git-ign
 ### Theo dõi & Báo cáo
 | Lệnh | Ý nghĩa |
 |---|---|
+| `.agent/scripts/kit-new module <tên> [--style modular\|layered] [--component <path>]` | Dựng khung thư mục một module theo skeleton của stack (`.agent/stack/<stack>/skeletons/`), kèm README giải thích hướng phụ thuộc từng tầng |
 | `.agent/scripts/kit-context --topic <chủ đề>` | Tra cứu ngữ cảnh nén, bài học kinh nghiệm và ADR theo chủ đề |
 | `.agent/scripts/kit-trace` | Kiểm tra truy vết: id UC/US/BR/FR/ADR không tồn tại (agent bịa), story thiếu AC, module lệch `modules.md` |
 | `.agent/scripts/kit-trace assumptions` | Liệt kê các `ASSUMPTION:` chưa được người xác nhận (người sửa thành `CONFIRMED: …` thì mới finish được) |
