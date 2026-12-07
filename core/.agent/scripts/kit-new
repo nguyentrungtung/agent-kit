@@ -87,12 +87,20 @@ case "$kind" in
       case "$line" in ''|'#'*) continue ;; esac
       path="$(printf '%s' "${line%%#*}" | sed 's/[[:space:]]*$//')"; note=""
       [ "${line#*#}" != "$line" ] && note="$(printf '%s' "${line#*#}" | sed 's/^[[:space:]]*//')"
+      # A line with no module placeholder is a folder every module shares (apps/api, shared-kernel,
+      # db/migration): it must not be labelled as part of whichever module happened to be created first.
+      case "$path" in *'{{module'*|*'{{Module'*) owner=module ;; *) owner=shared ;; esac
       # {{module_snake}} before {{module}}: a Rust module path must be snake_case even when the crate folder is kebab-case
       path="$(printf '%s' "$path" | sed -e "s#{{module_snake}}#$snake#g" -e "s#{{module}}#$mod#g" -e "s#{{Module}}#$pascal#g" -e "s#{{package_path}}#$pkgpath#g")"
       mkdir -p "$root/$path"
       if [ -n "$note" ] && [ ! -f "$root/$path/README.md" ]; then
-        printf '# %s\n\n%s\n\nPart of module **%s** (%s, `%s` style — see .agent/stack/%s/skeletons/%s).\n' \
-          "${path%/}" "$note" "$pascal" "$stack${fw:++$fw}" "$style" "$stack" "${skel##*/skeletons/}" > "$root/$path/README.md"
+        if [ "$owner" = module ]; then
+          printf '# %s\n\n%s\n\nPart of module **%s** (%s, `%s` style — see .agent/stack/%s/skeletons/%s).\n' \
+            "${path%/}" "$note" "$pascal" "$stack${fw:++$fw}" "$style" "$stack" "${skel##*/skeletons/}" > "$root/$path/README.md"
+        else
+          printf '# %s\n\n%s\n\nShared by every module (%s, `%s` style — see .agent/stack/%s/skeletons/%s).\n' \
+            "${path%/}" "$note" "$stack${fw:++$fw}" "$style" "$stack" "${skel##*/skeletons/}" > "$root/$path/README.md"
+        fi
       fi
       echo "${cpath#.}${cpath:+/}${path}" | sed 's#^\./##; s#^/##'; made=$((made+1))
     done < "$skel"

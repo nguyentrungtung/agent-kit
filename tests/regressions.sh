@@ -1155,6 +1155,13 @@ chmod +x "$AL/bin/cargo"; touch "$AL/tower-notes.md"
 alrc=0; alout="$(cd "$AL" && PATH="$AL/bin:$PATH" bash "$ROOT/stacks/rust/snippets/arch-layers.sh" 2>&1)" || alrc=$?
 check "arch-layers: a repo file matching a forbidden glob does not disable the rule" \
   "[ $alrc -eq 1 ] && printf '%s' \"\$alout\" | grep -q 'must not depend on tower-http'"
+# A skeleton line with no module placeholder is a folder every module shares. Its README used to say
+# "Part of module <X>" — naming whichever module ran kit-new first, which is exactly backwards for
+# crates/shared-kernel and apps/api, and wrong for spring's db/migration too.
+SH="$WORK/shared-readme"; ad "$SH" 'printf "[package]\nname=\"x\"\nversion=\"0.1.0\"\n\n[dependencies]\naxum = \"0.8\"\n" > Cargo.toml && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack rust::axum
+(cd "$SH" && .agent/scripts/kit-new module "order items" --style modular >/dev/null 2>&1) || true
+check "a shared skeleton folder is not labelled as part of one module" \
+  "grep -q 'Shared by every module' \"\$SH/crates/shared-kernel/src/README.md\" && ! grep -q 'Part of module' \"\$SH/crates/shared-kernel/src/README.md\" && grep -q 'Part of module' \"\$SH/crates/modules/order-items/src/domain/README.md\""
 G0="$WORK/ex-go-slim"; ad "$G0" 'printf "module example.com/x\n\ngo 1.23\n" > go.mod && git add -A && git -c core.hooksPath=/dev/null commit -qm base --no-verify' --stack go
 check "existing go without golangci-lint skips .golangci.yml" "[ ! -e \"\$G0/.golangci.yml\" ]"
 

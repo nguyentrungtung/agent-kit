@@ -2,6 +2,15 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.24.1 — `kit-new module`: thư mục dùng chung không còn bị gán cho một module
+
+- **README của thư mục dùng chung nói sai chủ sở hữu.** Dòng skeleton không có placeholder module
+  (`crates/shared-kernel/src`, `apps/api/src`, `src/main/resources/db/migration` của spring) vẫn nhận
+  câu *"Part of module **X**"*, với X là module nào chạy `kit-new module` trước. Với `shared-kernel` —
+  thứ mọi module phụ thuộc vào — câu đó **ngược hẳn** kiến trúc mà chính skeleton đang dạy. Giờ các
+  thư mục này ghi *"Shared by every module"*; thư mục của module vẫn ghi tên module như cũ.
+  Ảnh hưởng cả `rust+axum` (0.24.0) lẫn `java-maven+spring` (có từ trước).
+
 ## 0.24.0 — Module `obsidian`: kho tri thức xuyên dự án (`kit-kb`)
 
 Module tuỳ chọn (`kit add obsidian`, không nằm trong preset nào). Tài liệu dự án vẫn ở trong dự án; vault Obsidian cá nhân
