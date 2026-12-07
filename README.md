@@ -110,6 +110,33 @@ Mỗi stack cài đúng file config tool chuẩn cộng đồng vào component (
 | `dbt` | SQLFluff, `dbt parse`, `dbt build --target ci` (DuckDB) | `dbt_project_evaluator` | contract `enforced` |
 | `generic` | Điền trong `kit-onboard` | — | — |
 
+#### Khung kiến trúc cho dự án Rust (stack `rust` + framework `axum`)
+Khác Java/Spring, axum **không** cho sẵn DI, ORM hay cấu trúc theo convention — nó chỉ là routing trên tower/hyper. Nên khung
+thư mục và hướng phụ thuộc phải do bạn dựng, và `kit-new module` dựng sẵn theo một trong hai kiểu:
+
+| `--style` | Cây thư mục | Dùng khi |
+|---|---|---|
+| `modular` (mặc định) | Một **crate cho mỗi module** trong Cargo workspace: `crates/modules/<m>/src/{api,application,domain/ports,infrastructure}` + `apps/api` (binary mỏng giữ Router) + `crates/shared-kernel`, `crates/platform` | Mặc định cho service thật. Ranh giới module = ranh giới crate, nên **compiler** chặn vi phạm thay vì review |
+| `layered` | Một crate, chia theo tầng: `src/{api,application,domain/ports,infrastructure}/<module>` | Service nhỏ vài module. Chuyển sang `modular` khi hai module bắt đầu với vào ruột nhau |
+
+Tên crate là `kebab-case`, còn module path Rust là `snake_case` — `kit-new module "order items"` tạo `crates/modules/order-items/`
+nhưng `src/domain/order_items/`.
+
+**Sau `kit init` cần làm một lần** (`kit-doctor` nhắc lại các bước này):
+1. Merge `.agent/stack/rust/snippets/Cargo-lints.toml` vào `Cargo.toml`. Workspace thì đổi thành `[workspace.lints.*]` **và thêm
+   `[lints] workspace = true` vào TỪNG member** — member nào thiếu dòng này sẽ **không được lint** mà không báo gì.
+2. Dùng `.agent/stack/rust/snippets/Cargo-workspace.toml` cho `Cargo.toml` gốc (version dùng chung, `resolver = "3"`, profile release).
+3. Ghim toolchain: copy `.agent/stack/rust/snippets/rust-toolchain.toml` ra gốc repo.
+4. Cài tool: `cargo install cargo-deny cargo-llvm-cov --locked`.
+
+**Cổng kiến trúc (tuỳ chọn):** copy `.agent/stack/rust/snippets/arch-layers.sh` thành `scripts/arch-layers.sh`, sửa `RULES`, rồi đặt
+`cmd_arch: bash scripts/arch-layers.sh` trong `.agent/project.yaml`. Nó đọc `cargo metadata` và chặn cạnh phụ thuộc sai giữa các
+crate (ví dụ `crates/shared-kernel` không được chạm `sqlx`/`axum`), chỉ xét dependency thường — dev/build dependency được phép.
+
+**Hai điểm dễ nhầm:** `rustfmt.toml` đặt `edition`/`style_edition` = `2024`; crate còn ở edition 2021 phải sửa **cả hai** về `"2021"`.
+Và stack này **không** có gate `check_file` — `rustfmt` gọi trực tiếp đi theo `mod foo;` sang file con, nên sửa một module đang khai
+báo file con chưa viết sẽ lỗi "couldn't read" và chặn lượt vì một file agent không hề chạm; format vẫn được chặn ở `kit-run check`.
+
 ### Module (Plugin) & Preset
 Preset chọn sẵn bộ module: **`app`** (mặc định), **`data`**, **`platform`**, **`minimal`**. Có thể thêm/bớt bằng `--modules` hoặc `kit add <module>`.
 
