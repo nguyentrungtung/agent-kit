@@ -7,6 +7,16 @@ updated:
 # Data architecture
 <!-- Owned by the data engineer (kit-data). Living document. Decisions → docs/adr/. -->
 
+## Clarifications Q&A
+<!-- Question rounds: .agent/rules/core/questions.md — questions_per_round closed questions with a recommended
+     answer each. Write a question down WHEN YOU ASK IT, not when it is answered: kit-questions reads this table,
+     so the next session sees what is still owed. Later rounds continue the numbering (7, 8, …), fill the Round
+     column, and never re-ask an answered row.
+     No human available → "ASSUMPTION: <recommended>"; only a human rewrites it as "CONFIRMED: <answer> (who, date)". -->
+| # | Round | Question (options) | Recommended | Answer | Who / date |
+|---|---|---|---|---|---|
+| 1 | 1 | | | | |
+
 ## 1. Consumers & questions
 | Consumer (dashboard / model / report / team) | Questions answered | Freshness needed | Owner |
 |---|---|---|---|
