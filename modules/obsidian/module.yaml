@@ -1,0 +1,3 @@
+title: Obsidian knowledge vault — cross-project lessons & patterns kept OUTSIDE the repo (kit-kb search / harvest / promote, nightly harvest); project docs stay in the project
+default: false
+setup_desc: register this repo for the nightly lessons harvest (kit-kb register — needs kit-kb init <vault> once per machine)

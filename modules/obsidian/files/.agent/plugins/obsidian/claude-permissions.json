@@ -1,0 +1,9 @@
+{
+  "allow": [
+    "Bash(.agent/scripts/kit-kb search:*)",
+    "Bash(.agent/scripts/kit-kb status:*)",
+    "Bash(.agent/scripts/kit-kb lint:*)",
+    "Bash(.agent/scripts/kit-kb stale:*)",
+    "Bash(.agent/scripts/kit-kb vault:*)"
+  ]
+}

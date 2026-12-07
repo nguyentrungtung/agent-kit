@@ -126,6 +126,22 @@ Preset chọn sẵn bộ module: **`app`** (mặc định), **`data`**, **`platf
 | `perf` | `app` | Test tải k6 (`perf/smoke.js`, `kit-run perf`) theo ngưỡng SLO |
 | `data` | `data` (gọn cho DE) | `kit-data`, `kit-da`, `kit-catalog`, `kit-analysis`: schema `data-flow`, Kimball, data contract, SQL DQ check (`kit-dq`), phân tích mà mọi con số trích query đã chạy (`kit-dq query`/`cite`), đo độ phủ docs dbt (`kit-doc-coverage`) |
 | `serena` | Tuỳ chọn | Đăng ký Serena (LSP qua MCP) vào `.agent/mcp.json` |
+| `obsidian` | Tuỳ chọn | Kho tri thức **xuyên dự án** trong Obsidian vault (ngoài repo): `kit-kb search` khi bắt đầu task, thu bài học hằng đêm, chắt lọc có người duyệt (`/kit-kb`) |
+
+#### Kho tri thức xuyên dự án (module `obsidian`)
+Tài liệu dự án **vẫn ở trong dự án** (`.agent/memory/`, `docs/adr/`, `docs/`). Vault Obsidian cá nhân chỉ giữ tri thức dùng được ở
+**nhiều** dự án: bài học, pattern, runbook. Vault là Markdown thuần, nên không cần mở app Obsidian.
+
+| Bước | Ai / khi nào | Lệnh | Kết quả |
+|---|---|---|---|
+| Thu gom | Script, hằng đêm (launchd, chạy bù khi Mac thức) hoặc tay | `kit-kb harvest` | Dòng mới của `LESSONS.md` + ADR `accepted` của mọi repo đã `register` → `00-inbox/harvest-<ngày>.md`. Không dùng LLM; secret bị giữ lại, tên khách hàng (`kb-redact`) bị che |
+| Chắt lọc | Agent + **bạn duyệt** | `/kit-kb` (playbook) | Gộp bài học trùng giữa các repo, viết thành note chung chung, chỉ ghi vào `20-knowledge/` khi bạn đồng ý |
+| Nhớ lại | Tự động | `kit-task start`, `kit-context --topic <tag>` | Liệt kê tối đa 5 note khớp tag của task (không chèn vào brief đầu phiên) |
+| Nâng cấp | Định kỳ | `kit-kb stale` · `kit-kb verify` | Note quá 180 ngày chưa kiểm lại; bài học lặp ở ≥ 3 dự án → đề xuất rule cho agent-kit qua PR |
+
+Cài một lần trên máy: `kit add obsidian` → `.agent/scripts/kit-kb init <vault>` → `kit-kb register` (mỗi dự án) →
+`kit-kb schedule install --at 02:30`. Repo hoặc vault nằm trong `~/Desktop`, `~/Documents` hay iCloud thì job chạy đêm cần cấp
+**Full Disk Access** cho `/bin/bash`, nếu không sẽ không đọc được (`kit-kb status` báo `cannot read`).
 
 ### Lệnh hay dùng
 

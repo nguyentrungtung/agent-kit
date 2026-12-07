@@ -266,6 +266,19 @@ Thay vì sử dụng các cơ sở dữ liệu Vector DB cồng kềnh hay cài 
   ```
   Lệnh này tự động tổng hợp: các bài học kinh nghiệm `[auth]` từ `LESSONS.md`, các quyết định thiết kế từ `docs/adr/`, và các task đang mở liên quan.
 
+* **Mang bài học sang dự án khác (module tuỳ chọn `obsidian`):**
+  `LESSONS.md` chỉ sống trong một repo. Muốn bài học của dự án A giúp được dự án B thì cài `kit add obsidian`, rồi làm một lần trên máy:
+  ```bash
+  .agent/scripts/kit-kb init ~/Desktop/obsidian/software   # vault Obsidian của bạn (ngoài repo)
+  .agent/scripts/kit-kb register                           # chạy trong mỗi dự án muốn thu bài học
+  .agent/scripts/kit-kb schedule install --at 02:30        # thu gom tự động mỗi đêm
+  ```
+  - **Hằng đêm**, script (không dùng LLM) gom dòng mới của `LESSONS.md` và ADR đã `accepted` của mọi repo đã đăng ký vào `00-inbox/` của vault.
+    Dòng có secret bị giữ lại; tên khách hàng ghi trong `~/.config/agent-kit/kb-redact` bị che.
+  - **Khi bạn muốn "học"**, gõ `/kit-kb`: agent gộp các bài học trùng giữa các dự án, viết thành note chung chung, và **chỉ ghi vào vault khi bạn đồng ý** từng note.
+  - **Khi bắt đầu task**, `kit-task start` và `kit-context --topic <tag>` liệt kê các note trong vault khớp tag của task.
+  - Tài liệu của dự án vẫn ở trong dự án; vault chỉ giữ tri thức dùng lại được.
+
 ---
 
 ## 6. Quản trị & Khôi phục an toàn (Rollback)
@@ -345,4 +358,6 @@ Nhật ký `.agent/local/audit.jsonl` chỉ nằm trên máy bạn (đã git-ign
 | `.agent/scripts/kit-adr accept\|reject <NNNN>` | Người chấp nhận / từ chối ADR (ghi ai quyết, khi nào) |
 | `.agent/scripts/kit-audit [summary\|timeline TASK-NNN]` | Nhật ký: lệnh bị chặn / hỏi người, git hook từ chối, bước task, quyết định |
 | `.agent/scripts/kit-daily` | Tự động tổng kết báo cáo công việc trong ngày từ git commit |
+| `.agent/scripts/kit-kb search <tag>` | (module `obsidian`) Tìm bài học / pattern từ các dự án khác trong vault |
+| `.agent/scripts/kit-kb status` | (module `obsidian`) Vault, repo đã đăng ký, số mục chờ chắt lọc (`/kit-kb`), note cũ cần kiểm lại |
 | `.agent/scripts/kit-run check` | Chạy toàn bộ kiểm tra chất lượng (format, lint, test, arch) |

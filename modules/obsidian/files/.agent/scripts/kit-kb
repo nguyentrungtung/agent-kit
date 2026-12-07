@@ -1,0 +1,497 @@
+#!/usr/bin/env bash
+# kit-kb — cross-project knowledge base kept in an Obsidian vault (plain Markdown; the Obsidian app need not be running).
+# Project docs stay in the project. The vault keeps only what applies to more than one project.
+#   kit-kb init <vault-dir>                  remember the vault (per machine) and create the folders kit-kb uses
+#   kit-kb vault                             print the vault path (exit 1, silent, when none is configured)
+#   kit-kb status                            vault, registered repos, unprocessed inbox items, stale notes, schedule
+#   kit-kb register [--from-now] [<repo>]    add a repo (default: this one) to the harvest list; --from-now skips what it has today
+#   kit-kb unregister [<repo>]
+#   kit-kb search <tags|words> [--limit N] [--paths]   knowledge notes matching tags, title or text (best first)
+#   kit-kb harvest [--dry-run]               new lessons + accepted ADRs of every registered repo → <inbox>/harvest-<date>.md
+#   kit-kb promote --type lesson|pattern|runbook|harness --title "…" --tags a,b [--source <ref>]… [--confidence high|medium|low]
+#                  [--update] [--body-file <f>]   (body on stdin otherwise) — refuses secrets and redact-list terms
+#   kit-kb verify <note>                     the note was checked today (sets last_verified)
+#   kit-kb lint [<note>…]                    knowledge notes against the schema (all of them by default)
+#   kit-kb stale [--days N]                  notes not verified for N days (default 180)
+#   kit-kb schedule install [--at HH:MM] | remove | status   nightly harvest (launchd on macOS, a crontab line elsewhere)
+#
+# Per machine, never in a repo — $KIT_KB_CONFIG_DIR (default ~/.config/agent-kit):
+#   kb.conf    vault=<dir>  (inbox=00-inbox, knowledge=20-knowledge)   — $KIT_OBSIDIAN_VAULT overrides vault=
+#   kb-repos   one repo path per line (kit-kb register)
+#   kb-redact  one Perl regex per line (client names, hosts…): masked in the inbox, refused by promote
+set -euo pipefail
+
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+CONF_DIR="${KIT_KB_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-kit}"
+STATE_DIR="${KIT_KB_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-kit/kb}"
+DATA_DIR="${KIT_KB_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/agent-kit}"
+CONF="$CONF_DIR/kb.conf"; REPOS="$CONF_DIR/kb-repos"; REDACT="$CONF_DIR/kb-redact"
+LABEL="com.agent-kit.kb-harvest"
+
+c_red=$'\033[31m'; c_grn=$'\033[32m'; c_yel=$'\033[33m'; c_off=$'\033[0m'
+[ -t 1 ] || { c_red=; c_grn=; c_yel=; c_off=; }
+info() { printf '%s[kit-kb]%s %s\n' "$c_grn" "$c_off" "$*"; }
+warn() { printf '%s[kit-kb]%s %s\n' "$c_yel" "$c_off" "$*" >&2; }
+die()  { printf '%s[kit-kb] ERROR:%s %s\n' "$c_red" "$c_off" "$*" >&2; exit 1; }
+today() { date +%Y-%m-%d; }
+
+conf_get() { [ -f "$CONF" ] && sed -n "s/^$1=//p" "$CONF" | tail -n1 || true; }
+VAULT="${KIT_OBSIDIAN_VAULT:-$(conf_get vault)}"; VAULT="${VAULT%/}"
+INBOX="$(conf_get inbox)"; INBOX="${INBOX:-00-inbox}"
+KNOW="$(conf_get knowledge)"; KNOW="${KNOW:-20-knowledge}"
+TYPES="lesson pattern runbook harness"
+type_dir() { case "$1" in lesson) echo lessons-learned ;; pattern) echo patterns ;; runbook) echo runbooks ;; harness) echo harness ;; *) return 1 ;; esac; }
+
+need_vault() {
+  [ -n "$VAULT" ] || die "no vault configured on this machine — run: kit-kb init <vault-dir> (or set KIT_OBSIDIAN_VAULT)"
+  [ -d "$VAULT" ] || die "vault not found: $VAULT"
+}
+abs_dir() { (cd "$1" 2>/dev/null && pwd -P); }
+repo_root() { git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null || abs_dir "${1:-.}"; }
+repo_key() { printf '%s' "$1" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-16; }
+note_path() { case "$1" in /*) echo "$1" ;; *) if [ -f "$1" ]; then echo "$PWD/$1"; else echo "$VAULT/$1"; fi ;; esac; }
+
+# ------------------------------------------------------------------------------------------------ shared Perl
+# Secret patterns: the same high-signal set as kit-secrets-scan. Redact patterns: $REDACT, one regex per line.
+PERL_SCREEN='
+use utf8;
+our @SECRET = (
+  qr/AKIA[0-9A-Z]{16}/, qr/-----BEGIN ([A-Z ]+ )?PRIVATE KEY-----/, qr/gh[pousr]_[A-Za-z0-9]{36,}/, qr/xox[baprs]-[A-Za-z0-9-]{10,}/,
+  qr/sk-(ant-|proj-)?[A-Za-z0-9_-]{20,}/, qr/AIza[0-9A-Za-z_-]{35}/, qr{(postgres|mysql|mongodb(\+srv)?|redis|amqp)://[^:/ ]+:[^@/ ]{3,}@},
+  qr/(?i)(password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret)["\x27]?\s*[:=]\s*["\x27][^"\x27\$\{ ]{8,}["\x27]/,
+);
+our @REDACT;
+sub load_redact { my $f = shift; return unless $f && -f $f; open my $h, "<:encoding(UTF-8)", $f or die "cannot read $f: $!\n"; my $n = 0;
+  while (my $l = <$h>) { $n++; chomp $l; $l =~ s/\r$//; next if $l =~ /^\s*(#|$)/;
+    my $re = eval { qr/$l/i }; die "kb-redact line $n is not a valid regex ($l) — fix $f; nothing is harvested or promoted until then\n" unless $re;
+    push @REDACT, $re; } }
+sub has_secret { my $t = shift; for my $re (@SECRET) { return 1 if $t =~ $re } return 0 }
+sub redact_hit { my $t = shift; for my $re (@REDACT) { return $& if $t =~ $re } return undef }
+sub mask { my $t = shift; for my $re (@REDACT) { $t =~ s/$re/\x{2039}redacted\x{203a}/g } return $t }
+'
+# Frontmatter reader: flat "key: value" lines plus block / inline lists.
+PERL_FM='
+use utf8; use Encode qw(decode_utf8 encode_utf8);
+# Text is handled as characters; file names go to the file system as UTF-8 bytes (B) and come back decoded.
+sub B { my $s = shift; return utf8::is_utf8($s) ? encode_utf8($s) : $s }
+our $V = decode_utf8($ENV{VAULT} // ""); our $K = decode_utf8($ENV{KNOW} // "");
+sub read_note { my $p = shift; open my $h, "<:encoding(UTF-8)", B($p) or return; local $/; my $s = <$h>; close $h; return $s }
+sub fm { my $s = shift; my (%f, $k);
+  return ({}, $s) unless defined $s && $s =~ /\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\z/s; my ($y, $body) = ($1, $2);
+  for my $l (split /\r?\n/, $y) {
+    if ($l =~ /^([A-Za-z_][\w-]*):\s*(.*?)\s*$/) { $k = $1; my $v = $2; $v =~ s/\s+#.*$// unless $v =~ /^["\x27]/;
+      if ($v =~ /^\[(.*)\]$/) { $f{$k} = [ map { s/^\s*["\x27]?|["\x27]?\s*$//gr } grep { /\S/ } split /,/, $1 ] }
+      elsif ($v eq "") { $f{$k} = [] } else { $v =~ s/^"(.*)"$/$1/; $v =~ s/^\x27(.*)\x27$/$1/; $f{$k} = $v } }
+    elsif (defined $k && ref $f{$k} eq "ARRAY" && $l =~ /^\s*-\s*(.*?)\s*$/) { push @{$f{$k}}, ($1 =~ s/^["\x27]|["\x27]$//gr) } }
+  return (\%f, $body) }
+sub list_of { my $v = shift; return () unless defined $v; return ref $v eq "ARRAY" ? @$v : ($v) }
+sub notes_under { my $d = B(shift); my @o; return @o unless -d $d; require File::Find;
+  File::Find::find({ no_chdir => 1, wanted => sub { if (-d $_ && m{/\.[^/]+$}) { $File::Find::prune = 1; return }
+    push @o, decode_utf8($_) if -f $_ && /\.md$/ && !m{/README\.md$}i } }, $d); return sort @o }
+'
+
+# ------------------------------------------------------------------------------------------------ init / vault / register
+cmd_init() {
+  [ $# -ge 1 ] || die "usage: kit-kb init <vault-dir>"
+  local v; mkdir -p "$1"; v="$(abs_dir "$1")" || die "cannot open $1"
+  mkdir -p "$CONF_DIR"
+  { [ -f "$CONF" ] && grep -v '^vault=' "$CONF" || true; echo "vault=$v"; } > "$CONF.tmp" && mv "$CONF.tmp" "$CONF"
+  VAULT="$v"
+  local t; mkdir -p "$VAULT/$INBOX"; for t in $TYPES; do mkdir -p "$VAULT/$KNOW/$(type_dir "$t")"; done
+  [ -f "$REDACT" ] || printf '%s\n' '# kit-kb redact list: one Perl regex per line (case-insensitive) — client / agency names, hosts, IPs.' \
+    '# Matches are masked in the harvest inbox and refused by kit-kb promote. Example:' '# \bACME(CORP)?\b' > "$REDACT"
+  info "vault: $VAULT (inbox: $INBOX/, knowledge: $KNOW/{lessons-learned,patterns,runbooks,harness}/)"
+  info "next: kit-kb register (in each project) · kit-kb schedule install · list client names in $REDACT"
+}
+cmd_vault() { [ -n "$VAULT" ] && [ -d "$VAULT" ] || exit 1; printf '%s\n' "$VAULT"; }
+
+cmd_register() {
+  local from_now=0 r
+  while [ $# -gt 0 ]; do case "$1" in --from-now) from_now=1; shift ;; *) break ;; esac; done
+  r="$(repo_root "${1:-.}")" || die "not a directory: ${1:-.}"
+  mkdir -p "$CONF_DIR"; touch "$REPOS"
+  if grep -qxF "$r" "$REPOS"; then info "already registered: $r"; else echo "$r" >> "$REPOS"; info "registered: $r"; fi
+  if [ $from_now -eq 1 ]; then harvest_repo "$r" mark >/dev/null; info "existing lessons/ADRs of $(basename "$r") marked as seen"; fi
+}
+cmd_unregister() {
+  local r; r="$(repo_root "${1:-.}")" || r="${1:-.}"
+  [ -f "$REPOS" ] && grep -vxF "$r" "$REPOS" > "$REPOS.tmp" || true
+  [ -f "$REPOS.tmp" ] && mv "$REPOS.tmp" "$REPOS"; info "unregistered: $r"
+}
+cmd_registered() { local r; r="$(repo_root "${1:-.}")" || exit 1; [ -f "$REPOS" ] && grep -qxF "$r" "$REPOS"; }
+
+# ------------------------------------------------------------------------------------------------ search
+cmd_search() {
+  local limit=5 paths=0 terms=""
+  while [ $# -gt 0 ]; do
+    case "$1" in --limit) limit="$2"; shift 2 ;; --paths) paths=1; shift ;; *) terms="$terms $1"; shift ;; esac
+  done
+  [ -n "${terms// /}" ] || die "usage: kit-kb search <tags|words> [--limit N] [--paths]"
+  need_vault
+  VAULT="$VAULT" KNOW="$KNOW" perl -CSA -e "$PERL_FM"'
+    use strict; use warnings; no warnings "utf8";
+    my ($limit, $paths, $q) = @ARGV; my $v = $V;
+    my @t = grep { length } map { lc s/^#|\\//gr } split /[\s,|\[\]"\x27]+/, $q;
+    my @hits;
+    for my $p (notes_under("$v/$K")) {
+      my ($f, $body) = fm(read_note($p)); next unless defined $body;
+      my @tags = map { lc s/^#//r } list_of($f->{tags});
+      my $title = $f->{title} // ($p =~ s{.*/|\.md$}{}gr); my $name = lc(($p =~ s{.*/}{}r) . " " . $title);
+      my $score = 0;
+      for my $t (@t) { my $hit = 0;
+        if (grep { $_ eq $t } @tags) { $score += 3; $hit = 1 } elsif (grep { index($_, $t) >= 0 } @tags) { $score += 2; $hit = 1 }
+        if (index($name, $t) >= 0) { $score += 2; $hit = 1 } elsif (!$hit && index(lc $body, $t) >= 0) { $score += 1 } }
+      next unless $score;
+      my $ver = $f->{last_verified} // $f->{updated} // $f->{created} // "";
+      push @hits, [$score, $ver, $p, $title, join(", ", @tags)];
+    }
+    @hits = sort { $b->[0] <=> $a->[0] || $b->[1] cmp $a->[1] || $a->[2] cmp $b->[2] } @hits;
+    splice @hits, $limit if @hits > $limit;
+    for my $h (@hits) {
+      if ($paths) { print "$h->[2]\n"; next }
+      my $rel = substr($h->[2], length($v) + 1);
+      printf "- %s — %s%s%s\n", $h->[3], $rel, ($h->[4] ? " · tags: $h->[4]" : ""), ($h->[1] ? " · verified: $h->[1]" : "");
+    }' "$limit" "$paths" "$terms"
+}
+
+# ------------------------------------------------------------------------------------------------ harvest
+# harvest_repo <repo> emit|mark|dry: print an inbox section (## repo + items) for lessons / accepted ADRs not seen yet.
+#   emit: their keys go to <seen>.pending — cmd_harvest adds them to <seen> only once the inbox is written (nothing lost)
+#   mark: their keys go straight to <seen> (register --from-now) · dry: nothing is recorded
+seen_file() { printf '%s/%s.seen' "$STATE_DIR" "$(repo_key "$1")"; }
+harvest_repo() {
+  local r="$1" mode="${2:-emit}" name sha seen
+  name="$(basename "$r")"; sha="$(git -C "$r" rev-parse --short HEAD 2>/dev/null || echo nogit)"
+  mkdir -p "$STATE_DIR"; seen="$(seen_file "$r")"; touch "$seen"; rm -f "$seen.pending"
+  perl -CSA -e "$PERL_SCREEN$PERL_FM"'
+    use strict; use warnings; no warnings "utf8"; use Digest::SHA qw(sha256_hex); use File::Glob qw(bsd_glob);
+    my ($r, $name, $sha, $seen, $redact, $mode, $hhmm) = @ARGV; load_redact($redact);
+    $name = mask($name);                                           # a repo can be named after its client
+    my %seen; if (open my $h, "<", $seen) { while (<$h>) { chomp; $seen{$_} = 1 } close $h }
+    my (@out, @new);
+    my $id = sub { sha256_hex(encode_utf8($_[0])) };
+    my $L = "$r/.agent/memory/LESSONS.md";
+    if (-f B($L)) {
+      my $s = read_note($L) // die "cannot read $L: $!\n";
+      $s =~ s/<!--.*?-->/"\n" x (() = $& =~ m{\n}g)/gse;     # drop comments, keep line numbers
+      my $n = 0;
+      for my $l (split /\n/, $s) { $n++; $l =~ s/\r$//; next unless $l =~ /^- \S/;
+        my $k = $id->("lesson\t" . ($l =~ s/\s+$//r)); next if $seen{$k}; push @new, $k;
+        my $src = "`$name\@$sha:.agent/memory/LESSONS.md:L$n`";
+        if (has_secret($l)) { push @out, "- [ ] \x{26a0} withheld: possible secret — read it in the repo · $src" }
+        else { push @out, "- [ ] " . mask(substr($l, 2)) . " · $src" } }
+    }
+    for my $a (sort map { decode_utf8($_) } bsd_glob(B("$r/docs/adr/") . "[0-9]*.md")) {
+      next if $a =~ m{/0000-};
+      my ($f) = fm(read_note($a) // next); my $st = lc($f->{status} // ""); next unless $st =~ /^accepted/;
+      my $b = $a =~ s{.*/}{}r; my $k = $id->("adr\t$b"); next if $seen{$k}; push @new, $k; $b = mask($b);
+      my $t = $f->{title} // $b; my $aid = $f->{id} // ($b =~ /^(\d+)/ ? "ADR-$1" : "ADR");
+      my $txt = "$aid: $t"; $txt = has_secret($txt) ? "$aid: \x{26a0} title withheld (possible secret)" : mask($txt);
+      push @out, "- [ ] $txt · accepted ADR · `$name\@$sha:docs/adr/$b`";
+    }
+    print "\n## $name \x{2014} $hhmm\n\n", map({ "$_\n" } @out) if @out;
+    if ($mode ne "dry" && @new) {
+      my $to = $mode eq "mark" ? ">>" : ">"; my $file = $mode eq "mark" ? $seen : "$seen.pending";
+      open my $h, $to, B($file) or die "cannot write $file: $!\n"; print $h "$_\n" for @new; close $h }
+  ' "$r" "$name" "$sha" "$seen" "$REDACT" "$mode" "$(date +%H:%M)"
+}
+
+take_lock() { # one harvest at a time; a lock left by a run that died (power loss, kill -9) is taken over
+  local lock="$STATE_DIR/harvest.lock" pid
+  if ! mkdir "$lock" 2>/dev/null; then
+    pid="$(cat "$lock/pid" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then die "another harvest is running (pid $pid)"; fi
+    warn "taking over the lock of a harvest that did not finish (pid ${pid:-unknown})"
+    rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null || true
+    mkdir "$lock" 2>/dev/null || die "cannot take $lock"
+  fi
+  echo $$ > "$lock/pid"
+  trap 'rm -f "$STATE_DIR/harvest.lock/pid"; rmdir "$STATE_DIR/harvest.lock" 2>/dev/null || true' EXIT
+}
+cmd_harvest() {
+  local dry=0 r out lines total=0 nrepo=0 failed=0 f day pend=() p
+  while [ $# -gt 0 ]; do case "$1" in --dry-run) dry=1; shift ;; *) die "usage: kit-kb harvest [--dry-run]" ;; esac; done
+  need_vault
+  [ -s "$REPOS" ] || die "no repo registered — run kit-kb register inside each project"
+  mkdir -p "$STATE_DIR"; take_lock
+  day="$(today)"; f="$VAULT/$INBOX/harvest-$day.md"; out=""
+  while IFS= read -r r || [ -n "$r" ]; do
+    r="${r%$'\r'}"; case "$r" in ''|'#'*) continue ;; esac
+    if ! ls "$r" >/dev/null 2>&1; then
+      warn "cannot read $r — moved/deleted? (kit-kb unregister '$r'). Under ~/Desktop, ~/Documents or iCloud a scheduled job needs Full Disk Access for /bin/bash"
+      failed=$((failed + 1)); continue
+    fi
+    lines="$(harvest_repo "$r" "$( [ $dry -eq 1 ] && echo dry || echo emit )")" || { warn "harvest of $r failed"; failed=$((failed + 1)); continue; }
+    [ -n "$lines" ] || continue
+    nrepo=$((nrepo + 1)); total=$((total + $(printf '%s\n' "$lines" | grep -c '^- \[')))
+    out="$out$lines
+"
+    [ -f "$(seen_file "$r").pending" ] && pend+=("$(seen_file "$r").pending")
+  done < "$REPOS"
+  if [ $total -eq 0 ]; then
+    info "nothing new to harvest"
+    [ $failed -eq 0 ] || die "$failed repo(s) could not be harvested — see the warnings above"
+    return 0
+  fi
+  if [ $dry -eq 1 ]; then printf '%s\n' "$out"; info "(dry run) $total item(s) from $nrepo repo(s) — nothing written"; return 0; fi
+  mkdir -p "$VAULT/$INBOX" || die "cannot create $VAULT/$INBOX — nothing recorded, the next harvest retries"
+  if [ ! -f "$f" ]; then
+    { cat > "$f" <<EOF
+---
+title: "Harvest $day"
+type: harvest
+created: $day
+tags:
+  - harvest
+---
+# Harvest $day
+
+Raw lessons and accepted ADRs collected by \`kit-kb harvest\` (no LLM). Not knowledge yet: distill them with the \`kit-kb\`
+playbook (\`/kit-kb\`). Tick an item (\`- [x]\`) once it is promoted, or judged not reusable outside its project.
+EOF
+    } 2>/dev/null || die "cannot write $f — nothing recorded, the next harvest retries"
+  fi
+  { printf '%s' "$out" >> "$f"; } 2>/dev/null || die "cannot write $f — nothing recorded, the next harvest retries"
+  for p in ${pend[@]+"${pend[@]}"}; do cat "$p" >> "${p%.pending}" && rm -f "$p"; done   # seen only once written
+  info "harvested $total item(s) from $nrepo repo(s) → ${f#"$VAULT"/}"
+  [ $failed -eq 0 ] || die "$failed repo(s) could not be harvested — see the warnings above"
+}
+cmd_redact_check() { perl -CSA -e "$PERL_SCREEN"' load_redact($ARGV[0]); print scalar(@REDACT), " redact pattern(s)\n"' "$REDACT"; }
+
+# ------------------------------------------------------------------------------------------------ promote / verify
+cmd_promote() {
+  local type="" title="" tags="" conf="" update=0 body_file="" srcs=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --type) type="$2"; shift 2 ;; --title) title="$2"; shift 2 ;; --tags) tags="$2"; shift 2 ;;
+      --source) srcs+=("$2"); shift 2 ;; --confidence) conf="$2"; shift 2 ;; --update) update=1; shift ;;
+      --body-file) body_file="$2"; shift 2 ;;
+      *) die "unknown argument: $1 (see kit-kb --help)" ;;
+    esac
+  done
+  type_dir "$type" >/dev/null || die "--type must be one of: $TYPES"
+  [ -n "$title" ] || die "--title is required"; [ -n "$tags" ] || die "--tags is required (technology / failure-mode tags, not client names)"
+  case "$conf" in ''|high|medium|low) ;; *) die "--confidence must be high, medium or low" ;; esac
+  need_vault
+  if [ ${#srcs[@]} -eq 0 ]; then
+    local r; r="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    [ -n "$r" ] || die "--source is required outside a repo (e.g. repo@sha:path)"
+    srcs=("$(basename "$r")@$(git -C "$r" rev-parse --short HEAD 2>/dev/null || echo nogit)")
+  fi
+  local tmp rc=0; tmp="$(mktemp)"
+  if [ -n "$body_file" ]; then cat "$body_file" > "$tmp" 2>/dev/null || { rm -f "$tmp"; die "cannot read $body_file"; }
+  elif [ -t 0 ]; then rm -f "$tmp"; die "give the note body with --body-file <file> or on stdin"
+  else cat > "$tmp"; fi
+  grep -q '[^[:space:]]' "$tmp" || { rm -f "$tmp"; die "the note body is empty"; }
+  VAULT="$VAULT" KNOW="$KNOW" perl -CSA -e "$PERL_SCREEN$PERL_FM"'
+    use strict; use warnings; no warnings "utf8"; use Unicode::Normalize qw(NFD);
+    my ($type, $dir, $title, $tags, $conf, $update, $bodyf, $redact, $today, @src) = @ARGV; load_redact($redact);
+    my $body = read_note($bodyf) // die "cannot read body\n";
+    my $all = join "\n", $title, $tags, @src, $body;
+    if (has_secret($all)) { print STDERR "refused: the note looks like it contains a secret — remove it (never bypass)\n"; exit 3 }
+    if (defined(my $h = redact_hit($all))) { print STDERR "refused: \"$h\" is on the redact list — write the lesson in generic terms (technology, failure mode), not client names\n"; exit 3 }
+    my $slug = lc NFD($title =~ s/[\x{0111}\x{0110}]/d/gr); $slug =~ s/\p{Mn}//g; $slug =~ s/[^a-z0-9]+/-/g; $slug =~ s/^-+|-+$//g;
+    $slug = substr($slug, 0, 80) =~ s/-+$//r; die "title gives an empty file name\n" unless length $slug;
+    my $p = "$V/$K/$dir/$slug.md";
+    my ($created, @sources, @old_tags, @keep) = ($today);
+    if (-f B($p)) {
+      unless ($update) { print STDERR "exists: $K/$dir/$slug.md — add --update to revise it, or choose another title\n"; exit 4 }
+      my $old = read_note($p); my ($f) = fm($old);
+      $created = $f->{created} // $today; @sources = list_of($f->{source}); @old_tags = list_of($f->{tags});
+      $conf = $f->{confidence} if $conf eq "" && ($f->{confidence} // "") =~ /^(high|medium|low)$/;
+      # keys kit-kb does not manage (aliases, related, cssclasses…) are kept as they are
+      my %own = map { $_ => 1 } qw(title type tags source confidence created updated last_verified); my $k = 0;
+      if ($old =~ /\A---\r?\n(.*?)\r?\n---/s) { for my $l (split /\r?\n/, $1) {
+        if ($l =~ /^([A-Za-z_][\w-]*):/) { $k = !$own{$1} } push @keep, "$l\n" if $k } }
+    }
+    $conf = "medium" if $conf eq "";
+    my %u; @sources = grep { length && !$u{$_}++ } (@sources, @src);
+    # Obsidian tags: letters, digits, _ - / only (anything else would also break the YAML), not only digits
+    my %t; my @tags = grep { length && /\D/ && !$t{$_}++ } map { lc(s/^\s+|\s+$//gr =~ s/^#//r =~ s/\s+/-/gr) =~ s{[^\p{L}\p{N}_/-]+}{}gr =~ s/^-+|-+$//gr }
+      @old_tags, split /[,|\[\]"\x27]+/, $tags;
+    unless (@tags) { print STDERR "no usable tag in --tags (letters, digits, _ - / only)\n"; exit 2 }
+    my $q = sub { my $s = shift; $s =~ s/\\/\\\\/g; $s =~ s/"/\\"/g; "\"$s\"" };
+    $body =~ s/\A(?:---\r?\n.*?\r?\n---\r?\n)?\s*//s;                       # a pasted frontmatter is replaced
+    $body = "# $title\n\n$body" unless $body =~ /\A# /;
+    $body =~ s/\s*\z/\n/;
+    my $fmt = join "", "---\n", "title: ", $q->($title), "\n", "type: $type\n", "tags:\n", (map { "  - $_\n" } @tags),
+      "source:\n", (map { "  - " . $q->($_) . "\n" } @sources), "confidence: $conf\n", "created: $created\n", "updated: $today\n",
+      "last_verified: $today\n", @keep, "---\n";
+    require File::Path; File::Path::make_path(B("$V/$K/$dir"));
+    open my $o, ">:encoding(UTF-8)", B("$p.tmp") or die "cannot write $p: $!\n"; print $o $fmt, $body; close $o or die "cannot write $p: $!\n";
+    rename B("$p.tmp"), B($p) or die "cannot write $p: $!\n";
+    print "$K/$dir/$slug.md\n";
+  ' "$type" "$(type_dir "$type")" "$title" "$tags" "$conf" "$update" "$tmp" "$REDACT" "$(today)" "${srcs[@]}" || rc=$?
+  rm -f "$tmp"; return $rc
+}
+
+cmd_verify() {
+  [ $# -ge 1 ] || die "usage: kit-kb verify <note>"; need_vault
+  local p; p="$(note_path "$1")"; [ -f "$p" ] || die "note not found: $1"
+  KB_TODAY="$(today)" perl -i -0pe 'BEGIN { $::d = $ENV{KB_TODAY} }
+    if (/\A(---\r?\n.*?\r?\n)(---)/s) { my ($h, $e) = ($1, $2); my $n = length($h) + length($e);
+      $h =~ s/^last_verified:.*$/last_verified: $::d/m or $h .= "last_verified: $::d\n"; substr($_, 0, $n) = $h . $e }
+    else { $_ = "---\nlast_verified: $::d\n---\n$_" }' "$p"
+  info "verified today: ${p#"$VAULT"/}"
+}
+
+# ------------------------------------------------------------------------------------------------ lint / stale
+lint_or_stale() { # lint_or_stale lint|stale <days> [note…]
+  local mode="$1" days="$2"; shift 2
+  VAULT="$VAULT" KNOW="$KNOW" perl -CSA -e "$PERL_FM"'
+    use strict; use warnings; no warnings "utf8"; use Time::Local qw(timegm);
+    my ($mode, $days, @notes) = @ARGV; @notes = notes_under("$V/$K") unless @notes;
+    my %types = map { $_ => 1 } qw(lesson pattern runbook harness moc);
+    my ($bad, @stale) = (0);
+    for my $p (@notes) {
+      my $rel = index($p, "$V/") == 0 ? substr($p, length($V) + 1) : $p;
+      my $s = read_note($p); unless (defined $s) { print "$rel: cannot read\n"; $bad++; next }
+      my ($f) = fm($s);
+      if ($mode eq "lint") {
+        my @e;
+        push @e, "no frontmatter" unless %$f;
+        if (%$f) {
+          push @e, "missing title" unless defined $f->{title} && length $f->{title};
+          push @e, "missing type" unless defined $f->{type};
+          push @e, "type \"$f->{type}\" is not one of lesson, pattern, runbook, harness" if defined $f->{type} && !ref $f->{type} && !$types{$f->{type}};
+          push @e, "missing tags" unless list_of($f->{tags});
+          push @e, "missing source (repo\@sha:path or source_project)" unless list_of($f->{source}) || list_of($f->{source_project});
+          push @e, "missing last_verified (or updated)" unless $f->{last_verified} || $f->{updated};
+        }
+        if (@e) { $bad++; print "$rel: ", join("; ", @e), "\n" }
+      } else {
+        next if ($f->{type} // "") eq "moc";
+        my $d = $f->{last_verified} // $f->{updated} // $f->{created} // "";
+        my $age = ($d =~ /^(\d{4})-(\d\d)-(\d\d)/) ? int((time - timegm(0, 0, 0, $3, $2 - 1, $1)) / 86400) : undef;
+        push @stale, [$age // 1e9, $rel, $d] if !defined $age || $age >= $days;
+      }
+    }
+    if ($mode eq "lint") { print scalar(@notes), " note(s) checked, $bad with problems\n"; exit($bad ? 1 : 0) }
+    printf "- %s — %s\n", $_->[1], ($_->[2] ? "last verified $_->[2] ($_->[0] days)" : "never verified") for sort { $b->[0] <=> $a->[0] } @stale;
+  ' "$mode" "$days" "$@"
+}
+cmd_lint() {
+  need_vault; local a=() n
+  for n in "$@"; do a+=("$(note_path "$n")"); done
+  lint_or_stale lint 0 ${a[@]+"${a[@]}"}
+}
+cmd_stale() {
+  local days=180
+  while [ $# -gt 0 ]; do case "$1" in --days) days="$2"; shift 2 ;; *) die "usage: kit-kb stale [--days N]" ;; esac; done
+  need_vault; lint_or_stale stale "$days"
+}
+
+# ------------------------------------------------------------------------------------------------ schedule
+scheduler() { if [ -n "${KIT_KB_SCHEDULER:-}" ]; then echo "$KIT_KB_SCHEDULER"; elif [ "$(uname -s)" = Darwin ]; then echo launchd; else echo cron; fi; }
+plist_path() { echo "${KIT_KB_LAUNCHD_DIR:-$HOME/Library/LaunchAgents}/$LABEL.plist"; }
+xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+cq() { printf "'%s'" "$(printf '%s' "$1" | sed -e "s/'/'\\\\''/g" -e 's/%/\\%/g')"; }   # crontab: single-quoted, % escaped
+cmd_schedule() {
+  local sub="${1:-status}"; shift || true
+  local at="02:30" copy="$DATA_DIR/kit-kb" pl; pl="$(plist_path)"
+  case "$sub" in
+    install)
+      while [ $# -gt 0 ]; do case "$1" in --at) at="$2"; shift 2 ;; *) die "usage: kit-kb schedule install [--at HH:MM]" ;; esac; done
+      [[ "$at" =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]] || die "--at wants HH:MM (24h)"
+      local hh=$((10#${at%%:*})) mm=$((10#${at##*:}))
+      need_vault; [ -s "$REPOS" ] || warn "no repo registered yet — run kit-kb register in each project"
+      # the job runs a copy: it must not depend on one project staying where it is
+      mkdir -p "$DATA_DIR" "$STATE_DIR"; cp "$SELF" "$copy.tmp" && chmod +x "$copy.tmp" && mv "$copy.tmp" "$copy"
+      # the job must use the config and state THIS shell resolved (XDG_* or KIT_KB_* may not be set under launchd / cron)
+      local envs="" k v
+      for k in KIT_KB_CONFIG_DIR KIT_KB_STATE_DIR KIT_OBSIDIAN_VAULT; do
+        case $k in KIT_KB_CONFIG_DIR) v="$CONF_DIR" ;; KIT_KB_STATE_DIR) v="$STATE_DIR" ;; *) v="${KIT_OBSIDIAN_VAULT:-}" ;; esac
+        [ -n "$v" ] && envs="$envs    <key>$k</key><string>$(xml "$v")</string>
+"
+      done
+      if [ "$(scheduler)" = launchd ]; then
+        mkdir -p "$(dirname "$pl")"
+        cat > "$pl" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>$(xml "$copy")</string><string>harvest</string></array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>$hh</integer><key>Minute</key><integer>$mm</integer></dict>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+$envs  </dict>
+  <key>StandardOutPath</key><string>$(xml "$STATE_DIR/harvest.log")</string>
+  <key>StandardErrorPath</key><string>$(xml "$STATE_DIR/harvest.log")</string>
+</dict>
+</plist>
+EOF
+        if [ -z "${KIT_KB_NO_LAUNCHCTL:-}" ]; then
+          launchctl bootout "gui/$(id -u)" "$pl" >/dev/null 2>&1 || true
+          launchctl bootstrap "gui/$(id -u)" "$pl" || die "launchctl bootstrap failed — see: launchctl print gui/$(id -u)/$LABEL"
+        fi
+        info "nightly harvest at $at (launchd; a missed run happens when the Mac wakes) — log: $STATE_DIR/harvest.log"
+        info "repos or vault under ~/Desktop, ~/Documents or iCloud? Give /bin/bash Full Disk Access, or the job cannot read them"
+      else
+        local envp="KIT_KB_CONFIG_DIR=$(cq "$CONF_DIR") KIT_KB_STATE_DIR=$(cq "$STATE_DIR") "
+        [ -n "${KIT_OBSIDIAN_VAULT:-}" ] && envp="${envp}KIT_OBSIDIAN_VAULT=$(cq "$KIT_OBSIDIAN_VAULT") "
+        info "add this line with 'crontab -e' (cron does not catch up a run missed while the machine was off):"
+        printf '%s %s * * * %s/bin/bash %s harvest >> %s 2>&1\n' "$mm" "$hh" "$envp" "$(cq "$copy")" "$(cq "$STATE_DIR/harvest.log")"
+      fi
+      info "after a kit upgrade, run kit-kb schedule install again (the job runs the copy at $copy)" ;;
+    remove)
+      if [ -f "$pl" ]; then
+        [ -n "${KIT_KB_NO_LAUNCHCTL:-}" ] || launchctl bootout "gui/$(id -u)" "$pl" >/dev/null 2>&1 || true
+        rm -f "$pl"
+      fi
+      rm -f "$copy"; info "nightly harvest removed"
+      [ "$(scheduler)" = launchd ] || info "also delete its line with: crontab -e" ;;
+    status)
+      if [ ! -f "$copy" ]; then echo "not scheduled (kit-kb schedule install)"; return 1; fi
+      if [ "$(scheduler)" = launchd ] && [ ! -f "$pl" ]; then echo "copy present but no launchd job — run kit-kb schedule install"; return 1; fi
+      if ! cmp -s "$copy" "$SELF"; then echo "scheduled, but the job runs an older kit-kb — run kit-kb schedule install"; return 2; fi
+      echo "scheduled ($(scheduler)) — log: $STATE_DIR/harvest.log" ;;
+    *) die "usage: kit-kb schedule install [--at HH:MM] | remove | status" ;;
+  esac
+}
+
+# ------------------------------------------------------------------------------------------------ status
+cmd_status() {
+  if [ -z "$VAULT" ]; then echo "vault: not configured (kit-kb init <vault-dir>)"; return 0; fi
+  [ -d "$VAULT" ] && echo "vault: $VAULT" || echo "vault: $VAULT (MISSING)"
+  local r n=0
+  if [ -s "$REPOS" ]; then
+    echo "repos:"
+    while IFS= read -r r || [ -n "$r" ]; do
+      case "$r" in ''|'#'*) continue ;; esac; n=$((n + 1))
+      if ls "$r" >/dev/null 2>&1; then echo "  ✓ $r"; else echo "  ✗ $r (cannot read)"; fi
+    done < "$REPOS"
+  else echo "repos: none registered (kit-kb register)"; fi
+  [ -d "$VAULT" ] || return 0
+  local open notes stale
+  open="$(cat "$VAULT/$INBOX"/harvest-*.md 2>/dev/null | grep -c '^- \[ \]' || true)"
+  notes="$(VAULT="$VAULT" KNOW="$KNOW" perl -e "$PERL_FM"' print scalar(() = notes_under("$V/$K"))')"
+  stale="$(lint_or_stale stale 180 | grep -c . || true)"
+  echo "inbox: ${open:-0} item(s) to distill (/kit-kb) · knowledge: $notes note(s), $stale not verified for 180 days"
+  echo "schedule: $(cmd_schedule status || true)"
+  echo "redact: $(cmd_redact_check 2>&1 || true)"
+}
+
+usage() { sed -n '2,24p' "$SELF" | sed 's/^# \{0,1\}//'; }
+case "${1:-}" in
+  init) shift; cmd_init "$@" ;;
+  vault) cmd_vault ;;
+  status) cmd_status ;;
+  register) shift; cmd_register "$@" ;;
+  unregister) shift; cmd_unregister "$@" ;;
+  registered) shift; cmd_registered "$@" ;;
+  search) shift; cmd_search "$@" ;;
+  harvest) shift; cmd_harvest "$@" ;;
+  redact-check) cmd_redact_check ;;
+  promote) shift; cmd_promote "$@" ;;
+  verify) shift; cmd_verify "$@" ;;
+  lint) shift; cmd_lint "$@" ;;
+  stale) shift; cmd_stale "$@" ;;
+  schedule) shift; cmd_schedule "$@" ;;
+  -h|--help|help|"") usage ;;
+  *) die "unknown command '$1' (kit-kb --help)" ;;
+esac

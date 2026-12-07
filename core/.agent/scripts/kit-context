@@ -62,6 +62,13 @@ if [ -n "$query_tags" ] && [ -n "$lessons_clean" ]; then
     echo "No specific lessons recorded for [$topic]."
   fi
 fi
+# plugins add knowledge for the same tags (e.g. obsidian: notes from other projects); not in the session-start brief
+# unless a topic was asked for, so the brief stays small
+if [ -n "$query_tags" ] && { [ $brief -eq 0 ] || [ -n "$topic" ]; }; then
+  for p in "$KIT_DIR"/plugins/*/context.sh; do
+    [ -f "$p" ] && ( source "$p" topic "$query_tags" "$display_tags" ) || true
+  done
+fi
 
 n_lessons="$(printf '%s\n' "$lessons_clean" | grep -c '^- ' || true)"
 if [ "${n_lessons:-0}" -gt 60 ]; then
