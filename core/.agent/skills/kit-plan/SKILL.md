@@ -28,7 +28,11 @@ Split by **vertical slices** (a cohesive slice through all layers: DB + logic + 
 | **M** | 150–350 lines | **SWEET SPOT**: 1 complete vertical feature / endpoint | Single session; use **internal checkpoints** (`kit-task checkpoint`) at each green step; finish once |
 | **L** | > 350 lines | **TOO BIG**: spans multiple aggregates or screens | **Split** into smaller vertical slices (e.g. read flow vs write flow) before coding |
 
-Create tasks: `.agent/scripts/kit-task new "<group title>" --type feature --priority P1|P2|P3` (with `--change <name>` when using a spec plugin), set `depends_on`, and copy clear Given/When/Then ACs into each task.
+Create tasks: `.agent/scripts/kit-task new "<group title>" --type feature --priority P1|P2|P3 --size S|M` (with `--change <name>` when using a spec plugin), set `depends_on`, and copy clear Given/When/Then ACs into each task.
+The size is enforced: `kit-task start` refuses `size: L`, and the Claude Code Stop hook stops a task once it passes its budget
+(`size_loc_s` / `size_loc_m` changed lines in `.agent/project.yaml`; lock files, data files and docs are not counted).
+Example — a new data source is not one task: engine + raw/Bronze load · cleaning/Silver + data-quality tests · marts/Gold +
+serving, each one size-M task with its own ACs, depending on the previous one.
 Order: foundations (schema, contracts, skeleton) → features → hardening (security, performance, observability).
 
 ### Parallel Execution (Boost Velocity)

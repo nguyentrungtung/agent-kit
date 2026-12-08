@@ -2,6 +2,7 @@
 # kit-task — task lifecycle with gitflow branches, checkpoints and safe rollback
 #
 #   kit-task new "<title>" [--type feature|bugfix|hotfix|refactor|chore|docs|test|ci|perf] [--priority P1|P2|P3] [--change <id>]
+#                                     [--size S|M|L]  S ≤ 150 changed lines · M one vertical slice (default) · L must be split (kit-plan)
 #                                     gitflow: hotfix branches from main, every other type from develop (fix = bugfix, bug = bugfix)
 #   kit-task verify [TASK-ID]         check the workflow gates (source, clarify checklist, solution, tests, result, AC,
 #                                     assumptions, traceability, living docs, change). CI runs it on every task PR.
@@ -11,12 +12,15 @@
 #   kit-task cleanup <TASK-ID>        remove the task's worktree (refuses if it has uncommitted work)
 #   kit-task sync [TASK-ID|--all]     create/update issues (GitHub via gh, GitLab via API token) from task files (labels, close when done)
 #   kit-task pull <issue#>            create a task file from an issue   (the old names sync-gh / pull-gh still work)
-#   kit-task checkpoint "<msg>"       commit all work + tag kit/<id>/cp-N  (a restore point)
+#   kit-task plan-ok [TASK-ID] [--by "<name>"]  a HUMAN approves the plan (§1–§4) — code edits before it ask (size M, template 3)
+#   kit-task plan-check <path>        may code be edited at <path> now? (the PreToolUse hook asks; exit 1 + what is missing)
+#   kit-task size                     changed lines since the last restore point / since base, against the task's size budget
+#   kit-task checkpoint "<msg>"       commit all work + tag kit/<id>/cp-N  (a restore point; never pushed by a --local install)
 #   kit-task review "<summary>"       record the code review in the Progress log (verify needs it), e.g.
 #                                     "BLOCKER 0 · MAJOR 1 fixed · MINOR 2 → TASK-031 — by code-reviewer"
 #   kit-task rollback [--to base|cp-N] reset current task branch to a restore point (backup branch kept)
 #   kit-task points                   list restore points of the current task
-#   kit-task finish                   run checks, push, open PR to develop (or main for hotfix)
+#   kit-task finish                   run checks, push, open PR to develop (or main for hotfix); --local install: no push, no PR
 #   kit-task merged <TASK-ID>         after the PR is merged: tag the merge commit (enables revert)
 #   kit-task revert <TASK-ID>         undo a merged task: create revert branch + PR
 #   kit-task abandon                  drop the current task branch (backup branch kept)
@@ -94,15 +98,16 @@ sync_done() {
 }
 
 cmd_new() {
-  local title="" type=feature prio=P2 change="" tags="[]"
+  local title="" type=feature prio=P2 change="" tags="[]" size=M
   while [ $# -gt 0 ]; do case "$1" in
     --type) type="$2"; [ "$type" = bug ] && type=bugfix; shift 2 ;; --priority) prio="$2"; shift 2 ;; --change) change="$2"; shift 2 ;; --tags) tags="$2"; shift 2 ;;
+    --size) size="$(printf '%s' "${2:-}" | tr '[:lower:]' '[:upper:]')"; case "$size" in S|M|L) ;; *) die "--size must be S, M or L" ;; esac; shift 2 ;;
     --) shift; title="${title:+$title }$*"; break ;;
     -h|--help) title=""; break ;;
     --?*|-[A-Za-z]*) die "kit-task new: unknown option '$1' (a title starting with '-': put -- before it)" ;;
     *) title="${title:+$title }$1"; shift ;;
   esac; done
-  [ -n "$title" ] || die 'usage: kit-task new "<title>" [--type feature] [--priority P2] [--change <id>] [--tags <tags>]   (title starting with "-": put -- before it)'
+  [ -n "$title" ] || die 'usage: kit-task new "<title>" [--type feature] [--priority P2] [--size S|M|L] [--change <id>] [--tags <tags>]   (title starting with "-": put -- before it)'
   run_task_plugins new_check "" "" "$change"
   local last n id f
   last="$(task_names_all | xargs -n1 basename 2>/dev/null | grep -oE '^TASK-[0-9]+' | sed 's/TASK-//' | sort -n | tail -n1 || true)"
@@ -110,7 +115,7 @@ cmd_new() {
   f="$KIT_TASKS/$id-$(slugify "$title").md"
   local t_esc; t_esc="$(printf '%s' "$title" | sed 's/[\/&|]/\\&/g')"
   case "$tags" in \[*\]) ;; *) tags="[$tags]" ;; esac
-  sed -e "s/{{ID}}/$id/g" -e "s/{{TITLE}}/$t_esc/g" -e "s/{{TYPE}}/$type/g" -e "s/{{PRIORITY}}/$prio/g" -e "s/{{DATE}}/$(today)/g" -e "s/{{CHANGE}}/$change/g" -e "s/{{TAGS}}/$tags/g" \
+  sed -e "s/{{ID}}/$id/g" -e "s/{{TITLE}}/$t_esc/g" -e "s/{{TYPE}}/$type/g" -e "s/{{PRIORITY}}/$prio/g" -e "s/{{DATE}}/$(today)/g" -e "s/{{CHANGE}}/$change/g" -e "s/{{TAGS}}/$tags/g" -e "s/{{SIZE}}/$size/g" \
     "$KIT_TASKS/_TEMPLATE.md" > "$f"
   # a project that customised _TEMPLATE.md before 0.11 keeps its file on upgrade — new tasks still get the 0.11 gates
   if ! grep -q '^template:' "$f"; then
@@ -150,6 +155,12 @@ cmd_start() {
   type="$(fm_get "$f" type)"; type="${type:-feature}"
   base="$(base_for_type "$type")"
   require_project_context "$type"
+  if [ "$(tpl_of "$f")" -ge 3 ] && [ "$(size_of "$f")" = L ]; then
+    audit_event gate_blocked gate=size task="$id" size=L
+    die "$(printf '%s
+  %s' "$id is size L — too big for one task: one agent, one session, one reviewable diff." \
+      "Split it with the kit-plan playbook into size-M tasks (vertical slices), or set 'size: M' if it really is one slice.")"
+  fi
   git show-ref --verify -q "refs/heads/$base" || die "base branch '$base' missing (run install or: git branch $base $(main_branch))"
   if [ $wt -eq 1 ]; then start_worktree "$id" "$f" "$type" "$base"; return; fi
   require_clean_code
@@ -343,6 +354,143 @@ code_fingerprint() { # content hash of every code file in the working tree (docs
   paste -d' ' <(printf '%s\n' "$list" | git hash-object --stdin-paths) <(printf '%s\n' "$list") | git hash-object --stdin | cut -c1-12
 }
 
+# ---- plan gate & size gate (template 3) ----------------------------------------------------------------------------------
+# template: 3 (kit ≥ 0.25): size S|M|L, §3 in sub-sections, ACs in When/Then form, and a human approves the plan before code.
+# Earlier task files keep their rules: the hooks only ask them for what verify would have asked at the end anyway.
+TEST_RE='(^|/)(tests?|__tests__|spec|specs|e2e)/|\.(test|spec)\.[a-z]+$|_test\.[a-z]+$|(^|/)test_[^/]*\.py$'
+tpl_of() { # tpl_of <task file> → template version (a file with no 'template:' that was not created before 0.11 counts as 2)
+  local t; t="$(fm_get "$1" template)"; t="${t%%[^0-9]*}"; t="${t:-1}"
+  if [ "$t" -lt 2 ] && ! task_predates_upgrade "$1"; then t=2; fi
+  printf '%s' "$t"
+}
+size_of() { # size_of <task file> → S | M | L (template < 3 and anything unreadable: M)
+  local s; s="$(fm_get "$1" size | sed -E 's/[[:space:]]*#.*$//' | tr -d ' \r"' | tr '[:lower:]' '[:upper:]')"
+  case "$s" in S|M|L) printf '%s' "$s" ;; *) printf M ;; esac
+}
+feature_like() { case "$1" in feature|feat|bugfix|fix|hotfix|refactor) return 0 ;; esac; return 1; }
+NOT_CODE_RE="$PLANNING_RE"'|\.md$|^\.(agent|agents|claude|gemini|codex)/|(^|/)\.git(ignore|attributes|keep)$'
+is_code_path() { # is_code_path <repo-relative path> — what the plan and size gates count: not planning docs, notes or agent config
+  [ -n "$1" ] && ! [[ $1 =~ $NOT_CODE_RE ]]   # [[ =~ ]], not printf | grep -q: under pipefail a SIGPIPE'd printf reads as "no match"
+}
+subsection_body() { # subsection_body <file> <## heading-regex> <### heading-regex> → meaningful lines under that ### heading
+  perl -0pe 's/<!--.*?-->//gs' "$1" | awk -v h="$2" -v s="$3" '/^## /{ins = ($0 ~ h); sub_in = 0; next} ins && /^### /{sub_in = ($0 ~ s); next} ins && sub_in' \
+    | grep -vE '^[[:space:]]*$' || true
+}
+S3_PARTS="Approach|Alternatives considered|Touches|Risks|Slices"
+s3_missing() { # s3_missing <file> <size> <type> → the §3 sub-sections that are empty (size S, docs/chore/…: Approach only)
+  local part parts="$S3_PARTS" miss=""
+  { [ "$2" = S ] || ! feature_like "${3:-feature}"; } && parts="Approach"
+  local IFS='|'
+  for part in $parts; do [ -n "$(subsection_body "$1" '^## 3\. Solution' "^### $part")" ] || miss="$miss${miss:+, }$part"; done
+  printf '%s' "$miss"
+}
+s2_open() { # s2_open <file> → "<open boxes> <unanswered question numbers…>"
+  local s2 open unanswered
+  s2="$(section_body "$1" '^## 2\. Clarifications')"
+  open="$(printf '%s\n' "$s2" | grep -cE '^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[[[:space:]]\]' || true)"
+  unanswered="$(printf '%s\n' "$s2" | sed 's/\\|/¦/g' | awk -F'|' '/^\|[[:space:]]*[0-9]+[[:space:]]*\|/ { q=$3; a=$4; gsub(/[[:space:]]/,"",q); gsub(/[[:space:]]/,"",a); n=$2; gsub(/[[:space:]]/,"",n); if (q!="" && a=="") printf " #%s", n }')"
+  printf '%s%s' "${open:-0}" "$unanswered"
+}
+ac_problems() { # ac_problems <file> → "none" when there is no real AC, else the AC ids that do not say When … Then …
+  local ac; ac="$(section_body "$1" '^## Acceptance criteria')"
+  printf '%s\n' "$ac" | perl -ne '
+    next unless /^\s*-\s+\[.\]\s+(AC[0-9]+)\b(.*)$/; my ($id, $t) = ($1, $2);
+    (my $bare = $t) =~ s/(?<![A-Za-z])(Given|When|Then)(?![A-Za-z])|…|\.\.\.|—|–|[:\-\s]//gi;
+    next if $bare eq "";                                   # the template placeholder "AC1 — Given … When … Then …"
+    $real++;
+    # bytes, not characters: \b next to "ì" never matches, so the words are bounded by "no ASCII letter" instead
+    push @bad, $id unless $t =~ /(?<![A-Za-z])(When|Khi)(?![A-Za-z])/i && $t =~ /(?<![A-Za-z])(Then(?![A-Za-z])|Thì)/i;
+    END { print "none" unless $real; print join(" ", @bad) if $real && @bad }'
+}
+plan_approval_needed() { # plan_approval_needed <file> <type> <size> <tpl>
+  [ "$4" -ge 3 ] && [ "$3" != S ] && feature_like "$2" && [ "$(cfg require_plan_approval true)" = true ]
+}
+plan_problems() { # plan_problems <file> <id> <code|test|approve> → one line per thing the plan still lacks (empty = ready)
+  local f="$1" id="$2" mode="$3" type size tpl open nums miss acp
+  type="$(fm_get "$f" type)"; type="${type:-feature}"; size="$(size_of "$f")"; tpl="$(tpl_of "$f")"
+  [ -n "$(section_body "$f" '^## 1\. Understand')" ] || echo "§1 Understand is empty — the problem in your own words, its source, what you read or measured"
+  if [ "$tpl" -ge 2 ]; then
+    open="$(s2_open "$f")"; nums="${open#* }"; [ "$nums" = "$open" ] && nums=""; open="${open%% *}"
+    [ "$open" -eq 0 ] || echo "§2 Clarifications: $open checklist item(s) not ticked — walk every one (n/a: <why> when it does not apply)"
+    [ -z "$nums" ] || echo "§2 questions without an answer:$nums — ask the human and wait; never guess a business fact"
+  fi
+  if [ "$tpl" -ge 3 ]; then
+    miss="$(s3_missing "$f" "$size" "$type")"
+    [ -z "$miss" ] || echo "§3 Solution: empty sub-section(s): $miss"
+  else
+    [ -n "$(section_body "$f" '^## 3\. Solution')" ] || echo "§3 Solution is empty — approach, alternatives, files touched"
+  fi
+  acp="$(ac_problems "$f")"
+  if [ "$acp" = none ]; then echo "Acceptance criteria: none written yet — the behaviour, before the code"
+  elif [ -n "$acp" ] && [ "$tpl" -ge 3 ]; then echo "Acceptance criteria not in When … Then … form: $acp"; fi
+  if feature_like "$type" && [ "$mode" != test ] && { [ "$tpl" -lt 3 ] || [ "$size" != S ]; } && [ ! -f "$KIT_ROOT/docs/qa/$id.md" ]; then
+    echo "no test plan docs/qa/$id.md — .agent/scripts/kit-new testplan $id (tests are written and seen failing first)"
+  fi
+  if [ "$mode" != approve ] && plan_approval_needed "$f" "$type" "$size" "$tpl" && [ -z "$(fm_get "$f" plan_approved)" ]; then
+    echo "plan not approved yet — STOP, show the human §1–§4 and ask them to run: .agent/scripts/kit-task plan-ok $id"
+  fi
+  return 0
+}
+
+cmd_plan_check() { # plan-check <repo-relative path> — used by the PreToolUse hook: may code be edited at <path> now? exit 1 + reasons = not yet
+  local rel="${1:-}"; rel="${rel#./}"
+  is_code_path "$rel" || return 0
+  local br id f mode=code p; br="$(current_branch)"; id="$(task_from_branch)"
+  if [ -z "$id" ] || is_protected "$br"; then
+    echo "no task: '$rel' is code and '$br' is not a task branch — .agent/scripts/kit-task new \"<title>\" then kit-task start TASK-NNN"
+    return 1
+  fi
+  f="$(task_file "$id")"; [ -f "$f" ] || { echo "task file for $id not found in .agent/tasks"; return 1; }
+  [[ $rel =~ $TEST_RE ]] && mode=test
+  p="$(plan_problems "$f" "$id" "$mode")"
+  [ -z "$p" ] && return 0
+  printf '%s\n' "$p"; return 1
+}
+
+cmd_plan_ok() { # plan-ok [TASK-ID] [--by "<name>"] — a HUMAN approves the plan (§1–§4) before code is written
+  local id="" by=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --by) [ $# -ge 2 ] || die "--by requires a name"; by="$2"; shift 2 ;;
+    -*) die "kit-task plan-ok: unknown option '$1'" ;;
+    *) id="$1"; shift ;;
+  esac; done
+  [ -n "$id" ] || id="$(require_task_branch)"
+  local f p; f="$(task_file "$id")"; [ -f "$f" ] || die "task file for $id not found"
+  p="$(plan_problems "$f" "$id" approve)"
+  [ -z "$p" ] || die "$(printf 'the plan of %s is not complete — nothing to approve yet:\n%s' "$id" "$(printf '%s\n' "$p" | sed 's/^/  - /')")"
+  [ -n "$by" ] || by="$(git config user.name 2>/dev/null || true)"; [ -n "$by" ] || by="${USER:-human}"
+  fm_set "$f" plan_approved "$by $(now)"
+  log_progress "$f" "Plan approved by $by"
+  audit_event task action=plan_ok task="$id" by="$by"
+  info "$id: plan approved by $by — tests first, then code"
+}
+
+loc_since() { # loc_since <commit> → changed lines (added + removed) in code files between <commit> and the working tree
+  local ref="$1" ex; ex="$(cfg size_exclude_regex '(^|/)(vendor|node_modules|dist|build|target)/|\.(lock|csv|tsv|snap|svg|min\.js|min\.css)$|-lock\.json$|(^|/)go\.sum$')"
+  { git -c core.quotePath=false diff --numstat "$ref" -- 2>/dev/null | awk -F'\t' '$1 != "-" {print $1 + $2 "\t" $3}'
+    git -c core.quotePath=false ls-files -o --exclude-standard | while IFS= read -r p; do
+      [ -f "$p" ] && grep -Iq . "$p" 2>/dev/null && printf '%s\t%s\n' "$(wc -l < "$p" | tr -d ' ')" "$p"; done
+  } | while IFS="$(printf '\t')" read -r n p; do
+      is_code_path "$p" || continue
+      [ -n "$ex" ] && [[ $p =~ $ex ]] && continue
+      printf '%s\n' "$n"
+    done | awk '{s += $1} END {print s + 0}'
+}
+size_budget() { # size_budget <S|M> → changed-line budget of the whole task (0 = no limit)
+  case "$1" in S) cfg size_loc_s 150 ;; *) cfg size_loc_m 500 ;; esac
+}
+cmd_size() { # size [--quiet] — "since_cp=<n> cp_max=<n> total=<n> budget=<n> size=<S|M|L> task=<id>" (the Stop hook reads it)
+  local id f type size tpl base cp cpref since total budget; id="$(require_task_branch)"
+  f="$(task_file "$id")"; [ -f "$f" ] || die "task file for $id not found"
+  type="$(fm_get "$f" type)"; size="$(size_of "$f")"; tpl="$(tpl_of "$f")"
+  base="$(task_base_commit "$id" "${type:-feature}")"; [ -n "$base" ] || base=HEAD
+  cp="$(git tag -l "kit/$id/cp-*" | sed 's/.*cp-//' | sort -n | tail -n1 || true)"
+  cpref="$base"; [ -z "$cp" ] || cpref="kit/$id/cp-$cp"
+  since="$(loc_since "$cpref")"; total="$(loc_since "$base")"
+  budget=0; [ "$tpl" -ge 3 ] && budget="$(size_budget "$size")"   # older task files were never sized
+  printf 'since_cp=%s cp_max=%s total=%s budget=%s size=%s task=%s\n' "$since" "$(cfg checkpoint_max_loc 250)" "$total" "$budget" "$size" "$id"
+}
+
 cmd_review() { # cmd_review "<summary>" — log the latest code review; the summary must give BLOCKER and MAJOR counts
   local id; id="$(require_task_branch)"; local msg="$*"
   [ -n "$msg" ] || die 'usage: kit-task review "BLOCKER 0 · MAJOR 1 fixed · MINOR 2 → TASK-031 — by <reviewer>"'
@@ -363,6 +511,45 @@ $(printf '%s\n' "$dirty" | sed 's/^/  /' | head -n 10)"
   info "review recorded in $(basename "$(task_file "$id")")"
 }
 
+order_warnings() { # order_warnings <id> <file> <type> <size> — the workflow's ORDER, read from git and the audit log; warns, never fails
+  local id="$1" f="$2" type="$3" size="$4" base c p files first_code="" first_test="" i=0 ci=0 ti=0
+  w() { printf '  %s!%s %s\n' "$c_yel" "$c_off" "$*"; }
+  base="$(task_base_commit "$id" "${type:-feature}")"
+  if [ -n "$base" ]; then
+    for c in $(git rev-list --reverse "$base..HEAD" 2>/dev/null); do
+      i=$((i + 1))
+      files="$(git -c core.quotePath=false diff-tree --no-commit-id --name-only -r "$c" 2>/dev/null || true)"
+      while IFS= read -r p; do
+        [ -n "$p" ] && is_code_path "$p" || continue
+        if [[ $p =~ $TEST_RE ]]; then [ "$ti" -gt 0 ] || { ti=$i; first_test="$c"; }
+        else [ "$ci" -gt 0 ] || { ci=$i; first_code="$c"; }; fi
+      done <<< "$files"
+    done
+    if [ "$ci" -gt 0 ] && feature_like "$type"; then
+      if [ "$ti" -eq 0 ]; then w "tests first: code was committed ($(git rev-parse --short "$first_code")) but no test file in any commit of this task"
+      elif [ "$ti" -gt "$ci" ]; then w "tests first: code came in $(git rev-parse --short "$first_code"), the first test only later in $(git rev-parse --short "$first_test")"; fi
+    fi
+    local pa pat ct; pa="$(fm_get "$f" plan_approved)"
+    if [ "$ci" -gt 0 ] && [ -n "$pa" ]; then
+      pat="$(printf '%s\n' "$pa" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}' | tail -n1)"
+      ct="$(git log -1 --format=%cd --date=format:'%Y-%m-%d %H:%M' "$first_code" 2>/dev/null || true)"
+      [ -z "$pat" ] || [ -z "$ct" ] || [[ ! $ct < $pat ]] || w "plan approved $pat, after code was already committed ($ct, $(git rev-parse --short "$first_code"))"
+    fi
+  fi
+  # how often the plan gate had to ask (Claude Code): code edited before the plan was ready
+  local af n; af="$(audit_file "$KIT_ROOT" 2>/dev/null || true)"
+  if [ -n "$af" ] && [ -f "$af" ]; then
+    n="$(grep -F '"event":"asked"' "$af" | grep -F "\"task\":\"$id\"" | grep -cF 'plan gate' || true)"
+    [ "${n:-0}" -eq 0 ] || w "plan gate asked $n time(s) — code was edited before the plan was ready (.agent/scripts/kit-audit --task $id --event asked)"
+  fi
+  # a task that outgrew its size: the reviewer should know (the Stop hook already stopped the agent at the budget)
+  if [ -n "$base" ]; then
+    local total budget; total="$(loc_since "$base")"; budget="$(size_budget "$size")"
+    [ "${budget:-0}" -eq 0 ] || [ "$total" -le "$budget" ] || w "size: $total changed lines, budget of size $size is $budget — split follow-up work into new tasks"
+  fi
+  return 0
+}
+
 cmd_verify() {
   local id="${1:-}"; [ -n "$id" ] || id="$(require_task_branch)"
   local f; f="$(task_file "$id")"; [ -f "$f" ] || die "task file for $id not found"
@@ -377,7 +564,8 @@ cmd_verify() {
     tpl=2; warn "$id: no 'template: 2' in the task file, but it was not created before the kit 0.11 upgrade — the 0.11 gates apply"
   fi
   gate() { if [ "$1" = ok ]; then printf '  %s✓%s %s\n' "$c_grn" "$c_off" "$2"; else printf '  %s✗%s %s\n' "$c_red" "$c_off" "$2"; bad=1; fi; }
-  echo "workflow gates for $id ($type)"
+  local size; size="$(size_of "$f")"
+  echo "workflow gates for $id ($type$([ "$tpl" -ge 3 ] && printf ', size %s' "$size"))"
   local s1 s2 ticks open_box unanswered
   s1="$(section_body "$f" '^## 1\. Understand')"
   [ -n "$s1" ] && gate ok "1 Understand filled" || gate no "1 Understand is empty — restate the problem and link its source (change / UC / US)"
@@ -408,7 +596,18 @@ cmd_verify() {
   fi
   [ "$tpl" -ge 2 ] && unanswered="$(printf '%s\n' "$s2" | sed 's/\\|/¦/g' | awk -F'|' '/^\|[[:space:]]*[0-9]+[[:space:]]*\|/ { q=$3; a=$4; gsub(/[[:space:]]/,"",q); gsub(/[[:space:]]/,"",a); n=$2; gsub(/[[:space:]]/,"",n); if (q!="" && a=="") printf " #%s", n }')"
   [ "$tpl" -lt 2 ] || { [ -z "$unanswered" ] && gate ok "2 every question answered"; } || gate no "2 questions without an answer:$unanswered — a blocking question stops the task (kit-handoff), never guess"
-  [ -n "$(section_body "$f" '^## 3\. Solution')" ] && gate ok "3 Solution filled" || gate no "3 Solution is empty — approach, reuse found, files touched"
+  if [ "$tpl" -ge 3 ]; then   # the ### headings alone would make §3 look filled: each sub-section is checked on its own
+    local s3m; s3m="$(s3_missing "$f" "$size" "$type")"
+    [ -z "$s3m" ] && gate ok "3 Solution filled ($({ [ "$size" = S ] || ! feature_like "$type"; } && echo "Approach — size $size $type" || echo "${S3_PARTS//|/, }"))" \
+      || gate no "3 Solution: fill $s3m — written here, not a pointer to another doc (size S and docs/chore tasks need Approach only)"
+  else
+    [ -n "$(section_body "$f" '^## 3\. Solution')" ] && gate ok "3 Solution filled" || gate no "3 Solution is empty — approach, reuse found, files touched"
+  fi
+  if plan_approval_needed "$f" "$type" "$size" "$tpl"; then
+    local pa; pa="$(fm_get "$f" plan_approved)"
+    [ -n "$pa" ] && gate ok "3 plan approved by a human ($pa)" \
+      || gate no "3 plan not approved — the human reviews §1–§4 and runs: .agent/scripts/kit-task plan-ok $id (agents never run it)"
+  fi
   # assumptions written by the agent must be confirmed by a human before the work is finished
   if [ -x "$KIT_DIR/scripts/kit-trace" ]; then
     local scope=("$f") asm pdoc
@@ -428,10 +627,19 @@ $(printf '%s\n' "$tr" | grep -E '^[[:space:]]+[^ ]*E[^ ]*[[:space:]]' | head -n 
   ac="$(section_body "$f" '^## Acceptance criteria')"
   if printf '%s\n' "$ac" | grep -qE '^- \[[xX]\]' && ! printf '%s\n' "$ac" | grep -qE '^- \[ \]'; then gate ok "all acceptance criteria ticked"
   else gate no "acceptance criteria: every item must be ticked [x] (and proven by a test)"; fi
+  if [ "$tpl" -ge 3 ]; then
+    local acp; acp="$(ac_problems "$f")"
+    case "$acp" in
+      "") gate ok "every AC states behaviour (When … Then …)" ;;
+      none) gate no "acceptance criteria: none written — Given … When … Then … (Cho … Khi … Thì …)" ;;
+      *) gate no "acceptance criteria without When … Then … (behaviour, not evidence — evidence goes in §7): $acp" ;;
+    esac
+  fi
   case "$type" in
     feature|feat|bugfix|fix|hotfix|refactor)
       qa="$KIT_ROOT/docs/qa/$id.md"
-      if [ -f "$qa" ]; then
+      if [ ! -f "$qa" ] && [ "$tpl" -ge 3 ] && [ "$size" = S ]; then gate ok "test plan: optional for size S (tests still prove every AC)"
+      elif [ -f "$qa" ]; then
         gate ok "test plan docs/qa/$id.md exists"
         local n missing=""
         for n in $(printf '%s\n' "$ac" | grep -oE '^- \[.\] AC[0-9]+' | grep -oE 'AC[0-9]+'); do grep -qw "$n" "$qa" || missing="$missing $n"; done
@@ -506,6 +714,7 @@ $(printf '%s\n' "$bad_ref" | sed 's/^/      /' | head -n 10)"
       [ -z "$pending" ] || printf '  %s!%s decisions: still proposed —%s. The human accepts or rejects them (kit-adr), or the PR review does\n' "$c_yel" "$c_off" "$pending"
     fi
   fi
+  [ "$tpl" -lt 3 ] || order_warnings "$id" "$f" "$type" "$size"
   run_task_plugins verify "$id" "$f" "$change" || bad=1
   if [ $bad -ne 0 ]; then audit_event task action=verify task="$id" result=fail; return 1; fi
   audit_event task action=verify task="$id" result=pass
@@ -690,8 +899,10 @@ cmd_list() {
 
 sub="${1:-status}"; shift || true
 case "$sub" in
-  new|start|checkpoint|points|rollback|finish|merged|revert|abandon|status|list|worktrees|cleanup|verify|review) "cmd_$sub" "$@" ;;
+  new|start|checkpoint|points|rollback|finish|merged|revert|abandon|status|list|worktrees|cleanup|verify|review|size) "cmd_$sub" "$@" ;;
+  plan-ok) cmd_plan_ok "$@" ;;
+  plan-check) cmd_plan_check "$@" ;;
   sync|sync-gh) cmd_sync "$@" ;;
   pull|pull-gh) cmd_pull "$@" ;;
-  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

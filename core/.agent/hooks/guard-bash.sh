@@ -70,6 +70,17 @@ if C="$c" perl -e '
 '; then
   ask "recording a decision (kit-adr) — only the human accepts or rejects an ADR; approve only if they asked for it: $cmd"
 fi
+# the plan approval is the human's: kit-task plan-ok from the agent always asks, however it is spelled (./, bash …, quotes)
+if C="$c" perl -e '
+  my $q = $ENV{C}; $q =~ s/\\//g; $q =~ s/\$[\x27\x22]|[\x27\x22]//g;
+  for my $seg (split /[;&|\n()]+/, $q) {
+    next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat)\b/;
+    exit 0 if $seg =~ /(?:^|[\s\/])kit-task\s+(?:\S+\s+)*?plan-ok\b/;
+  }
+  exit 1;
+'; then
+  ask "approving a task plan (kit-task plan-ok) — only the human approves the plan, after reading §1–§4; approve only if they asked for it: $cmd"
+fi
 is_trusted_kit_cmd && exit 0
 
 # Unquoted view of $c (character-level state machine so \" / \'\'' outside quotes never mask shell ops)
@@ -468,6 +479,8 @@ if W="$writes" C="$c_w" perl -e '
 fi
 re '(?:^|[^`A-Za-z])CONFIRMED:' "$c" && re "$writes" "$c_w" \
   && ask "writing 'CONFIRMED:' from the shell — only a human confirms an assumption: $cmd"
+re 'plan_approved:\s*[^\s\x27\x22]' "$c" && re "$writes" "$c_w" \
+  && ask "writing 'plan_approved:' from the shell — only a human approves the plan (.agent/scripts/kit-task plan-ok <TASK-ID>): $cmd"
 re '(?i)status:\s*[\\"\x27]*(accepted|rejected)' "$c" && re "$writes" "$c_w" \
   && ask "setting an ADR status from the shell — only a human decides (.agent/scripts/kit-adr accept|reject <NNNN>): $cmd"
 
