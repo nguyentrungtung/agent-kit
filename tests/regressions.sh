@@ -2347,6 +2347,7 @@ perl -pi -e 's/AC1 — ran OK locally, 23 rows/AC1 — Given an order When GET \
 # count, and the output is shown when it holds anything else, so a CI-only failure says what it saw.
 pc_rc="$(pc src/a.js)"; pc_other="$(grep -E '^(§|Acceptance|no test plan|no task|task file)' "$WORK/wg-pc.out" || true)"
 [ "$(grep -c . "$WORK/wg-pc.out")" = 1 ] || sed 's/^/       plan-check: /' "$WORK/wg-pc.out"
+check "plan-check / verify print no awk warnings (gawk: section regexes reach awk through ENVIRON, not -v)" "! grep -q 'awk: warning' \"\$WORK/wg-pc.out\" && ! (cd \"\$P\" && .agent/scripts/kit-task verify 2>&1) | grep -q 'awk: warning'"
 check "a complete plan still waits for the human's plan-ok" "[ \"\$pc_rc\" = 1 ] && [ -z \"\$pc_other\" ] && grep -q 'plan not approved' \"\$WORK/wg-pc.out\""
 gfp() { jq -cn --arg t "${3:-Edit}" --arg p "$1" --arg s "$2" '{tool_name:$t,session_id:$s,tool_input:{file_path:$p,old_string:"a",new_string:"b"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-files.sh" 2>/dev/null; }
 pep() { jq -cn --arg p "$1" '{tool_name:"Edit",tool_input:{file_path:$p}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/post-edit.sh" >/dev/null 2>&1; }

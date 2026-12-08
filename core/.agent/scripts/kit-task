@@ -316,7 +316,8 @@ task_base_commit() { # task_base_commit <id> <type> → commit the task branch s
 }
 
 section_body() { # section_body <file> <heading-regex> → meaningful lines of that ## section (comments, blanks, table chrome removed)
-  perl -0pe 's/<!--.*?-->//gs' "$1" | awk -v h="$2" '/^## /{ins = ($0 ~ h); next} ins' \
+  # the regex goes in through the environment: gawk processes escapes in -v values ('\.' → a warning on stderr, in verify output)
+  perl -0pe 's/<!--.*?-->//gs' "$1" | H="$2" awk '/^## /{ins = ($0 ~ ENVIRON["H"]); next} ins' \
     | grep -vE '^[[:space:]]*$|^[[:space:]]*\|[-|: ]+\|[[:space:]]*$|^\|[[:space:]]*#[[:space:]]*\|[[:space:]]*Question' || true
 }
 
@@ -373,7 +374,7 @@ is_code_path() { # is_code_path <repo-relative path> — what the plan and size 
   [ -n "$1" ] && ! [[ $1 =~ $NOT_CODE_RE ]]   # [[ =~ ]], not printf | grep -q: under pipefail a SIGPIPE'd printf reads as "no match"
 }
 subsection_body() { # subsection_body <file> <## heading-regex> <### heading-regex> → meaningful lines under that ### heading
-  perl -0pe 's/<!--.*?-->//gs' "$1" | awk -v h="$2" -v s="$3" '/^## /{ins = ($0 ~ h); sub_in = 0; next} ins && /^### /{sub_in = ($0 ~ s); next} ins && sub_in' \
+  perl -0pe 's/<!--.*?-->//gs' "$1" | H="$2" S="$3" awk '/^## /{ins = ($0 ~ ENVIRON["H"]); sub_in = 0; next} ins && /^### /{sub_in = ($0 ~ ENVIRON["S"]); next} ins && sub_in' \
     | grep -vE '^[[:space:]]*$' || true
 }
 S3_PARTS="Approach|Alternatives considered|Touches|Risks|Slices"
