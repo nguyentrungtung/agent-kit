@@ -2471,6 +2471,25 @@ jq -cn '{tool_name:"NotebookEdit",tool_input:{notebook_path:"nb/a.ipynb"}}' | CL
 nb2="$(jq -cn '{tool_name:"NotebookEdit",session_id:"nb",tool_input:{notebook_path:"nb/a.ipynb"}}' | CLAUDE_PROJECT_DIR="$R2" "$R2/.agent/hooks/guard-files.sh" 2>/dev/null)"
 check "a notebook edit the human allowed is remembered like any other (review finding)" "printf '%s' \"\$nb1\" | grep -q 'plan gate' && [ -z \"\$nb2\" ] && jq -e '[.hooks.PostToolUse[] | select(.matcher == \"NotebookEdit\")] | length == 1' \"\$R2/.claude/settings.json\" >/dev/null"
 
+# second review: sub-bullets, a non-canonical type, test-plan coverage for every AC style
+perl -0pi -e 's/(\* \[x\] \*\*AC-1\*\*[^\n]*\n)/$1  - [ ] note under AC1\n  - [x] covers empty input\n/' "$RF"
+check "a sub-bullet under an AC is part of it, not another AC (second review)" "(cd \"\$R2\" && .agent/scripts/kit-task verify 2>&1) | grep -q 'all acceptance criteria ticked' && ! (cd \"\$R2\" && .agent/scripts/kit-task plan-check src/a.js 2>&1) | grep -q 'When … Then … form'"
+perl -pi -e 's/^type: .*/type: Feature  # renamed/' "$RF"
+check "type: 'Feature  # note' is still a feature: the plan approval stays required (second review)" "(cd \"\$R2\" && .agent/scripts/kit-task plan-check src/a.js 2>&1) | grep -q 'plan not approved'"
+(cd "$R2" && .agent/scripts/kit-new testplan TASK-001 >/dev/null 2>&1)
+check "kit-new testplan makes a row for every AC style; verify checks each against it (second review)" "grep -q 'AC1 — Given an order' \"\$R2/docs/qa/TASK-001.md\" && grep -q '#2 — Cho đơn mới' \"\$R2/docs/qa/TASK-001.md\" && perl -ni -e 'print unless /AC1 — Given an order/' \"\$R2/docs/qa/TASK-001.md\" && (cd \"\$R2\" && .agent/scripts/kit-task verify 2>&1) | grep -q 'AC without test cases in docs/qa/TASK-001.md: AC1'"
+check "shell: plan-ok inside backticks asks; a copy or checkout over the task file asks (second review)" "[ \"\$(gbr 'echo \`.agent/scripts/kit-task plan-ok TASK-001\`')\" = ask ] && [ \"\$(gbr \"cp /tmp/x.md \$RFR\")\" = ask ] && [ \"\$(gbr \"git checkout main -- \$RFR\")\" = ask ] && [ \"\$(gbr 'git checkout main -- .agent/project.yaml')\" = ask ]"
+check "shell: code that mentions a task id and type:, or project.yaml read into another file, does not ask (second review)" "[ \"\$(gbr \"\$(printf 'cat > src/types.ts <<X\n// TASK-001-x.md\ntype A = { type: string }\nX')\")\" = pass ] && [ \"\$(gbr 'cat .agent/project.yaml > /tmp/x')\" = pass ] && [ \"\$(gbr \"echo '- note' >> \$RFR\")\" = pass ]"
+# every one-line ask "…" in the hooks closes its string where the call ends: a stray " turns <name> into a redirect, and the hook
+# then exits without asking (it happened: plan_approved: written by the agent went through)
+aq="$(perl -ne 'next unless /\bask "/; my $r = substr($_, index($_, "ask \"") + 5); my ($i, $d) = (0, 0); my $ok = 0;
+  while ($i < length $r) { my $ch = substr($r, $i, 1);
+    if ($ch eq "\\") { $i += 2; next } if (substr($r, $i, 2) =~ /^\$[({]$/) { $d++; $i += 2; next } if ($ch =~ /^[)}]$/ && $d) { $d--; $i++; next }
+    if ($ch eq "\"" && !$d) { my $rest = substr($r, $i + 1); $ok = ($rest =~ /^\s*(?:;;|;|\)|&&|\|\||fi\b|$)/) ? 1 : 2; last } $i++ }
+  print "$ARGV:$.: $_" if $ok == 2; } continue { close ARGV if eof' "$ROOT"/core/.agent/hooks/*.sh)"
+[ -z "$aq" ] || printf '%s\n' "$aq" | sed 's/^/       /'
+check "hooks: every one-line ask \"…\" message closes its quotes where the call ends (second review)" "[ -z \"\$aq\" ]"
+
 # A — the human approves in the chat; the agent runs plan-ok, the permission prompt is the approval (works from a phone)
 check "playbook: ask 'Approve this plan?', then run plan-ok --by on their yes — not 'run it yourself' in a terminal" "grep -q 'Approve this plan?' \"\$R2/.agent/skills/kit-task/SKILL.md\" && grep -q 'Allow is the' \"\$R2/.agent/skills/kit-task/SKILL.md\" && ! grep -qF 'TASK-NNN\` themselves' \"\$R2/.agent/skills/kit-task/SKILL.md\" && grep -q 'Approve this plan?' \"\$R2/AGENTS.md\" && grep -q -- '--by' \"\$WORK/wr-ac.out\""
 fi

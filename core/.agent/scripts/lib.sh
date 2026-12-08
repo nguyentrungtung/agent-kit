@@ -123,6 +123,18 @@ task_file() { # task_file TASK-012 → active file, else archived one (.agent/ta
 }
 
 fm_get() { sed -n "s/^$2:[[:space:]]*//p" "$1" | head -n1; }   # fm_get <file> <key>
+task_type() { # task_type <task file> → the type, as the gates read it: no "# comment", no quotes, lower case ("Feature " = feature)
+  fm_get "$1" type | sed -E 's/[[:space:]]+#.*$//; s/^["'"'"']//; s/["'"'"'][[:space:]]*$//; s/[[:space:]]+$//' | tr -d '\r' | tr '[:upper:]' '[:lower:]'
+}
+ac_items() { # ac_items <task file> → "<id>\t<x|o>\t<text>" per acceptance criterion: a checklist item ("- [ ]", "* [x]", "1. [ ]")
+  # at the list's own indentation — a sub-bullet under an AC is part of it, not another AC. id: AC<n> ("**AC-1**" too), else #<n>
+  perl -0ne 's/<!--.*?-->//gs; my ($s) = /^## Acceptance criteria[^\n]*\n(.*?)(?=^## |\z)/ms or exit 0; my @it;
+    for (split /\n/, $s) { push @it, [length $1, (lc $2 eq "x" ? "x" : "o"), $3] if /^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+\[(.)\][ \t]*(.*?)\r?$/ }
+    @it or exit 0; my ($min) = sort { $a <=> $b } map { $_->[0] } @it; my $n = 0;
+    for my $i (@it) { next if $i->[0] > $min; $n++; my $t = $i->[2]; my $id = "#$n";
+      if ($t =~ s/^\**[ \t]*AC[-_ ]?([0-9]+)\b[ \t]*\**//i) { $id = "AC$1"; $t =~ s/^[ \t]*(?:\x{2014}|\xe2\x80\x94|\xe2\x80\x93|-|:)?[ \t]*// }
+      print "$id\t$i->[1]\t$t\n" }' "$1"
+}
 # stdin: an ADR → its status, lowercase, without YAML quotes or a trailing comment (`status: "Accepted" # x` → accepted)
 adr_status_norm() { sed -n 's/^status:[[:space:]]*//p' | head -n1 | tr -d "\r\"'" | awk '{print tolower($1)}'; }
 adr_status() { adr_status_norm < "$1"; }   # adr_status <file>

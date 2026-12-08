@@ -55,7 +55,7 @@ require_human_decisions: true   # kit-task verify fails when an ADR the task set
 audit_log: true                 # .agent/local/audit.jsonl (git-ignored): blocked / asked commands, edits, gate refusals, task steps, decisions — read with kit-audit
 stop_repeat_max: 3           # the same stop-gate failure this many turns in a row → stop patching: rollback or ask the human, write LESSONS.md
 plan_gate: ask                  # Claude Code hook: editing code off a task branch, or before the plan is ready (§1–§3, ACs, test plan, plan-ok) asks the human (ask | off)
-require_plan_approval: true     # template-3 feature/fix tasks of size M: a human runs kit-task plan-ok before code; kit-task verify fails without it
+require_plan_approval: true     # template-3 feature/fix tasks of size M: the human approves the plan (kit-task plan-ok) before code; kit-task verify fails without it
 checkpoint_max_loc: 250         # Stop hook: more changed code lines than this since the last restore point → checkpoint now (0 = off)
 size_loc_s: 150                 # changed-line budget of a size-S task (template 3); past it the Stop hook stops the agent once per multiple (0 = off)
 size_loc_m: 500                 # … of a size-M task (one vertical slice); size L tasks do not start — kit-plan splits them

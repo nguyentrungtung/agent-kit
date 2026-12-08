@@ -144,7 +144,10 @@ case "$tool" in
         print "lower template\n" if defined $ot && (!defined $nt || $nt < $ot);
         # feature, fix, refactor … carry plan approval, the full §3 and a test plan; docs/chore/spike do not
         my $fl = qr/^(?:feature|feat|bugfix|fix|hotfix|refactor)$/i;
-        my ($oy) = $old =~ /^type:[ \t]*(\S+)/m; my ($ny) = $new =~ /^type:[ \t]*(\S+)/m;
+        # read as kit-task task_type reads it: no "# comment", no quotes, case-insensitive — "Feature " stays a feature
+        my $ty = sub { my ($v) = $_[0] =~ /^type:[ \t]*([^\n]*)$/m; return undef unless defined $v;
+                       $v =~ s/\s+#.*$//; $v =~ s/^["\x27]//; $v =~ s/["\x27]\s*$//; $v =~ s/\s+$//; return lc $v };
+        my ($oy, $ny) = ($ty->($old), $ty->($new));
         print "lower type\n" if defined $oy && $oy =~ $fl && !(defined $ny && $ny =~ $fl);
       }
       my $dec = qr/^status:[ \t]*["\x27]?(accepted|rejected)\b/mi;
@@ -164,7 +167,7 @@ case "$tool" in
       done
     fi
     case "$human" in
-      *plan*) ask "writing 'plan_approved:' in '$rel' — only a human approves the plan: once they say yes, run .agent/scripts/kit-task plan-ok <TASK-ID> --by "<name>" (records who and when)" ;;
+      *plan*) ask "writing 'plan_approved:' in '$rel' — only a human approves the plan: once they say yes, run .agent/scripts/kit-task plan-ok <TASK-ID> --by \"<name>\" (records who and when)" ;;
     esac
     case "$human" in
       *"adr "*) dec="${human##*adr }"; ask "marking ADR '$rel' as $dec — only a human decides. A human runs: .agent/scripts/kit-adr ${dec%ed} <NNNN> (records who and when)" ;;
