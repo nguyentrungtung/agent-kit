@@ -14,7 +14,7 @@ cat <<'EOF'
 
 ### Session rules (agent-kit)
 - One task per session. Work only on a task branch (kit-task start TASK-NNN).
-- Plan before code: §1–§3, ACs and test plan, then STOP and ask the human to run kit-task plan-ok (size M). Big request → kit-plan.
+- Plan before code: §1–§3, ACs and test plan, then STOP and ask "Approve this plan?"; on their yes run kit-task plan-ok TASK-NNN --by <name> (they Allow it) (size M). Big request → kit-plan.
 - Checkpoint after each green step: .agent/scripts/kit-task checkpoint "<msg>"
 - Before ending or when context feels heavy: run the kit-handoff playbook, then start a fresh session.
 EOF

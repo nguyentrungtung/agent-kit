@@ -45,9 +45,13 @@ Create the test plan now (`.agent/scripts/kit-new testplan TASK-NNN`, one row pe
 Then **end your turn** with a short plan brief for the human, in `docs_language`:
 1. the problem and the facts you measured (with sources) · 2. answered questions, and each open `ASSUMPTION:` with your
 recommended answer · 3. the approach, the alternatives you rejected and why · 4. risks · 5. the slices and the ACs.
-Ask them to read §1–§4 of the task file and, if they agree, run `.agent/scripts/kit-task plan-ok TASK-NNN` themselves.
-**Never run `plan-ok` yourself and never write `plan_approved:`** — the hooks ask the human if you try, and verify fails
-without it. Until it is approved, Claude Code asks the human before every code edit (plan gate); refused → finish the plan.
+End with the question "Approve this plan?" and **wait for their answer in the chat** (terminal, IDE or phone alike).
+- They answer yes → run `.agent/scripts/kit-task plan-ok TASK-NNN --by "<their name>"` in your **next** turn. Claude Code
+  asks them to confirm that command (a permission prompt, shown on the phone too with Remote Control): their **Allow is the
+  approval**, recorded with who and when. They may also run it in a terminal themselves.
+- Never run it without that yes, never in the turn that shows the brief, never write `plan_approved:` by hand.
+- Harness without a permission prompt (Codex, Gemini, …): the human runs the command in a terminal.
+Until it is approved, Claude Code asks the human before every code edit (plan gate); refused → finish the plan.
 Feedback → update the task file and show the changed parts again. Size S skips the approval, not the thinking.
 
 ## 5. Tests first (task §4)

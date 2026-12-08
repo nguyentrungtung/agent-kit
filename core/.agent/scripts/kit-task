@@ -152,7 +152,7 @@ cmd_start() {
   [ -n "$id" ] || die "usage: kit-task start TASK-NNN [--worktree]"
   local f; f="$(task_file "$id")"; [ -f "$f" ] || die "task file for $id not found in .agent/tasks"
   local type base br
-  type="$(fm_get "$f" type)"; type="${type:-feature}"
+  type="$(task_type "$f")"; type="${type:-feature}"
   base="$(base_for_type "$type")"
   require_project_context "$type"
   if [ "$(tpl_of "$f")" -ge 3 ] && [ "$(size_of "$f")" = L ]; then
@@ -255,13 +255,18 @@ cmd_cleanup() {
 
 cmd_checkpoint() {
   local id msg="${1:-wip}"; id="$(require_task_branch)"
+  local n empty=""
   if git diff --quiet && git diff --cached --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
-    info "nothing to checkpoint"; return
+    # a clean tree whose HEAD no checkpoint marks yet (work committed by hand, the base branch merged in): mark HEAD itself
+    if [ -n "$(git tag -l "kit/$id/cp-*" --points-at HEAD)" ] || [ -z "$(git rev-list -n1 "$(task_base_commit "$id" "$(task_type "$(task_file "$id")")")..HEAD" 2>/dev/null)" ]; then
+      info "nothing to checkpoint"; return
+    fi
+    empty=--allow-empty   # a --local install does not track the task file: the commit may then hold nothing
   fi
-  local n; n="$(next_cp "$id")"
+  n="$(next_cp "$id")"
   log_progress "$(task_file "$id")" "checkpoint cp-$n: $msg"
   git add -A
-  git commit -q -m "chore($id): checkpoint $n - $msg" || die "commit blocked (see hook output above)"
+  git commit -q $empty -m "chore($id): checkpoint $n - $msg" || die "commit blocked (see hook output above)"
   git tag -f "kit/$id/cp-$n" >/dev/null
   audit_event task action=checkpoint task="$id" cp="cp-$n" msg="$msg"
   if local_only; then :   # --local install: a restore point stays on this machine whatever push_checkpoints says
@@ -398,10 +403,9 @@ s2_open() { # s2_open <file> → "<open boxes> <unanswered question numbers…>"
   printf '%s%s' "${open:-0}" "$unanswered"
 }
 ac_problems() { # ac_problems <file> → "none" when there is no real AC, else the AC ids that do not say When … Then …
-  local ac; ac="$(section_body "$1" '^## Acceptance criteria')"
-  printf '%s\n' "$ac" | perl -ne '
-    next unless /^\s*-\s+\[.\]\s+(AC[0-9]+)\b(.*)$/; my ($id, $t) = ($1, $2);
-    (my $bare = $t) =~ s/(?<![A-Za-z])(Given|When|Then)(?![A-Za-z])|…|\.\.\.|—|–|[:\-\s]//gi;
+  ac_items "$1" | perl -ne '
+    chomp; my ($id, $st, $t) = split /\t/, $_, 3; $t //= "";
+    (my $bare = $t) =~ s/(?<![A-Za-z])(Given|When|Then)(?![A-Za-z])|…|\.\.\.|—|–|[:\-\s*]//gi;
     next if $bare eq "";                                   # the template placeholder "AC1 — Given … When … Then …"
     $real++;
     # bytes, not characters: \b next to "ì" never matches, so the words are bounded by "no ASCII letter" instead
@@ -413,7 +417,7 @@ plan_approval_needed() { # plan_approval_needed <file> <type> <size> <tpl>
 }
 plan_problems() { # plan_problems <file> <id> <code|test|approve> → one line per thing the plan still lacks (empty = ready)
   local f="$1" id="$2" mode="$3" type size tpl open nums miss acp
-  type="$(fm_get "$f" type)"; type="${type:-feature}"; size="$(size_of "$f")"; tpl="$(tpl_of "$f")"
+  type="$(task_type "$f")"; type="${type:-feature}"; size="$(size_of "$f")"; tpl="$(tpl_of "$f")"
   [ -n "$(section_body "$f" '^## 1\. Understand')" ] || echo "§1 Understand is empty — the problem in your own words, its source, what you read or measured"
   if [ "$tpl" -ge 2 ]; then
     open="$(s2_open "$f")"; nums="${open#* }"; [ "$nums" = "$open" ] && nums=""; open="${open%% *}"
@@ -433,7 +437,7 @@ plan_problems() { # plan_problems <file> <id> <code|test|approve> → one line p
     echo "no test plan docs/qa/$id.md — .agent/scripts/kit-new testplan $id (tests are written and seen failing first)"
   fi
   if [ "$mode" != approve ] && plan_approval_needed "$f" "$type" "$size" "$tpl" && [ -z "$(fm_get "$f" plan_approved)" ]; then
-    echo "plan not approved yet — STOP, show the human §1–§4 and ask them to run: .agent/scripts/kit-task plan-ok $id"
+    echo "plan not approved yet — STOP, show the human §1–§4 and ask \"Approve this plan?\"; on their yes: .agent/scripts/kit-task plan-ok $id --by \"<name>\" (they Allow it)"
   fi
   return 0
 }
@@ -481,7 +485,8 @@ loc_since() { # loc_since <commit> → changed lines (added + removed) in code f
   local ref="$1" ex; ex="$(cfg size_exclude_regex '(^|/)(vendor|node_modules|dist|build|target)/|\.(lock|csv|tsv|snap|svg|min\.js|min\.css)$|-lock\.json$|(^|/)go\.sum$')"
   { git -c core.quotePath=false diff --numstat "$ref" -- 2>/dev/null | awk -F'\t' '$1 != "-" {print $1 + $2 "\t" $3}'
     git -c core.quotePath=false ls-files -o --exclude-standard | while IFS= read -r p; do
-      [ -f "$p" ] && grep -Iq . "$p" 2>/dev/null && printf '%s\t%s\n' "$(wc -l < "$p" | tr -d ' ')" "$p"; done
+      # if/then, not a && chain: an empty or binary file last in the list would end the loop with 1 (pipefail → no count at all)
+      if [ -f "$p" ] && grep -Iq . "$p" 2>/dev/null; then printf '%s\t%s\n' "$(wc -l < "$p" | tr -d ' ')" "$p"; fi; done
   } | while IFS="$(printf '\t')" read -r n p; do
       is_code_path "$p" || continue
       [ -n "$ex" ] && [[ $p =~ $ex ]] && continue
@@ -494,11 +499,15 @@ size_budget() { # size_budget <S|M> → changed-line budget of the whole task (0
 cmd_size() { # size [--quiet] — "since_cp=<n> cp_max=<n> total=<n> budget=<n> size=<S|M|L> task=<id>" (the Stop hook reads it)
   local id f type size tpl base cp cpref since total budget; id="$(require_task_branch)"
   f="$(task_file "$id")"; [ -f "$f" ] || die "task file for $id not found"
-  type="$(fm_get "$f" type)"; size="$(size_of "$f")"; tpl="$(tpl_of "$f")"
+  type="$(task_type "$f")"; size="$(size_of "$f")"; tpl="$(tpl_of "$f")"
   base="$(task_base_commit "$id" "${type:-feature}")"; [ -n "$base" ] || base=HEAD
   cpref="$base"
-  for cp in $(git tag -l "kit/$id/cp-*" | sed 's/.*cp-//' | sort -rn); do   # newest first; after a rollback later tags are not in HEAD
-    git merge-base --is-ancestor "kit/$id/cp-$cp" HEAD 2>/dev/null && { cpref="kit/$id/cp-$cp"; break; }
+  # newest checkpoint in HEAD's history (after a rollback later tags are not) that already holds the base: once the base branch
+  # is merged or rebased in, an older checkpoint would count the base's new lines as this task's — the base is then the point
+  for cp in $(git tag -l "kit/$id/cp-*" | sed 's/.*cp-//' | sort -rn); do
+    git merge-base --is-ancestor "kit/$id/cp-$cp" HEAD 2>/dev/null || continue
+    git merge-base --is-ancestor "$base" "kit/$id/cp-$cp" 2>/dev/null && cpref="kit/$id/cp-$cp"
+    break
   done
   since="$(loc_since "$cpref")"; total="$(loc_since "$base")"
   budget=0; [ "$tpl" -ge 3 ] && budget="$(size_budget "$size")"   # older task files were never sized
@@ -567,8 +576,8 @@ order_warnings() { # order_warnings <id> <file> <type> <size> — the workflow's
 cmd_verify() {
   local id="${1:-}"; [ -n "$id" ] || id="$(require_task_branch)"
   local f; f="$(task_file "$id")"; [ -f "$f" ] || die "task file for $id not found"
-  local type change bad=0 ac qa tpl
-  type="$(fm_get "$f" type)"; change="$(fm_get "$f" change)"
+  local type change bad=0 qa tpl
+  type="$(task_type "$f")"; change="$(fm_get "$f" change)"
   # template: 2 = task file from kit ≥ 0.11. The 0.11 gates (source link, checklist, answered Q&A, assumptions, review record,
   # living docs) apply only to it, so tasks already in flight when a project upgrades keep the rules they were written under.
   tpl="$(fm_get "$f" template)"; tpl="${tpl%%[^0-9]*}"; tpl="${tpl:-1}"
@@ -620,7 +629,7 @@ cmd_verify() {
   if plan_approval_needed "$f" "$type" "$size" "$tpl"; then
     local pa; pa="$(fm_get "$f" plan_approved)"
     [ -n "$pa" ] && gate ok "3 plan approved by a human ($pa)" \
-      || gate no "3 plan not approved — the human reviews §1–§4 and runs: .agent/scripts/kit-task plan-ok $id (agents never run it)"
+      || gate no "3 plan not approved — show the human §1–§4 and ask \"Approve this plan?\"; only on their yes: .agent/scripts/kit-task plan-ok $id --by \"<name>\" (they Allow it)"
   fi
   # assumptions written by the agent must be confirmed by a human before the work is finished
   if [ -x "$KIT_DIR/scripts/kit-trace" ]; then
@@ -638,8 +647,8 @@ $(printf '%s\n' "$asm" | head -n 10 | sed 's/^/    /')"; fi
     else gate no "traceability errors (ids referenced but not defined) — fix them (CI keeps develop clean, so they come from this branch):
 $(printf '%s\n' "$tr" | grep -E '^[[:space:]]+[^ ]*E[^ ]*[[:space:]]' | head -n 10 | sed 's/^[[:space:]]*/    /')"; fi
   fi
-  ac="$(section_body "$f" '^## Acceptance criteria')"
-  if printf '%s\n' "$ac" | grep -qE '^- \[[xX]\]' && ! printf '%s\n' "$ac" | grep -qE '^- \[ \]'; then gate ok "all acceptance criteria ticked"
+  # awk reads every line (no early exit): under pipefail a SIGPIPE'd printf must not read as "all ticked"
+  if [ -n "$(ac_items "$f")" ] && ac_items "$f" | awk -F'\t' '$2 != "x" {o++} END {exit o > 0}'; then gate ok "all acceptance criteria ticked"
   else gate no "acceptance criteria: every item must be ticked [x] (and proven by a test)"; fi
   if [ "$tpl" -ge 3 ]; then
     local acp; acp="$(ac_problems "$f")"
@@ -655,7 +664,7 @@ $(printf '%s\n' "$tr" | grep -E '^[[:space:]]+[^ ]*E[^ ]*[[:space:]]' | head -n 
       if [ -f "$qa" ]; then
         gate ok "test plan docs/qa/$id.md exists"
         local n missing=""
-        for n in $(printf '%s\n' "$ac" | grep -oE '^- \[.\] AC[0-9]+' | grep -oE 'AC[0-9]+'); do grep -qw "$n" "$qa" || missing="$missing $n"; done
+        for n in $(ac_items "$f" | cut -f1 | grep -E '^AC[0-9]+$' || true); do grep -qwE "AC[-_ ]?${n#AC}" "$qa" || missing="$missing $n"; done
         [ -z "$missing" ] && gate ok "every AC appears in the test plan" || gate no "AC without test cases in docs/qa/$id.md:$missing"
         # every non-manual test case must point to a real test: `path` or `path::test name`
         local bad_ref; bad_ref="$(unresolved_test_refs "$qa")"
@@ -741,7 +750,7 @@ cmd_finish() {
   info "running quality gate: kit-run check"
   "$KIT_DIR/scripts/kit-run" check || die "checks failed — fix before finishing"
   local f type base br title
-  f="$(task_file "$id")"; type="$(fm_get "$f" type)"; base="$(base_for_type "${type:-feature}")"
+  f="$(task_file "$id")"; type="$(task_type "$f")"; base="$(base_for_type "${type:-feature}")"
   run_task_plugins archive "$id" "$f" "$(fm_get "$f" change)"
   br="$(current_branch)"; title="$(fm_get "$f" title)"
   fm_set "$f" status review
@@ -820,7 +829,7 @@ cmd_abandon() {
   git add -A && git commit -q -m "chore($id): wip before abandon" 2>/dev/null || true
   git branch -m "$br" "$backup"
   audit_event task action=abandon task="$id" backup="$backup"
-  git checkout -q "$(base_for_type "$(fm_get "$(task_file "$id")" type)")"
+  git checkout -q "$(base_for_type "$(task_type "$(task_file "$id")")")"
   info "abandoned. Work kept in $backup; task file on this branch is untouched (status unchanged)"
 }
 

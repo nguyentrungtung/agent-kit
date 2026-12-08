@@ -73,13 +73,15 @@ fi
 # the plan approval is the human's: kit-task plan-ok from the agent always asks, however it is spelled (./, bash …, quotes)
 if C="$c" perl -e '
   my $q = $ENV{C}; $q =~ s/\\//g; $q =~ s/\$[\x27\x22]|[\x27\x22]//g;
-  for my $seg (split /[;&|\n()]+/, $q) {
-    next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat)\b/;
+  for my $seg (split /[;&|\n()\x60]+/, $q) {   # a backtick starts a command too: echo `kit-task plan-ok` runs it
+    next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat|echo|printf)\b/;
     exit 0 if $seg =~ /(?:^|[\s\/])kit-task\s+plan-ok\b/;   # the subcommand itself — a message that mentions plan-ok is not one
+    # …or plan-ok as the first argument of whatever runs ($K plan-ok, kit-tas? plan-ok): the script name need not be spelled out
+    exit 0 if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:(?:env|bash|sh|zsh|command|exec|nohup)\s+)*\S+\s+plan-ok(?:\s|$)/;
   }
   exit 1;
 '; then
-  ask "approving a task plan (kit-task plan-ok) — only the human approves the plan, after reading §1–§4; approve only if they asked for it: $cmd"
+  ask "approving a task plan (kit-task plan-ok) — Allow = YOU approve the plan, after reading §1–§4 of the task file. Deny if you have not said yes to it: $cmd"
 fi
 is_trusted_kit_cmd && exit 0
 
@@ -479,8 +481,45 @@ if W="$writes" C="$c_w" perl -e '
 fi
 re '(?:^|[^`A-Za-z])CONFIRMED:' "$c" && re "$writes" "$c_w" \
   && ask "writing 'CONFIRMED:' from the shell — only a human confirms an assumption: $cmd"
-re '(?:^|[^A-Za-z_])(size|template):\s*[A-Za-z0-9]' "$c" && re '\.agent/tasks/' "$c" && re "$writes" "$c_w" \
-  && ask "changing a task's size: or template: from the shell — a smaller size or an older template drops gates (plan approval, test plan); the human decides: $cmd"
+# What a command writes to: redirect targets, tee, sed/perl -i, cp/mv/install/rsync destinations, yq -i, git checkout/restore
+# paths (SUBST marks a rewrite: sed/perl -i, a copy or checkout over the file); SCRIPT for an interpreter (its target cannot be read). Heredoc bodies are data, not commands. Rough by design: it only
+# decides whether to ASK, and errs towards the path the command names.
+write_targets="$(C="$c" perl -e '
+  my (@out, $hd);
+  for my $l (split /\n/, $ENV{C}) {
+    if (defined $hd) { $hd = undef if $l =~ /^\s*\Q$hd\E\s*$/; next }
+    $hd = $1 if $l =~ /<<-?\s*[\x27"]?([A-Za-z_][A-Za-z0-9_]*)/;
+    (my $L = $l) =~ s/&?\d*>>?\s*(?:&\d+|&-|\/dev\/null\b)//g;
+    for my $seg (split /[;&|\x60]+|\$\(|\(/, $L) {
+      while ($seg =~ /(?:^|[^<0-9&>])\d*>>?\|?\s*([^\s;&|<>()]+)/g) { push @out, $1 }
+      my @w = ($seg =~ /(\S+)/g); s/^[\x27"]+|[\x27"]+$//g for @w;
+      shift @w while @w && $w[0] =~ /^(?:[A-Za-z_][A-Za-z0-9_]*=.*|env|sudo|command|exec|nohup|time)$/;
+      next unless @w; (my $cmd = shift @w) =~ s{.*/}{};
+      my @args = grep { $_ ne "" && !/^-/ } @w; my $inpl = grep { /^-[A-Za-z]*i/ || /^--in-place/ } @w;
+      if    ($cmd eq "tee") { push @out, @args }
+      elsif ($cmd =~ /^g?(?:sed|perl)$/ && $inpl) { push @out, "SUBST", ($args[-1] // ()) }
+      elsif ($cmd =~ /^(?:cp|mv|install|rsync|ln)$/) { push @out, "SUBST", $args[-1] if @args }
+      elsif ($cmd eq "yq" && $inpl) { push @out, $args[-1] if @args }
+      elsif ($cmd eq "git" && @args && $args[0] =~ /^(?:checkout|restore)$/) { push @out, "SUBST", @args[1 .. $#args] }
+      elsif ($cmd =~ /^(?:truncate|dd|sponge)$/) { push @out, @args }
+      elsif ($cmd =~ /^(?:python3?|node|ruby|deno|bun)$/) { push @out, "SCRIPT" }
+    }
+  }
+  print "$_\n" for @out;
+')"
+# a task file (by path, or by its TASK-NNN-*.md name from inside .agent/tasks) rewritten from the shell: a field that drops gates
+# (size/template/type — a deleted line has no value: sed '/^template:/d'), or any in-place edit / copy over it, which can rewrite one
+if re '(?m)(^|/)\.agent/tasks/[^\n]*\.md$|(^|/)TASK-[0-9]+-[^/\n]*\.md$' "$write_targets" \
+   && { re '(?:^|[^A-Za-z_])(size|template|type):' "$c" || re '(?m)^SUBST$' "$write_targets"; }; then
+  ask "changing a task file's size:, template: or type: from the shell — a smaller size, an older template or a non-feature type drops gates (plan approval, test plan); the human decides: $cmd"
+fi
+re '(?m)^SCRIPT$' "$write_targets" && re '\.agent/tasks/' "$c" && re '(?:^|[^A-Za-z_])(size|template|type):' "$c" \
+  && ask "changing a task file's size:, template: or type: from a script — it can drop gates (plan approval, test plan); the human decides: $cmd"
+# the gate switches (plan_gate, require_plan_approval, checkpoint_max_loc, size budgets) live in project.yaml: an Edit asks, so does the shell
+if re '(?m)(^|/)\.agent/project\.yaml$|^project\.yaml$' "$write_targets" && re '\.agent' "$c" \
+   || { re '(?m)^SCRIPT$' "$write_targets" && re '\.agent/project\.yaml' "$c"; }; then
+  ask "changing .agent/project.yaml from the shell — it holds the lint/test commands, protected branches and the gate switches: $cmd"
+fi
 re 'plan_approved:\s*[^\s\x27\x22]' "$c" && re "$writes" "$c_w" \
   && ask "writing 'plan_approved:' from the shell — only a human approves the plan (.agent/scripts/kit-task plan-ok <TASK-ID>): $cmd"
 re '(?i)status:\s*[\\"\x27]*(accepted|rejected)' "$c" && re "$writes" "$c_w" \

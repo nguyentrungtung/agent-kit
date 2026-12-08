@@ -2,6 +2,52 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.25.1 — Duyệt kế hoạch ngay trong chat (cả từ điện thoại), vá các lỗ hổng của cổng kế hoạch và cổng kích thước
+
+- **Duyệt kế hoạch trong chat.** Trước đây playbook bảo người tự chạy `kit-task plan-ok` trong terminal. Từ app điện thoại
+  (Remote Control) hay ô chat VS Code, dòng `!lệnh` chỉ được gửi thành tin nhắn, không chạy shell, nên người không duyệt được.
+  Luồng mới:
+  1. Agent trình bày kế hoạch và hỏi "Approve this plan?".
+  2. Người đồng ý trong chat.
+  3. Ở lượt sau, agent chạy `kit-task plan-ok TASK-NNN --by "<tên>"`. Claude Code hiện hộp xin quyền (Remote Control chuyển
+     hộp này sang điện thoại); người bấm **Allow** là duyệt.
+
+  Rule `ask` của `.claude/settings.json` vẫn hỏi cả ở auto mode lẫn bypassPermissions. Những harness không có hộp xin quyền
+  thì người vẫn chạy lệnh trong terminal. Đã cập nhật playbook `kit-task`, `AGENTS.md`, `workflow.md`, brief lúc mở phiên
+  và các thông báo của hook.
+- **Cổng kích thước không còn bị tắt lặng lẽ.** Chỉ cần một file rỗng hoặc file nhị phân chưa track (một `__init__.py`
+  rỗng, một ảnh), `kit-task size` thoát với mã 1 mà không in gì, và hook Stop cho qua.
+- **Sau khi merge hoặc rebase nhánh gốc vào nhánh task:**
+  - Số dòng tính từ restore point không còn gồm code của nhánh gốc.
+  - `kit-task checkpoint` trên cây sạch mà HEAD chưa có restore point thì đặt restore point ngay tại HEAD. Trước đây lệnh
+    trả lời "nothing to checkpoint", nên hook Stop chặn mãi.
+- **Thêm các đường hạ cấp task phải hỏi người:**
+  - đổi `type:` từ feature/fix/refactor sang loại khác;
+  - xoá dòng `template:` (`sed '/^template:/d'`);
+  - sửa qua đường dẫn tương đối (`cd .agent/tasks && sed …`);
+  - tạo file task thứ hai cho cùng một TASK id.
+- **Shell:**
+  - `plan-ok` gọi qua biến (`$K plan-ok`), qua glob hay trong backtick vẫn bị hỏi.
+  - Ghi `.agent/project.yaml` từ shell (`sed -i`, `cp`, `yq -i`, `git checkout -- …`) bị hỏi như khi sửa bằng Edit, vì
+    các công tắc cổng (`plan_gate`, `require_plan_approval`, `checkpoint_max_loc`, ngân sách size) nằm ở đó.
+  - Các câu hỏi này dựa vào **đích ghi** của lệnh, không dựa vào việc lệnh có nhắc tới chữ đó. Vì vậy các lệnh sau không
+    còn bị hỏi oan: ghi code có nhắc `type:` cùng mã task, đọc `project.yaml` rồi ghi ra file khác, ghi thêm một dòng
+    ghi chú vào file task.
+- **Loại task được đọc thống nhất:** bỏ chú thích `#`, bỏ dấu nháy, không phân biệt hoa thường. Ghi `type: Feature # x`
+  vẫn là feature, nên không làm rơi cổng duyệt.
+- **AC:** một bộ đọc dùng chung cho `plan-check`, `verify` và `kit-new testplan`.
+  - Nhận mọi kiểu danh sách: `* [ ]`, `1. [ ]`, `**AC-1**`, kể cả AC không có mã (khi đó báo theo vị trí `#3`).
+  - Sub-bullet nằm dưới một AC là một phần của AC đó, không tính là AC riêng.
+  - `verify` đếm `* [x]` và `1. [x]` là đã tick, và đối chiếu từng AC với test plan.
+  - Task `template: 2` đang làm dở có AC không mã không còn bị báo "chưa có AC".
+- **NotebookEdit:** lần sửa notebook đã được duyệt được nhớ như mọi lần sửa khác. Có thêm entry PostToolUse riêng cho
+  NotebookEdit; entry cũ giữ nguyên, nên khi `kit upgrade` ghép settings không bị chạy hai lần.
+- **Test:** `tests/regressions.sh` dùng đường dẫn đã giải symlink (`pwd -P`). Trên macOS, `/var` là symlink tới
+  `/private/var`, khiến hai check của module obsidian fail khi chạy máy local.
+
+**Nâng cấp:** `kit upgrade <dir>`. Không có thay đổi phá vỡ. Project có `.claude/settings.json` đã chỉnh tay sẽ được ghép
+thêm entry NotebookEdit (có backup `settings.json.bak-kit`). Bật thông báo điện thoại: `/config` → *Push when actions required*.
+
 ## 0.25.0 — Phân tích trước, code sau: cổng kế hoạch, cổng kích thước, cài `--local` không còn push
 
 Rút ra từ một task thật: agent viết khoảng 3.900 dòng trong một mạch, không hỏi lại người, không có test plan, không

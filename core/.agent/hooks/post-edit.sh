@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PostToolUse hook (Edit / Write / MultiEdit): check the file the agent just changed, at once, instead of at the end of the turn.
+# PostToolUse hook (Edit / Write / MultiEdit / NotebookEdit): check the file the agent just changed, at once, instead of at the end of the turn.
 # Command per extension in .agent/project.yaml: check_file_<ext>: <cmd>, {file} = the path relative to the file's component
 # (components: path=stack …), run inside that component. Empty key = no check. A failure is handed back to the agent as
 # feedback (decision "block" on PostToolUse does not undo the edit; it tells the agent to fix it). Never fails the tool call itself.
@@ -7,6 +7,7 @@ source "$(dirname "$0")/_hooklib.sh"
 cd "$PROJECT_DIR" 2>/dev/null || exit 0
 
 file="$(json_get tool_input.file_path)"
+[ -n "$file" ] || file="$(json_get tool_input.notebook_path)"   # NotebookEdit
 [ -n "$file" ] || exit 0
 root="$(pwd -P)"
 case "$file" in /*) ;; *) file="$root/$file" ;; esac

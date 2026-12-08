@@ -142,6 +142,13 @@ case "$tool" in
         print "lower size\n" if defined $os && (!defined $ns || $rank{uc $ns} < $rank{uc $os});
         my ($ot) = $old =~ /^template:[ \t]*([0-9]+)/m; my ($nt) = $new =~ /^template:[ \t]*([0-9]+)/m;
         print "lower template\n" if defined $ot && (!defined $nt || $nt < $ot);
+        # feature, fix, refactor … carry plan approval, the full §3 and a test plan; docs/chore/spike do not
+        my $fl = qr/^(?:feature|feat|bugfix|fix|hotfix|refactor)$/i;
+        # read as kit-task task_type reads it: no "# comment", no quotes, case-insensitive — "Feature " stays a feature
+        my $ty = sub { my ($v) = $_[0] =~ /^type:[ \t]*([^\n]*)$/m; return undef unless defined $v;
+                       $v =~ s/\s+#.*$//; $v =~ s/^["\x27]//; $v =~ s/["\x27]\s*$//; $v =~ s/\s+$//; return lc $v };
+        my ($oy, $ny) = ($ty->($old), $ty->($new));
+        print "lower type\n" if defined $oy && $oy =~ $fl && !(defined $ny && $ny =~ $fl);
       }
       my $dec = qr/^status:[ \t]*["\x27]?(accepted|rejected)\b/mi;
       if ($ENV{REL} =~ m{(^|/)docs/adr/[^/]+\.md$}i && $new =~ $dec) { my $s = lc $1; print "adr $s\n" unless $old =~ /^status:[ \t]*["\x27]?\Q$s\E\b/mi }
@@ -150,10 +157,17 @@ case "$tool" in
       *confirm*) ask "writing 'CONFIRMED:' in '$rel' — only a human confirms an assumption. Approve only if the human gave this answer (write who + date in it)" ;;
     esac
     case "$human" in
-      *"lower size"*|*"lower template"*) ask "making task '$rel' smaller (size:) or older (template:) drops gates — plan approval, test plan, §3 sub-sections. Approve only if the human chose it" ;;
+      *"lower size"*|*"lower template"*|*"lower type"*) ask "making task '$rel' smaller (size:), older (template:) or a non-feature type (type:) drops gates — plan approval, test plan, §3 sub-sections. Approve only if the human chose it" ;;
     esac
+    # a second task file for an id that already has one: task_file reads only the first, so a new copy could replace the plan
+    tid="$(printf '%s' "${rel##*/}" | sed -nE 's/^(TASK-[0-9]+)-.*\.md$/\1/p')"
+    if [ -n "$tid" ] && [ "$tool" = Write ] && [ ! -e "$PROJECT_DIR/$rel" ] && case "$rel" in .agent/tasks/*) true ;; *) false ;; esac; then
+      for other in "$PROJECT_DIR"/.agent/tasks/"$tid"-*.md; do
+        [ -f "$other" ] && { ask "'$rel' would be a second file for $tid (it has ${other#"$PROJECT_DIR"/}) — kit-task reads only one; create tasks with .agent/scripts/kit-new task" ; break; }
+      done
+    fi
     case "$human" in
-      *plan*) ask "writing 'plan_approved:' in '$rel' — only a human approves the plan. A human runs: .agent/scripts/kit-task plan-ok <TASK-ID> (records who and when)" ;;
+      *plan*) ask "writing 'plan_approved:' in '$rel' — only a human approves the plan: once they say yes, run .agent/scripts/kit-task plan-ok <TASK-ID> --by \"<name>\" (records who and when)" ;;
     esac
     case "$human" in
       *"adr "*) dec="${human##*adr }"; ask "marking ADR '$rel' as $dec — only a human decides. A human runs: .agent/scripts/kit-adr ${dec%ed} <NNNN> (records who and when)" ;;
