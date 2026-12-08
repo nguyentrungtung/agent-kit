@@ -113,7 +113,9 @@ import sys;p=sys.argv[1];s=open(p).read()
 s=s.replace("## 2. Clarifications","Cần hàm chào theo tên (UC-01, US-01).\n\n## 2. Clarifications",1)
 s=s.replace("|---|---|---|---|\n","|---|---|---|---|\n| 1 | Tên rỗng? | \"Xin chào, bạn\" | PO |\n",1)
 s=s.replace("- [ ] AC1 — Given … When … Then …","- [ ] AC1 — Given \"An\" When greet Then \"Xin chào, An\"\n- [ ] AC2 — Given rỗng When greet Then \"Xin chào, bạn\"")
-s=s.replace("## 4. Test plan","Hàm thuần src/greeting.ts.\n\n## 4. Test plan",1)
+for h,t in [("Approach","Hàm thuần src/greeting.ts."),("Alternatives considered","Template string phía UI — loại vì cần test được."),
+            ("Touches","src/greeting.ts (mới)."),("Risks","Không có — hàm mới, chưa ai gọi."),("Slices","1. test đỏ 2. greet() xanh")]:
+    s=s.replace("### "+h+"\n","### "+h+"\n"+t+"\n",1)
 open(p,'w').write(s)
 EOF
 step "verify must FAIL while the clarification checklist is not walked"
@@ -129,6 +131,10 @@ vrc=0; vout="$($T verify 2>&1)" || vrc=$?
 if [ "$vrc" -ne 0 ] && printf '%s\n' "$vout" | grep -q 'unconfirmed assumptions'; then echo "ok: blocked (assumption)"; else echo "UNEXPECTED: open ASSUMPTION not reported"; exit 1; fi
 sed -i.bak 's/^ASSUMPTION: tên tối đa 50 ký tự/CONFIRMED: tên tối đa 50 ký tự (PO, e2e)/' "$F" && rm -f "$F.bak"
 $N testplan TASK-001 >/dev/null
+step "code waits for the human's plan approval (size M)"
+if $T plan-check src/greeting.ts >/dev/null 2>&1; then echo "UNEXPECTED: plan-check passed without plan-ok"; exit 1; else echo "ok: plan gate (no plan-ok)"; fi
+$T plan-ok --by "PO" | tail -1
+$T plan-check src/greeting.ts && echo "ok: plan approved, code may start"
 printf "import { greet } from './greeting.js';\n\nexport const cases: [string, string][] = [\n  ['An', greet('An')],\n  ['', greet('')],\n];\n" > src/greeting.test.ts
 printf "export const greet = (name: string): string => {\n  const n = name.trim();\n  return n === '' ? 'Xin chào, bạn' : \`Xin chào, \${n}\`;\n};\n" > src/greeting.ts
 npx --no-install prettier --write src >/dev/null

@@ -77,7 +77,8 @@ kit-inception (dự án mới) hoặc kit-onboard (repo cũ) ─▶ kit-ba ─�
    │
    ▼  ┌─────────────────────── 1 session = 1 Vertical Slice (150–350 LOC) ───────────────────────┐
 kit-task start TASK-NNN [--worktree]  ──▶ nhánh <type>/TASK-NNN-slug + restore point base      │
-   │  1 Hiểu & Hỏi rõ (ASSUMPTION → CONFIRMED) → 2 Giải pháp → 3 Test trước (đỏ)                │
+   │  1 Hiểu & Hỏi rõ (ASSUMPTION → CONFIRMED) → 2 Giải pháp → DỪNG: người duyệt (plan-ok)      │
+   │  3 Test trước (đỏ)                                                                         │
    │  4 Code + kit-run check + kit-task checkpoint "…"   (sai hướng → kit-task rollback)        │
    │  5 kit-testcases → kit-review → kit-security → kit-task verify → kit-task finish (PR)      │
    └────────────────────────────────────────────────────────────────────────────────────────────┘
@@ -86,6 +87,8 @@ Người review & merge PR ─▶ kit-task merged TASK-NNN  (archive vào .agent
 ```
 
 - **Chống trôi / ảo giác (`kit-task verify` & `kit-trace`):** kiểm tra đủ các mục trong file task, mọi AC đã có test thật trỏ tới `path::tên_test`, không có ID bịa (`UC/US/BR/FR/ADR`), không còn `ASSUMPTION:` chưa được người xác nhận thành `CONFIRMED:`.
+- **Phân tích trước, code sau (từ 0.25):** task mới (`template: 3`) có `size: S|M|L`. Size M: agent viết §1 (kèm số liệu đã đo, có nguồn), §2, §3 đủ năm mục (Approach · Alternatives considered · Touches · Risks · Slices), AC dạng *Given/When/Then* (hoặc *Cho/Khi/Thì*) và test plan, rồi **dừng** để người đọc và chạy `.agent/scripts/kit-task plan-ok`. Trên Claude Code, sửa code khi chưa có task hoặc kế hoạch chưa xong thì hook hỏi người (`plan_gate: ask|off`). Hook Stop đếm số dòng đổi: vượt `checkpoint_max_loc` (250) từ restore point gần nhất thì đòi checkpoint, vượt ngân sách size (`size_loc_s` 150 · `size_loc_m` 500) thì bắt dừng mở rộng phạm vi. Task size L không `start` được, phải tách bằng `kit-plan`. Harness không có hook thì dùng `kit-task plan-check <file>` và `kit-task size`.
+- **Cách giao việc cho agent:** giao từng task một, nói rõ điểm dừng, ví dụ *"TASK-012: thêm nguồn X lên Bronze. Làm theo kit-task, dừng sau bước 3 để tôi duyệt."* Prompt kiểu *"làm hết"* là việc size L: bảo agent chạy `kit-plan` trước.
 - **Người quyết, agent đề xuất:** chỉ người mới được ghi `CONFIRMED:` hay chấp nhận / từ chối ADR. Hook hỏi người khi agent định tự ghi, dù qua Edit/Write hay shell. Người quyết bằng `.agent/scripts/kit-adr accept|reject <NNNN>`: lệnh này ghi `decided_by:` / `decided:` và cập nhật DECISIONS.md. `kit-task verify` đánh trượt ADR mà task đổi sang `accepted` nhưng thiếu `decided_by:` (`require_human_decisions`).
 - **Việc đang chờ người:** `.agent/scripts/kit-questions` gom câu hỏi §2 chưa trả lời, `ASSUMPTION:` chưa xác nhận và ADR `proposed` từ mọi task đang mở trên mọi nhánh. Danh sách hiện ngay đầu mỗi phiên (`kit-context`), và `kit-handoff` ghi nó vào `STATE.md` (`--state`).
 - **Nhật ký & lịch sử:** `.agent/local/audit.jsonl` (git-ignore, theo máy) ghi lệnh bị chặn, lệnh phải hỏi người, git hook từ chối commit/push, file agent sửa, các bước của task và quyết định ADR; giá trị giống secret được che. Xem bằng `.agent/scripts/kit-audit [--task ID] [--event blocked,asked]`, `kit-audit summary`, hoặc `kit-audit timeline TASK-NNN` (= `kit-board --timeline`), là dòng thời gian gộp progress log, restore point, commit và sự kiện của một task.

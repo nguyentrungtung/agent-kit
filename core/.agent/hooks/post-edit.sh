@@ -14,6 +14,9 @@ case "$file" in /*) ;; *) file="$root/$file" ;; esac
 abs="$(cd "$(dirname "$file")" 2>/dev/null && pwd -P)/$(basename "$file")" || exit 0
 case "$abs" in "$root"/*) rel="${abs#"$root"/}" ;; *) exit 0 ;; esac   # outside the project: not ours
 case "$rel" in .git/*|.agent/local/*) ;; *) audit_event edited actor=agent tool="$(json_get tool_name)" path="$rel" ;; esac
+# the plan gate asked before this edit and the edit happened: the human approved it — do not ask again for the same plan state
+pgp=".agent/local/plan-gate.pending"
+if [ -f "$pgp" ] && [ "$(cut -f2- "$pgp")" = "$rel" ]; then cut -f1 "$pgp" >> .agent/local/plan-gate.state; rm -f "$pgp"; fi
 case "$rel" in .agent/*|.agents/*|.claude/*|.git/*) exit 0 ;; esac
 
 name="${rel##*/}"; case "$name" in *.*) ext="${name##*.}" ;; *) exit 0 ;; esac

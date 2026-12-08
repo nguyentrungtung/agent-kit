@@ -19,6 +19,8 @@
       "Bash(.agent/scripts/kit-task points)",
       "Bash(.agent/scripts/kit-task checkpoint:*)",
       "Bash(.agent/scripts/kit-task review:*)",
+      "Bash(.agent/scripts/kit-task size)",
+      "Bash(.agent/scripts/kit-task plan-check:*)",
       "Bash(.agent/scripts/kit-context:*)",
       "Bash(.agent/scripts/kit-compose profiles)",
       "Bash(.agent/scripts/kit-compose files:*)",
@@ -46,6 +48,8 @@
     ],
     "ask": [
       "Bash(.agent/scripts/kit-adr accept:*)",
+      "Bash(.agent/scripts/kit-task plan-ok:*)",
+      "Bash(.agent/scripts/kit-task plan-ok)",
       "Bash(.agent/scripts/kit-adr reject:*)",
       "Bash(.agent/scripts/kit-task rollback:*)",
       "Bash(.agent/scripts/kit-task revert:*)",

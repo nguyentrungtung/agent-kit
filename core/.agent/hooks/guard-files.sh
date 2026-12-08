@@ -132,6 +132,17 @@ case "$tool" in
       for my $k (keys %$nc) {
         if (($nc->{$k} // 0) > ($oc->{$k} // 0)) { print "confirm\n"; last }
       }
+      # the plan approval belongs to the human too (kit-task plan-ok writes it): a new or changed value asks
+      my $pa = qr/^plan_approved:[ \t]*(\S.*?)\s*$/m;
+      if ($new =~ $pa) { my $v = $1; print "plan\n" unless $old =~ /^plan_approved:[ \t]*\Q$v\E\s*$/m }
+      # a task file whose size gets smaller or whose template gets older loses gates (plan approval, sub-sections): the human decides
+      if ($ENV{REL} =~ m{(^|/)\.agent/tasks/[^/]+\.md$}i && $old ne "") {
+        my %rank = (S => 1, M => 2, L => 3);
+        my ($os) = $old =~ /^size:[ \t]*([SML])\b/mi; my ($ns) = $new =~ /^size:[ \t]*([SML])\b/mi;
+        print "lower size\n" if defined $os && (!defined $ns || $rank{uc $ns} < $rank{uc $os});
+        my ($ot) = $old =~ /^template:[ \t]*([0-9]+)/m; my ($nt) = $new =~ /^template:[ \t]*([0-9]+)/m;
+        print "lower template\n" if defined $ot && (!defined $nt || $nt < $ot);
+      }
       my $dec = qr/^status:[ \t]*["\x27]?(accepted|rejected)\b/mi;
       if ($ENV{REL} =~ m{(^|/)docs/adr/[^/]+\.md$}i && $new =~ $dec) { my $s = lc $1; print "adr $s\n" unless $old =~ /^status:[ \t]*["\x27]?\Q$s\E\b/mi }
     ' 2>/dev/null || true)"
@@ -139,8 +150,31 @@ case "$tool" in
       *confirm*) ask "writing 'CONFIRMED:' in '$rel' — only a human confirms an assumption. Approve only if the human gave this answer (write who + date in it)" ;;
     esac
     case "$human" in
+      *"lower size"*|*"lower template"*) ask "making task '$rel' smaller (size:) or older (template:) drops gates — plan approval, test plan, §3 sub-sections. Approve only if the human chose it" ;;
+    esac
+    case "$human" in
+      *plan*) ask "writing 'plan_approved:' in '$rel' — only a human approves the plan. A human runs: .agent/scripts/kit-task plan-ok <TASK-ID> (records who and when)" ;;
+    esac
+    case "$human" in
       *"adr "*) dec="${human##*adr }"; ask "marking ADR '$rel' as $dec — only a human decides. A human runs: .agent/scripts/kit-adr ${dec%ed} <NNNN> (records who and when)" ;;
     esac
+    # Plan gate: code is written on a task branch, after the plan (§1–§3, ACs, test plan, the human's plan-ok) — kit-task plan-check
+    # decides. It ASKS, never blocks: the human may let the agent go on. An approved ask is remembered for this session until the
+    # plan's state changes (post-edit.sh records it once the edit really happened, so a refused edit asks again).
+    pg="$(cfg_hook plan_gate)"
+    if [ "${pg:-ask}" != off ] && [ "${rel#/}" = "$rel" ] && [ -x "$PROJECT_DIR/.agent/scripts/kit-task" ] \
+       && ! re '(?i)\.md$|^(docs|\.agent|\.claude|\.agents)/' "$rel" && git -C "$PROJECT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+      if ! why="$(cd "$PROJECT_DIR" && .agent/scripts/kit-task plan-check "$rel" 2>&1)"; then
+        key="$(json_get session_id)|$(git -C "$PROJECT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null)|$(printf '%s' "$why" | cksum | cut -d' ' -f1)"
+        if ! grep -qxF -- "$key" "$PROJECT_DIR/.agent/local/plan-gate.state" 2>/dev/null; then
+          mkdir -p "$PROJECT_DIR/.agent/local" && printf '%s\t%s\n' "$key" "$rel" > "$PROJECT_DIR/.agent/local/plan-gate.pending"
+          ask "plan gate — code before the plan is ready ('$rel'):
+$(printf '%s\n' "$why" | sed 's/^/  - /')
+Refuse, and the agent finishes the plan and stops for your review first. Approve only to let it edit code anyway
+(asked again in this session when the plan's state changes)."
+        fi
+      fi
+    fi
     ;;
 esac
 exit 0

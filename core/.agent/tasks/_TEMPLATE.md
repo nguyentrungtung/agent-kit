@@ -5,7 +5,8 @@ status: todo
 type: {{TYPE}}
 priority: {{PRIORITY}}
 tags: {{TAGS}}
-template: 2
+size: {{SIZE}}
+template: 3
 goal_ref: G?
 change: {{CHANGE}}
 depends_on: []
@@ -14,19 +15,26 @@ branch:
 worktree:
 issue:
 created: {{DATE}}
+plan_approved:
 started:
 done:
 ---
 # {{ID}} — {{TITLE}}
-<!-- Workflow (kit-task playbook): 1 Understand → 2 Clarify → 3 Solution → 4 Tests first → 5 Implement → 6 Verify → 7 Document → 8 Finish.
+<!-- Workflow (kit-task playbook): 1 Understand → 2 Clarify → 3 Solution → [human approves the plan] → 4 Tests first → 5 Implement
+     → 6 Verify → 7 Document → 8 Finish.
+     size: S (≤ 150 changed lines, one obvious approach) · M (one vertical slice: 150–350, budget 500) · L (too big: kit-plan splits it
+     into M tasks — kit-task start refuses L). The Stop hook counts changed lines and stops a task that outgrows its size.
+     Plan gate (M): §1–§3, the ACs and docs/qa/<id>.md are written, then the agent STOPS and shows the plan; a human runs
+     `kit-task plan-ok` (writes plan_approved). Editing code before that asks the human (Claude Code hook); verify fails without it.
      `kit-task verify` / `finish` refuse until: §1 links a source, the §2 checklist is fully ticked and every question answered,
-     §3/§4/§7 are filled, every AC is ticked and tested, no `ASSUMPTION:` is left unconfirmed, ids resolve (kit-trace),
-     and (feature) a spec / living doc changed with the code, and a code review is recorded (`kit-task review "…"`). -->
+     every §3 sub-section is filled (S: Approach only), every AC says When … Then …, is ticked and tested, no `ASSUMPTION:` is left
+     unconfirmed, ids resolve (kit-trace), (feature) a spec / living doc changed with the code, and a code review is recorded. -->
 
 ## 1. Understand
 <!-- In your own words: the problem, who is affected, expected outcome. Link the source: issue / request / doc / plugin spec
      (set `change:` when using a spec plugin). Write a line "Source: <issue / request, who, date>" if no doc id applies.
-     Never invent ids — kit-trace checks them. -->
+     Facts beat guesses: what you READ or MEASURED (code paths, API responses, row counts, current behaviour) with where it came
+     from — a data source: profile it first (kit-da / kit-analysis). Never invent ids — kit-trace checks them. -->
 
 ## 2. Clarifications
 <!-- Walk EVERY item BEFORE designing and tick it: when the answer is known (from docs or the human), or when it does not apply —
@@ -48,20 +56,36 @@ done:
 |---|---|---|---|
 
 ## Acceptance criteria
-<!-- Given/When/Then. Copied from the story / spec scenarios. Ticked only when an automated test proves it. -->
+<!-- Behaviour, written BEFORE the code: Given … When … Then … (Vietnamese: Cho … Khi … Thì …) — verify checks When + Then.
+     Not evidence ("ran OK locally") — that goes in §7. Copied from the story / spec scenarios. Ticked only when a test proves it. -->
 - [ ] AC1 — Given … When … Then …
 
 ## Out of scope
 
 ## 3. Solution
-<!-- Approach + rejected alternatives; reuse found (via installed code-intelligence / grep); files/modules touched; data/API changes
-     (and active spec design doc when enabled). Project-wide decision → kit-adr. -->
+<!-- The plan the human approves (kit-task plan-ok). Every sub-section is filled for a feature/fix/refactor of size M — verify checks each
+     one; size S and docs/chore/… tasks need Approach only. Write it here, not as a pointer: a line "see docs/x" is a reading list, not a plan. Project-wide decision → kit-adr. -->
+### Approach
+<!-- how, step by step; reuse found (code intelligence / grep); data / API / schema changes -->
+
+### Alternatives considered
+<!-- at least one real option and why it lost; "none — <why only one way exists>" when that is the truth -->
+
+### Touches
+<!-- files / modules / tables / endpoints / jobs this changes, and who else depends on them -->
+
+### Risks
+<!-- what can break (prod data, other sources, performance, rollout order) and how it is detected or rolled back -->
+
+### Slices
+<!-- the order of green, checkpointed steps (each ≤ checkpoint_max_loc lines). More than one task's worth → size L: split it. -->
 
 ## 4. Test plan
-<!-- Link docs/qa/{{ID}}.md (create: .agent/scripts/kit-new testplan {{ID}}). Tests are written and seen failing BEFORE the code. -->
+<!-- Link docs/qa/{{ID}}.md (create: .agent/scripts/kit-new testplan {{ID}}) — part of the plan the human approves (size S: before verify).
+     Tests are written and seen failing BEFORE the code. -->
 
 ## 5. Implementation steps
-<!-- Small verifiable steps; each ends green (kit-run check) + kit-task checkpoint. -->
+<!-- Follows §3 Slices; each step ends green (kit-run check) + kit-task checkpoint. -->
 1.
 
 ## 7. Result

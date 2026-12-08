@@ -30,18 +30,22 @@
 
 ## 2. Core workflow (never skip a step) — details: `.agent/rules/core/workflow.md`
 ```
-source / plugin planning ─▶ kit-task start ─▶ 1 understand ─▶ 2 clarify (ask!) ─▶ 3 solution ─▶ 4 tests first (red)
-   ─▶ 5 implement + checkpoint ─▶ 6 verify ─▶ 7 document (living docs) ─▶ 8 kit-task finish ─▶ human merge
+source / plugin planning ─▶ kit-task start ─▶ 1 understand ─▶ 2 clarify (ask!) ─▶ 3 solution ─▶ STOP: human plan-ok
+   ─▶ 4 tests first (red) ─▶ 5 implement + checkpoint ─▶ 6 verify ─▶ 7 document (living docs) ─▶ 8 kit-task finish ─▶ human merge
              ▲                                                              │
              └────────────────────── kit-task rollback ◀────────────────────┘
 ```
 - **No code without a task. No task without acceptance criteria. Unclear → ask, never guess.** Low-risk unknown → `ASSUMPTION:`; only a human marks it `CONFIRMED:`.
   Only a human accepts or rejects an ADR (`kit-adr accept|reject`). Everything waiting for the human: `.agent/scripts/kit-questions`.
+- **Plan before code (size M):** write §1–§3 + ACs + test plan, then STOP and show the plan; the human runs `kit-task plan-ok`.
+  Never run it or write `plan_approved:` yourself. A broad request is size L → `kit-plan` splits it first.
 - Never cite an id, file, function or library API you have not seen — `kit-trace` and CI catch invented ids.
 - Work **only on a task branch** (`<type>/TASK-NNN-slug`, gitflow: `.agent/rules/core/git-workflow.md`). `main` (go-live only), `develop` (integration), `staging`, `release/*`, `hotfix/*` are protected.
 - Create documents with `.agent/scripts/kit-new` — never invent the skeleton.
 - Small steps: change → `kit-run check` → `kit-task checkpoint "<what is now working>"`. Same error 3× → rollback, LESSONS.md, re-plan.
 - **Full-stack Developer on Vertical Slices (Size M: 150–350 LOC)**: One agent implements DB + Logic + API + UI + Tests for a feature. Never split tasks horizontally.
+  Budget 500 changed lines (`size_loc_m`). Claude Code hooks: Edit/Write of code before the plan asks the human; the Stop hook asks
+  for a checkpoint every `checkpoint_max_loc` lines and stops a task past its size budget (`kit-task size`).
 - Done = `kit-task verify` passes + `.agent/checklists/definition-of-done.md`. Then `kit-task finish`. CI re-runs `kit-task verify` on the PR.
 
 ## 3. Hard rules (also enforced by hooks / git hooks / CI)

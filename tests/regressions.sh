@@ -192,7 +192,7 @@ perl -pi -e 's/^kit_version:.*/kit_version: 0.10.0/' "$d/.agent/project.yaml"   
 perl -ni -e 'print unless /^require_project_context:/' "$d/.agent/project.yaml"   # … so it has no require_project_context key either
 out="$(cd "$d" && git add -A && git commit -qm "chore: init" --no-verify && git branch develop && git checkout -q develop \
   && .agent/scripts/kit-task new "Old task" >/dev/null && f="$(ls .agent/tasks/TASK-001-*.md)" \
-  && perl -0pi -e 's/^template: 2\n//m; s/^- \[ \] [A-Z][^\n]*\n//mg; s/(## 2\. Clarifications\n)/$1None\n/' "$f" \
+  && perl -0pi -e 's/^template: [0-9]+\n//m; s/^- \[ \] [A-Z][^\n]*\n//mg; s/(## 2\. Clarifications\n)/$1None\n/' "$f" \
   && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1 \
   && perl -pi -e 's/^kit_version:.*/kit_version: 0.11.0/' .agent/project.yaml && git commit -qam "chore: upgrade kit to 0.11" --no-verify \
   && mkdir -p docs/notes && echo 'See US-99 (dangling id elsewhere in the repo).' > docs/notes/x.md \
@@ -218,9 +218,9 @@ check "hand-written review line is not accepted"    "printf '%s\n' \"\$out\" | g
 
 printf '\n== template 2 cannot be switched off by deleting the line; a customised _TEMPLATE.md still yields template 2\n'
 out="$(cd "$d" && .agent/scripts/kit-task new "After the upgrade" >/dev/null && f="$(ls .agent/tasks/TASK-002-*.md)" \
-  && perl -0pi -e 's/^template: 2\n//m' "$f" && { .agent/scripts/kit-task verify TASK-002 2>&1 || true; })"
+  && perl -0pi -e 's/^template: [0-9]+\n//m' "$f" && { .agent/scripts/kit-task verify TASK-002 2>&1 || true; })"
 check "deleted template line still enforces gates"  "printf '%s\n' \"\$out\" | grep -q 'tick every item of the checklist'"
-out="$(cd "$d" && perl -0pi -e 's/^template: 2\n//m' .agent/tasks/_TEMPLATE.md && .agent/scripts/kit-task new "From custom template" >/dev/null \
+out="$(cd "$d" && perl -0pi -e 's/^template: [0-9]+\n//m' .agent/tasks/_TEMPLATE.md && .agent/scripts/kit-task new "From custom template" >/dev/null \
   && grep -h '^template:' .agent/tasks/TASK-003-*.md)"
 check "new task from a customised template is 2"    "[ \"\$out\" = 'template: 2' ]"
 out="$(cd "$d" && perl -0pi -e 's/^- \[ \] [A-Z][^\n]*\n//mg' .agent/tasks/_TEMPLATE.md && .agent/scripts/kit-task new "Older template body" 2>&1 >/dev/null; grep -c '^- \[ \] ' .agent/tasks/TASK-004-*.md)"
@@ -1311,7 +1311,7 @@ os_doc_rc=0; os_doc_out="$(cd "$P_OS" && PATH="$WORK/badbin:$PATH" .agent/script
 check "kit-doctor survives non-zero openspec --version shim" "[ $os_doc_rc -le 1 ] && printf '%s\n' \"\$os_doc_out\" | grep -q 'failed to report version' && printf '%s\n' \"\$os_doc_out\" | grep -qE 'all .* checks ok|warning\(s\)|problem\(s\)'"
 
 # guard-files.rules edge cases: no trailing newline, empty pattern skipped, CRLF, & expansion, .agent/plugins/ ask
-mkdir -p "$P_OS/.agent/plugins/r"
+mkdir -p "$P_OS/.agent/plugins/r"; perl -pi -e 's/^plan_gate:.*/plan_gate: off/' "$P_OS/.agent/project.yaml"   # this case is about rules files only
 printf 'ask\t\tshould_not_match\r\n  # comment\r\nask\t^docs/foo/\tedit $rel' > "$P_OS/.agent/plugins/r/guard-files.rules"
 gf_other="$(jq -cn '{tool_name:"Edit",tool_input:{file_path:"src/app.js"}}' | CLAUDE_PROJECT_DIR="$P_OS" "$P_OS/.agent/hooks/guard-files.sh" 2>&1 || true)"
 gf_nonl="$(jq -cn '{tool_name:"Edit",tool_input:{file_path:"docs/foo/a&b.md"}}' | CLAUDE_PROJECT_DIR="$P_OS" "$P_OS/.agent/hooks/guard-files.sh" 2>&1 || true)"
@@ -1416,7 +1416,7 @@ lf_rc=0; lf_out="$(cd "$LF" && git checkout -q -b develop && .agent/scripts/kit-
   && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1 && f="$(ls .agent/tasks/TASK-001-*.md)" \
   && perl -0pi -e 's/(## 1\. Understand\n(?:<!--.*?-->\n)?)/$1Source: readme request (T, 2026-11-30)\n/s; s/^- \[ \] (.*)$/- [x] $1 — n\/a: chore/mg; s/(## 3\. Solution\n(?:<!--.*?-->\n)?)/$1Edit README only.\n/s; s/(## 7\. Result\n(?:<!--.*?-->\n)?)/$1README tidied.\n/s' "$f" \
   && .agent/scripts/kit-task finish 2>&1)" || lf_rc=$?
-check "--local: kit-task finish completes although .agent/ is git-ignored" "[ $lf_rc -eq 0 ] && printf '%s' \"\$lf_out\" | grep -q 'no remote: merge manually'"
+check "--local: kit-task finish completes although .agent/ is git-ignored" "[ $lf_rc -eq 0 ] && printf '%s' \"\$lf_out\" | grep -q 'nothing pushed and no PR opened'"
 check "existing docs kept without *.kit-new or unrequested docs/qa/TEST-PLAN.md" "[ ! -e \"\$SD/docs/README.md.kit-new\" ] && [ ! -e \"\$SD/docs/data/SOURCES.md.kit-new\" ] && [ ! -e \"\$SD/docs/qa/TEST-PLAN.md\" ] && grep -q 'Repo README' \"\$SD/docs/README.md\""
 check "stale local develop behind main picks trunk-based flow" "[ \"\$(yv \"\$SD\" develop_branch)\" = main ] && grep -q \"stale 'develop'\" \"\$SD.log\""
 # …but a --no-ff release merge into main (with a commit made on the release branch) is gitflow working as intended
@@ -2285,6 +2285,140 @@ check "the crontab line quotes paths and escapes %"         "printf '%s' \"\$xs_
 dr="$(cd "$OB" && .agent/scripts/kit-doctor 2>&1 || true)"
 check "kit doctor reports the vault and that this repo is registered" "printf '%s' \"\$dr\" | grep -q 'knowledge vault:' && printf '%s' \"\$dr\" | grep -q 'registered for the lessons harvest'"
 unset KIT_KB_CONFIG_DIR KIT_KB_STATE_DIR KIT_KB_DATA_DIR KIT_KB_LAUNCHD_DIR KIT_KB_NO_LAUNCHCTL
+fi
+
+if in_shard 12; then
+printf '\n== 0.25 workflow gates: local-only push, plan gate + plan-ok, size gate, template 3 verify\n'
+wg_project() { # wg_project <dir> [kit init args…] — node project on develop, PROJECT.md filled, no tool commands (kit-run check passes offline)
+  local d="$1"; shift; fresh "$d"
+  (cd "$d" && git init -q -b main && printf '{"name":"x","version":"1.0.0"}\n' > package.json && git add -A && git -c core.hooksPath=/dev/null commit -qm "chore: init" --no-verify)
+  "$KIT" init "$d" --stack node --modules none --harness claude --yes --no-deps --no-setup --no-tools "$@" >"$d.log" 2>&1 || true
+  fill_project "$d"
+  perl -pi -e 's/^(cmd_(?:lint|test|test_fast|format_check|typecheck|build|arch|audit|dup|coverage|specs)):.*/$1:/; s/^stop_checks:.*/stop_checks: none/' "$d/.agent/project.yaml"
+  commit_all "$d" >/dev/null 2>&1 || true   # a shared install: the kit is committed on main (a --local one keeps it out of git: nothing to add)
+  (cd "$d" && git branch develop && git checkout -q develop)
+}
+wg_fill() { # wg_fill <task file> [S] — a complete plan: §1 source, §2 ticked, §3 (every sub-section, or Approach for S), ACs in When/Then
+  perl -0pi -e 's/(## 1\. Understand\n(?:<!--.*?-->\n)?)/$1Source: request (T, 2026-12-08). Measured: the list returns 20 rows.\n/s; s/^- \[ \] (Actor|Data|Edge|Errors|Numbers|State|Integrations|Scope)(.*)$/- [x] $1$2 — known/mg;
+    s/(### Approach\n(?:<!--.*?-->\n)?)/$1Add the endpoint.\n/s; s/- \[ \] AC1 — Given … When … Then …/- [ ] AC1 — Given an order When GET \/orders Then 200/' "$1"
+  [ "${2:-}" = S ] || perl -0pi -e 's/(### (?:Alternatives considered|Touches|Risks|Slices)\n(?:<!--.*?-->\n)?)/$1filled\n/sg' "$1"
+}
+
+# B1 — a --local install never pushes: not on checkpoint (push_checkpoints: true), not on finish
+LR="$WORK/wg-remote.git"; rm -rf "$LR"; git init -q --bare "$LR"
+L="$WORK/wg-local"; wg_project "$L" --local
+(cd "$L" && git remote add origin "$LR" && git -c core.hooksPath=/dev/null push -q origin main develop 2>/dev/null)
+lo="$(cd "$L" && grep -q '^push_checkpoints: true' .agent/project.yaml && .agent/scripts/kit-task new "Small fix" --type fix --size S >/dev/null \
+  && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1 && mkdir -p tests src && echo t > tests/a.test.js && echo x > src/a.js \
+  && .agent/scripts/kit-task checkpoint "a works" 2>&1)"
+check "--local: checkpoint keeps the restore point local (push_checkpoints: true ignored)" "git -C \"\$L\" rev-parse -q --verify refs/tags/kit/TASK-001/cp-1 >/dev/null && ! git ls-remote --heads \"\$LR\" | grep -q TASK-001 && ! printf '%s' \"\$lo\" | grep -q 'pushed backup'"
+lf="$(cd "$L" && f="$(ls .agent/tasks/TASK-001-*.md)" && wg_fill "$f" S && perl -0pi -e 's/- \[ \] AC1/- [x] AC1/; s/(## 7\. Result\n(?:<!--.*?-->\n)?)/$1Fixed.\n/s' "$f" \
+  && sv0="$( { .agent/scripts/kit-task verify 2>&1 || true; } )" && printf '%s' "$sv0" > "$WORK/wg-s-noplan.out" \
+  && .agent/scripts/kit-new testplan TASK-001 >/dev/null 2>&1 && perl -pi -e 's/\| \| todo \|\s*$/| tests\/a.test.js | automated |/' docs/qa/TASK-001.md \
+  && .agent/scripts/kit-task review "BLOCKER 0 · MAJOR 0 · MINOR 0 — by code-reviewer" >/dev/null && .agent/scripts/kit-task finish 2>&1 || true)"
+check "--local: finish pushes nothing, opens no PR, and names the team branch without the task id" "! git ls-remote --heads \"\$LR\" | grep -q 'fix/' && printf '%s' \"\$lf\" | grep -q 'nothing pushed' && printf '%s' \"\$lf\" | grep -q 'HEAD:fix/small-fix'"
+N="$WORK/wg-shared"; wg_project "$N"; NR="$WORK/wg-shared-remote.git"; rm -rf "$NR"; git init -q --bare "$NR"
+(cd "$N" && git remote add origin "$NR" && git -c core.hooksPath=/dev/null push -q origin main develop 2>/dev/null && .agent/scripts/kit-task new "Shared" --size S >/dev/null \
+  && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1 && echo x > a.js && .agent/scripts/kit-task checkpoint "a" >/dev/null 2>&1) || true
+check "a shared install still pushes checkpoints (push_checkpoints: true)" "git ls-remote --heads \"\$NR\" | grep -q 'TASK-001'"
+check "size S skips the plan approval, not the test plan: verify fails without docs/qa (review finding)" "grep -q 'missing docs/qa/TASK-001.md' \"\$WORK/wg-s-noplan.out\" && ! grep -q 'plan not approved' \"\$WORK/wg-s-noplan.out\""
+
+# B2 / C — plan-check, plan-ok, the PreToolUse plan gate and its memory
+P="$WORK/wg-plan"; wg_project "$P"
+pc() { local rc=0; (cd "$P" && .agent/scripts/kit-task plan-check "$1" >"$WORK/wg-pc.out" 2>&1) || rc=$?; echo "$rc"; }
+check "plan gate: code off a task branch → 'no task'; docs never gated" "[ \"\$(pc src/a.js)\" = 1 ] && grep -q 'no task' \"\$WORK/wg-pc.out\" && [ \"\$(pc docs/x.md)\" = 0 ] && [ \"\$(pc README.md)\" = 0 ]"
+nt1="$(jq -cn '{tool_name:"Edit",session_id:"nt",tool_input:{file_path:"src/a.js",old_string:"a",new_string:"b"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-files.sh" 2>/dev/null)"
+mkdir -p "$P/src" && echo x > "$P/src/a.js"   # the edit happened (post-edit runs only then, on a file that exists)
+jq -cn '{tool_name:"Edit",tool_input:{file_path:"src/a.js"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/post-edit.sh" >/dev/null 2>&1 || true
+nt2="$(jq -cn '{tool_name:"Edit",session_id:"nt",tool_input:{file_path:"src/b.js",old_string:"a",new_string:"b"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-files.sh" 2>/dev/null)"
+check "off a task branch, one approved ask covers the next files of the session (review finding)" "printf '%s' \"\$nt1\" | grep -q 'no task' && [ -z \"\$nt2\" ]"
+rm -rf "$P/.agent/local/plan-gate.state" "$P/src"   # kit-task start below needs a clean tree
+(cd "$P" && .agent/scripts/kit-task new "Orders API" >/dev/null && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1)
+PF="$(ls "$P"/.agent/tasks/TASK-001-*.md)"
+check "kit-task new writes template 3 with size M and an empty plan_approved" "grep -qx 'template: 3' \"\$PF\" && grep -qx 'size: M' \"\$PF\" && grep -qx 'plan_approved:' \"\$PF\""
+check "plan gate: an empty plan lists §1, §2, §3 sub-sections, ACs, test plan and the approval" "[ \"\$(pc src/a.js)\" = 1 ] && grep -q '§1 Understand' \"\$WORK/wg-pc.out\" && grep -q '8 checklist' \"\$WORK/wg-pc.out\" && grep -q 'Alternatives considered' \"\$WORK/wg-pc.out\" && grep -q 'none written' \"\$WORK/wg-pc.out\" && grep -q 'docs/qa/TASK-001.md' \"\$WORK/wg-pc.out\" && grep -q 'plan-ok TASK-001' \"\$WORK/wg-pc.out\""
+check "plan gate: a test file may come before the test plan doc" "[ \"\$(pc tests/orders.test.js)\" = 1 ] && ! grep -q 'docs/qa' \"\$WORK/wg-pc.out\""
+ok_rc=0; (cd "$P" && .agent/scripts/kit-task plan-ok >/dev/null 2>&1) || ok_rc=$?
+check "plan-ok refuses an incomplete plan" "[ $ok_rc -ne 0 ] && grep -qx 'plan_approved:' \"\$PF\""
+wg_fill "$PF"; perl -pi -e 's/^- \[ \] AC1 .*/- [ ] AC1 — ran OK locally, 23 rows\n- [ ] AC2 — Cho đơn mới Khi gọi GET Thì trả 200/' "$PF"
+check "ACs must state behaviour: evidence fails, Vietnamese Cho/Khi/Thì passes" "[ \"\$(pc src/a.js)\" = 1 ] && grep -q 'not in When … Then … form: AC1\$' \"\$WORK/wg-pc.out\""
+perl -pi -e 's/AC1 — ran OK locally, 23 rows/AC1 — Given an order When GET \/orders Then 200/' "$PF"; (cd "$P" && .agent/scripts/kit-new testplan TASK-001 >/dev/null 2>&1)
+check "a complete plan still waits for the human's plan-ok" "[ \"\$(pc src/a.js)\" = 1 ] && [ \"\$(grep -c . \"\$WORK/wg-pc.out\")\" = 1 ] && grep -q 'plan not approved' \"\$WORK/wg-pc.out\""
+gfp() { jq -cn --arg t "${3:-Edit}" --arg p "$1" --arg s "$2" '{tool_name:$t,session_id:$s,tool_input:{file_path:$p,old_string:"a",new_string:"b"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-files.sh" 2>/dev/null; }
+pep() { jq -cn --arg p "$1" '{tool_name:"Edit",tool_input:{file_path:$p}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/post-edit.sh" >/dev/null 2>&1; }
+mkdir -p "$P/src"; echo x > "$P/src/a.js"
+g1="$(gfp src/a.js s1)"; g2="$(gfp src/a.js s1)"; pep src/a.js; g3="$(gfp src/a.js s1)"; g4="$(gfp src/a.js s2)"
+check "plan gate hook asks before code while the plan is not approved" "printf '%s' \"\$g1\" | jq -e '.hookSpecificOutput.permissionDecision == \"ask\"' >/dev/null && printf '%s' \"\$g1\" | grep -q 'plan gate'"
+check "a refused edit asks again; an edit that happened is remembered for that session only" "printf '%s' \"\$g2\" | grep -q '\"ask\"' && [ -z \"\$g3\" ] && printf '%s' \"\$g4\" | grep -q '\"ask\"'"
+check "plan gate never asks for docs or notes" "[ -z \"\$(gfp docs/notes.md s1)\" ] && [ -z \"\$(gfp README.md s1)\" ]"
+perl -pi -e 's/^plan_gate:.*/plan_gate: off/' "$P/.agent/project.yaml"; g5="$(gfp src/a.js s7)"; perl -pi -e 's/^plan_gate:.*/plan_gate: ask/' "$P/.agent/project.yaml"
+check "plan_gate: off turns the hook off" "[ -z \"\$g5\" ]"
+pa="$(jq -cn --arg p "$PF" '{tool_name:"Edit",session_id:"s1",tool_input:{file_path:$p,old_string:"plan_approved:\n",new_string:"plan_approved: agent 2026-12-08 10:00\n"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-files.sh" 2>/dev/null)"
+check "the agent writing plan_approved: asks the human" "printf '%s' \"\$pa\" | grep -q 'only a human approves the plan'"
+gbp() { jq -cn --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-bash.sh" 2>/dev/null; }
+check "a checkpoint message that mentions plan-ok does not ask (review finding)" "[ -z \"\$(gbp '.agent/scripts/kit-task checkpoint \"document the plan-ok flow\"')\" ]"
+check "kit-task plan-ok from the agent asks, however it is spelled; reading the script does not" "gbp '.agent/scripts/kit-task plan-ok TASK-001' | grep -q 'approving a task plan' && gbp \"bash ./.agent/scripts/kit-task 'plan-ok'\" | grep -q 'approving a task plan' && [ -z \"\$(gbp 'grep -n plan-ok .agent/scripts/kit-task')\" ] && gbp \"sed -i 's/^plan_approved:.*/plan_approved: me/' .agent/tasks/x.md\" | grep -q 'plan_approved'"
+lw="$(jq -cn --arg p "$PF" '{tool_name:"Edit",session_id:"s1",tool_input:{file_path:$p,old_string:"size: M",new_string:"size: S"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-files.sh" 2>/dev/null)"
+lt="$(jq -cn --arg p "$PF" '{tool_name:"Edit",session_id:"s1",tool_input:{file_path:$p,old_string:"template: 3",new_string:"template: 2"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-files.sh" 2>/dev/null)"
+check "the agent lowering size: or template: of its task asks the human, from Edit or the shell (review finding)" "printf '%s' \"\$lw\" | grep -q 'drops gates' && printf '%s' \"\$lt\" | grep -q 'drops gates' && gbp \"sed -i 's/^size: M/size: S/' .agent/tasks/TASK-001-x.md\" | grep -q 'size: or template:'"
+(cd "$P" && .agent/scripts/kit-task plan-ok --by "Human H" >/dev/null 2>&1) || true
+check "plan-ok records who and when; plan-check passes afterwards" "grep -qE '^plan_approved: Human H [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}\$' \"\$PF\" && [ \"\$(pc src/a.js)\" = 0 ] && grep -q 'Plan approved by Human H' \"\$PF\""
+check "settings: plan-ok needs the human's OK, plan-check and size are allowed" "jq -e '.permissions.ask | index(\"Bash(.agent/scripts/kit-task plan-ok:*)\")' \"\$P/.claude/settings.json\" >/dev/null && jq -e '.permissions.allow | index(\"Bash(.agent/scripts/kit-task size)\")' \"\$P/.claude/settings.json\" >/dev/null"
+
+# template 3 verify: approval, §3 sub-sections, order warnings; size S relaxes; size L does not start
+vo="$(cd "$P" && sed -i.bak 's/^plan_approved:.*/plan_approved:/' "$PF" && rm -f "$PF.bak" && perl -0pi -e 's/(### Risks\n(?:<!--.*?-->\n)?)filled\n/$1/s' "$PF" && { .agent/scripts/kit-task verify 2>&1 || true; })"
+check "verify (template 3): fails without the plan approval and with an empty §3 sub-section" "printf '%s' \"\$vo\" | grep -q '3 plan not approved' && printf '%s' \"\$vo\" | grep -q '3 Solution: fill Risks'"
+(cd "$P" && echo 'code' > src/b.js && git add -A && git -c core.hooksPath=/dev/null commit -qm "code first" --no-verify && mkdir -p tests && echo t > tests/b.test.js && git add -A && git -c core.hooksPath=/dev/null commit -qm "tests later" --no-verify)
+vo="$(cd "$P" && { .agent/scripts/kit-task verify 2>&1 || true; })"
+check "verify warns when the tests came after the code" "printf '%s' \"\$vo\" | grep -q 'tests first: code came in'"
+(cd "$P" && .agent/scripts/kit-task new "Huge thing" --size L >/dev/null 2>&1)
+sl_rc=0; sl="$(cd "$P" && .agent/scripts/kit-task start TASK-002 2>&1)" || sl_rc=$?
+check "kit-task start refuses a size-L task" "[ $sl_rc -ne 0 ] && printf '%s' \"\$sl\" | grep -q 'size L' && [ \"\$(git -C \"\$P\" branch --show-current)\" = feature/TASK-001-orders-api ]"
+bad_size_rc=0; (cd "$P" && .agent/scripts/kit-task new "x" --size XL >/dev/null 2>&1) || bad_size_rc=$?
+check "kit-task new rejects an unknown size" "[ $bad_size_rc -ne 0 ]"
+LG="$WORK/wg-legacy"; wg_project "$LG"
+lv="$(cd "$LG" && .agent/scripts/kit-task new "Old" >/dev/null && f="$(ls .agent/tasks/TASK-001-*.md)" && perl -pi -e 's/^template: 3/template: 2/; s/^size: .*\n//; s/^plan_approved:.*\n//' "$f" \
+  && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1 && perl -0pi -e 's/(## 3\. Solution\n(?:<!--.*?-->\n)?)/$1Old-style solution.\n/s' "$f" && { .agent/scripts/kit-task verify 2>&1 || true; })"
+check "a template-2 task in flight is not asked for plan-ok, §3 sub-sections or When/Then" "printf '%s' \"\$lv\" | grep -q '3 Solution filled' && ! printf '%s' \"\$lv\" | grep -qE 'plan not approved|When … Then'"
+
+dv="$(cd "$LG" && .agent/scripts/kit-task new "Write the runbook" --type docs >/dev/null 2>&1 && f="$(ls .agent/tasks/TASK-002-*.md)" \
+  && perl -0pi -e 's/(### Approach\n(?:<!--.*?-->\n)?)/$1Write it.\n/s' "$f" && { .agent/scripts/kit-task verify TASK-002 2>&1 || true; })"
+check "a docs task of size M needs only §3 Approach, and no plan approval" "printf '%s' \"\$dv\" | grep -q '3 Solution filled (Approach' && ! printf '%s' \"\$dv\" | grep -q 'plan not approved'"
+
+# B3 — the size gate in the Stop hook
+Z="$WORK/wg-size"; wg_project "$Z"
+(cd "$Z" && .agent/scripts/kit-task new "Sized" >/dev/null && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1)
+sgz() { printf '{"stop_hook_active":false}' | CLAUDE_PROJECT_DIR="$Z" "$Z/.agent/hooks/stop-gate.sh" 2>/dev/null; }
+mkdir -p "$Z/src"; seq 1 100 > "$Z/src/small.js"
+check "size gate: under checkpoint_max_loc → the turn ends normally" "[ -z \"\$(sgz)\" ]"
+seq 1 300 > "$Z/src/a.js"; seq 1 900 > "$Z/data.csv"; z1="$(sgz)"
+check "size gate: past checkpoint_max_loc → checkpoint now (data/lock files not counted)" "printf '%s' \"\$z1\" | jq -e '.decision == \"block\"' >/dev/null && printf '%s' \"\$z1\" | grep -q '400 changed lines since the last restore point'"
+(cd "$Z" && .agent/scripts/kit-task checkpoint "a" >/dev/null 2>&1); seq 1 30 > "$Z/src/b.js"
+check "size gate: a checkpoint resets the count" "[ -z \"\$(sgz)\" ]"
+seq 1 200 > "$Z/src/c.js"; z2="$(sgz)"; z3="$(sgz)"
+check "size gate: past the size-M budget → stop adding scope, once per multiple of the budget" "printf '%s' \"\$z2\" | grep -q 'TASK-001 is past its size budget: 630 changed lines, size M allows 500' && [ -z \"\$z3\" ]"
+seq 1 400 > "$Z/src/d.js"; (cd "$Z" && .agent/scripts/kit-task checkpoint "d" >/dev/null 2>&1); seq 1 10 > "$Z/src/e.js"; z4="$(sgz)"
+check "size gate: … and again at twice the budget" "printf '%s' \"\$z4\" | grep -q '1040 changed lines'"
+(cd "$Z" && .agent/scripts/kit-task checkpoint "e" >/dev/null 2>&1); seq 1 600 > "$Z/src/f.js"; (cd "$Z" && .agent/scripts/kit-task checkpoint "f" >/dev/null 2>&1); z5="$(sgz)"
+check "size gate: the budget counts committed work — an agent that checkpoints before every stop is still stopped (review finding)" "[ -z \"\$(git -C \"\$Z\" status --porcelain -- src)\" ] && printf '%s' \"\$z5\" | grep -q '1640 changed lines'"
+(cd "$Z" && .agent/scripts/kit-task rollback --to cp-1 >/dev/null 2>&1 && seq 1 5 > src/g.js); zr="$(cd "$Z" && .agent/scripts/kit-task size)"
+check "size: after a rollback the count starts at the restore point still in HEAD's history (review finding)" "printf '%s' \"\$zr\" | grep -q '^since_cp=5 '"
+rm -f "$Z/src/g.js"; (cd "$Z" && git reset -q --hard "$(git for-each-ref --sort=-creatordate --format='%(refname:short)' 'refs/heads/backup/' | head -n1)")
+vz="$(cd "$Z" && { .agent/scripts/kit-task verify 2>&1 || true; })"
+check "verify warns the reviewer about a task past its size" "printf '%s' \"\$vz\" | grep -q 'size: 1640 changed lines, budget of size M is 500'"
+# finding 5 — plan-ok from the main checkout approves the worktree's copy
+WT="$WORK/wg-wt"; wg_project "$WT"; rm -rf "$WT-TASK-001"
+(cd "$WT" && .agent/scripts/kit-task new "Parallel" >/dev/null && git add -A && git -c core.hooksPath=/dev/null commit -qm "plan" --no-verify && .agent/scripts/kit-task start TASK-001 --worktree >/dev/null 2>&1) || true
+WF="$(ls "$WT-TASK-001"/.agent/tasks/TASK-001-*.md 2>/dev/null | head -n1)"
+[ -z "$WF" ] || { wg_fill "$WF"; (cd "$WT-TASK-001" && .agent/scripts/kit-new testplan TASK-001 >/dev/null 2>&1); }
+(cd "$WT" && .agent/scripts/kit-task plan-ok TASK-001 --by "Human W" >/dev/null 2>&1) || true
+check "plan-ok TASK-NNN run from the main checkout approves the task in its worktree (review finding)" "[ -n \"\$WF\" ] && grep -q '^plan_approved: Human W' \"\$WF\" && ! grep -q '^plan_approved: Human W' \"\$WT\"/.agent/tasks/TASK-001-*.md"
+
+# upgrade: the new keys reach an existing project.yaml
+U="$WORK/wg-up"; wg_project "$U"
+perl -ni -e 'print unless /^(plan_gate|require_plan_approval|checkpoint_max_loc|size_loc_s|size_loc_m|size_exclude_regex):/' "$U/.agent/project.yaml"
+commit_all "$U"; "$KIT" upgrade "$U" >"$U.up.log" 2>&1 || true
+check "kit upgrade adds the plan / size gate keys to an existing project.yaml" "grep -q '^plan_gate: ask' \"\$U/.agent/project.yaml\" && grep -q '^checkpoint_max_loc: 250' \"\$U/.agent/project.yaml\" && grep -q '^size_loc_m: 500' \"\$U/.agent/project.yaml\""
 fi
 
 if [ "$SHARD_TOTAL" -gt 0 ]; then
