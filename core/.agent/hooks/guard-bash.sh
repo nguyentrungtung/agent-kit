@@ -74,12 +74,14 @@ fi
 if C="$c" perl -e '
   my $q = $ENV{C}; $q =~ s/\\//g; $q =~ s/\$[\x27\x22]|[\x27\x22]//g;
   for my $seg (split /[;&|\n()]+/, $q) {
-    next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat)\b/;
+    next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat|echo|printf)\b/;
     exit 0 if $seg =~ /(?:^|[\s\/])kit-task\s+plan-ok\b/;   # the subcommand itself — a message that mentions plan-ok is not one
+    # …or plan-ok as the first argument of whatever runs ($K plan-ok, kit-tas? plan-ok): the script name need not be spelled out
+    exit 0 if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:(?:env|bash|sh|zsh|command|exec|nohup)\s+)*\S+\s+plan-ok(?:\s|$)/;
   }
   exit 1;
 '; then
-  ask "approving a task plan (kit-task plan-ok) — only the human approves the plan, after reading §1–§4; approve only if they asked for it: $cmd"
+  ask "approving a task plan (kit-task plan-ok) — Allow = YOU approve the plan, after reading §1–§4 of the task file. Deny if you have not said yes to it: $cmd"
 fi
 is_trusted_kit_cmd && exit 0
 
@@ -479,8 +481,12 @@ if W="$writes" C="$c_w" perl -e '
 fi
 re '(?:^|[^`A-Za-z])CONFIRMED:' "$c" && re "$writes" "$c_w" \
   && ask "writing 'CONFIRMED:' from the shell — only a human confirms an assumption: $cmd"
-re '(?:^|[^A-Za-z_])(size|template):\s*[A-Za-z0-9]' "$c" && re '\.agent/tasks/' "$c" && re "$writes" "$c_w" \
-  && ask "changing a task's size: or template: from the shell — a smaller size or an older template drops gates (plan approval, test plan); the human decides: $cmd"
+# any spelling of the field (a deleted line has no value: sed '/^template:/d') in a task file named by path or by its id
+re '(?:^|[^A-Za-z_])(size|template|type):' "$c" && re '\.agent/tasks\b|TASK-[0-9]+-' "$c" && re "$writes" "$c_w" \
+  && ask "changing a task's size:, template: or type: from the shell — a smaller size, an older template or a non-feature type drops gates (plan approval, test plan); the human decides: $cmd"
+# the gate switches (plan_gate, require_plan_approval, checkpoint_max_loc, size budgets) live here: an Edit asks, so does the shell
+re '\.agent\b' "$c" && re '(?:^|[^A-Za-z0-9_.-])project\.yaml\b' "$c" && re "$writes" "$c_w" \
+  && ask "changing .agent/project.yaml from the shell — it holds the lint/test commands, protected branches and the gate switches: $cmd"
 re 'plan_approved:\s*[^\s\x27\x22]' "$c" && re "$writes" "$c_w" \
   && ask "writing 'plan_approved:' from the shell — only a human approves the plan (.agent/scripts/kit-task plan-ok <TASK-ID>): $cmd"
 re '(?i)status:\s*[\\"\x27]*(accepted|rejected)' "$c" && re "$writes" "$c_w" \

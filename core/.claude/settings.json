@@ -121,6 +121,16 @@
             "timeout": 90
           }
         ]
+      },
+      {
+        "matcher": "NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.agent/hooks/post-edit.sh",
+            "timeout": 90
+          }
+        ]
       }
     ],
     "Stop": [

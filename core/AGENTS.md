@@ -37,8 +37,9 @@ source / plugin planning ─▶ kit-task start ─▶ 1 understand ─▶ 2 clar
 ```
 - **No code without a task. No task without acceptance criteria. Unclear → ask, never guess.** Low-risk unknown → `ASSUMPTION:`; only a human marks it `CONFIRMED:`.
   Only a human accepts or rejects an ADR (`kit-adr accept|reject`). Everything waiting for the human: `.agent/scripts/kit-questions`.
-- **Plan before code (size M):** write §1–§3 + ACs + test plan, then STOP and show the plan; the human runs `kit-task plan-ok`.
-  Never run it or write `plan_approved:` yourself. A broad request is size L → `kit-plan` splits it first.
+- **Plan before code (size M):** write §1–§3 + ACs + test plan, then STOP, show the plan and ask "Approve this plan?".
+  Only after the human says yes do you run `kit-task plan-ok TASK-NNN --by "<name>"` — their Allow on that prompt approves it.
+  Never approve on your own or write `plan_approved:`. A broad request is size L → `kit-plan` splits it first.
 - Never cite an id, file, function or library API you have not seen — `kit-trace` and CI catch invented ids.
 - Work **only on a task branch** (`<type>/TASK-NNN-slug`, gitflow: `.agent/rules/core/git-workflow.md`). `main` (go-live only), `develop` (integration), `staging`, `release/*`, `hotfix/*` are protected.
 - Create documents with `.agent/scripts/kit-new` — never invent the skeleton.

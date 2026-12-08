@@ -255,13 +255,18 @@ cmd_cleanup() {
 
 cmd_checkpoint() {
   local id msg="${1:-wip}"; id="$(require_task_branch)"
+  local n empty=""
   if git diff --quiet && git diff --cached --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
-    info "nothing to checkpoint"; return
+    # a clean tree whose HEAD no checkpoint marks yet (work committed by hand, the base branch merged in): mark HEAD itself
+    if [ -n "$(git tag -l "kit/$id/cp-*" --points-at HEAD)" ] || [ -z "$(git rev-list -n1 "$(task_base_commit "$id" "$(fm_get "$(task_file "$id")" type)")..HEAD" 2>/dev/null)" ]; then
+      info "nothing to checkpoint"; return
+    fi
+    empty=--allow-empty   # a --local install does not track the task file: the commit may then hold nothing
   fi
-  local n; n="$(next_cp "$id")"
+  n="$(next_cp "$id")"
   log_progress "$(task_file "$id")" "checkpoint cp-$n: $msg"
   git add -A
-  git commit -q -m "chore($id): checkpoint $n - $msg" || die "commit blocked (see hook output above)"
+  git commit -q $empty -m "chore($id): checkpoint $n - $msg" || die "commit blocked (see hook output above)"
   git tag -f "kit/$id/cp-$n" >/dev/null
   audit_event task action=checkpoint task="$id" cp="cp-$n" msg="$msg"
   if local_only; then :   # --local install: a restore point stays on this machine whatever push_checkpoints says
@@ -397,11 +402,15 @@ s2_open() { # s2_open <file> → "<open boxes> <unanswered question numbers…>"
   unanswered="$(printf '%s\n' "$s2" | sed 's/\\|/¦/g' | awk -F'|' '/^\|[[:space:]]*[0-9]+[[:space:]]*\|/ { q=$3; a=$4; gsub(/[[:space:]]/,"",q); gsub(/[[:space:]]/,"",a); n=$2; gsub(/[[:space:]]/,"",n); if (q!="" && a=="") printf " #%s", n }')"
   printf '%s%s' "${open:-0}" "$unanswered"
 }
+AC_DONE_RE=$'(^|\n)[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\\[[xX]\\]'
+AC_OPEN_RE=$'(^|\n)[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\\[ \\]'
 ac_problems() { # ac_problems <file> → "none" when there is no real AC, else the AC ids that do not say When … Then …
+  # an AC is any checklist item: "- [ ] AC1 …", "* [ ] **AC-2** …", "1. [ ] …", or one without an id (reported as "#<n>")
   local ac; ac="$(section_body "$1" '^## Acceptance criteria')"
   printf '%s\n' "$ac" | perl -ne '
-    next unless /^\s*-\s+\[.\]\s+(AC[0-9]+)\b(.*)$/; my ($id, $t) = ($1, $2);
-    (my $bare = $t) =~ s/(?<![A-Za-z])(Given|When|Then)(?![A-Za-z])|…|\.\.\.|—|–|[:\-\s]//gi;
+    next unless /^\s*(?:[-*+]|\d+[.)])\s+\[.\]\s*(.*)$/; my $t = $1; $n++;
+    my $id = "#$n"; if ($t =~ s/^\**\s*(AC)[-_ ]?([0-9]+)\b\s*\**//i) { $id = "AC$2" }
+    (my $bare = $t) =~ s/(?<![A-Za-z])(Given|When|Then)(?![A-Za-z])|…|\.\.\.|—|–|[:\-\s*]//gi;
     next if $bare eq "";                                   # the template placeholder "AC1 — Given … When … Then …"
     $real++;
     # bytes, not characters: \b next to "ì" never matches, so the words are bounded by "no ASCII letter" instead
@@ -433,7 +442,7 @@ plan_problems() { # plan_problems <file> <id> <code|test|approve> → one line p
     echo "no test plan docs/qa/$id.md — .agent/scripts/kit-new testplan $id (tests are written and seen failing first)"
   fi
   if [ "$mode" != approve ] && plan_approval_needed "$f" "$type" "$size" "$tpl" && [ -z "$(fm_get "$f" plan_approved)" ]; then
-    echo "plan not approved yet — STOP, show the human §1–§4 and ask them to run: .agent/scripts/kit-task plan-ok $id"
+    echo "plan not approved yet — STOP, show the human §1–§4 and ask \"Approve this plan?\"; on their yes: .agent/scripts/kit-task plan-ok $id --by \"<name>\" (they Allow it)"
   fi
   return 0
 }
@@ -481,7 +490,8 @@ loc_since() { # loc_since <commit> → changed lines (added + removed) in code f
   local ref="$1" ex; ex="$(cfg size_exclude_regex '(^|/)(vendor|node_modules|dist|build|target)/|\.(lock|csv|tsv|snap|svg|min\.js|min\.css)$|-lock\.json$|(^|/)go\.sum$')"
   { git -c core.quotePath=false diff --numstat "$ref" -- 2>/dev/null | awk -F'\t' '$1 != "-" {print $1 + $2 "\t" $3}'
     git -c core.quotePath=false ls-files -o --exclude-standard | while IFS= read -r p; do
-      [ -f "$p" ] && grep -Iq . "$p" 2>/dev/null && printf '%s\t%s\n' "$(wc -l < "$p" | tr -d ' ')" "$p"; done
+      # if/then, not a && chain: an empty or binary file last in the list would end the loop with 1 (pipefail → no count at all)
+      if [ -f "$p" ] && grep -Iq . "$p" 2>/dev/null; then printf '%s\t%s\n' "$(wc -l < "$p" | tr -d ' ')" "$p"; fi; done
   } | while IFS="$(printf '\t')" read -r n p; do
       is_code_path "$p" || continue
       [ -n "$ex" ] && [[ $p =~ $ex ]] && continue
@@ -497,8 +507,12 @@ cmd_size() { # size [--quiet] — "since_cp=<n> cp_max=<n> total=<n> budget=<n> 
   type="$(fm_get "$f" type)"; size="$(size_of "$f")"; tpl="$(tpl_of "$f")"
   base="$(task_base_commit "$id" "${type:-feature}")"; [ -n "$base" ] || base=HEAD
   cpref="$base"
-  for cp in $(git tag -l "kit/$id/cp-*" | sed 's/.*cp-//' | sort -rn); do   # newest first; after a rollback later tags are not in HEAD
-    git merge-base --is-ancestor "kit/$id/cp-$cp" HEAD 2>/dev/null && { cpref="kit/$id/cp-$cp"; break; }
+  # newest checkpoint in HEAD's history (after a rollback later tags are not) that already holds the base: once the base branch
+  # is merged or rebased in, an older checkpoint would count the base's new lines as this task's — the base is then the point
+  for cp in $(git tag -l "kit/$id/cp-*" | sed 's/.*cp-//' | sort -rn); do
+    git merge-base --is-ancestor "kit/$id/cp-$cp" HEAD 2>/dev/null || continue
+    git merge-base --is-ancestor "$base" "kit/$id/cp-$cp" 2>/dev/null && cpref="kit/$id/cp-$cp"
+    break
   done
   since="$(loc_since "$cpref")"; total="$(loc_since "$base")"
   budget=0; [ "$tpl" -ge 3 ] && budget="$(size_budget "$size")"   # older task files were never sized
@@ -639,7 +653,7 @@ $(printf '%s\n' "$asm" | head -n 10 | sed 's/^/    /')"; fi
 $(printf '%s\n' "$tr" | grep -E '^[[:space:]]+[^ ]*E[^ ]*[[:space:]]' | head -n 10 | sed 's/^[[:space:]]*/    /')"; fi
   fi
   ac="$(section_body "$f" '^## Acceptance criteria')"
-  if printf '%s\n' "$ac" | grep -qE '^- \[[xX]\]' && ! printf '%s\n' "$ac" | grep -qE '^- \[ \]'; then gate ok "all acceptance criteria ticked"
+  if [[ $ac =~ $AC_DONE_RE ]] && ! [[ $ac =~ $AC_OPEN_RE ]]; then gate ok "all acceptance criteria ticked"
   else gate no "acceptance criteria: every item must be ticked [x] (and proven by a test)"; fi
   if [ "$tpl" -ge 3 ]; then
     local acp; acp="$(ac_problems "$f")"

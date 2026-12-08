@@ -7,7 +7,7 @@ Every task traces back to an explicit source (requirement, spec/change, issue, o
 | 1 | **Understand** — read the task (including `tags`), its linked source/spec (if plugins active), check topic lessons in `.agent/memory/LESSONS.md` (`kit-context --topic <tag>`), relevant rules | Task §1 in your own words | §1 not empty + source linked |
 | 2 | **Clarify** — tick every item of the ambiguity checklist below (ticked + "n/a: why" when it does not apply); ask the human one round (`core/questions.md` — further rounds are normal); never guess a business fact | Task §2 checklist + Q&A table | every checklist item ticked (8 standard dimensions; missing ones only warn), every question answered |
 | 3 | **Solution** — check existing code first (code intelligence / grep); fill Approach · Alternatives considered · Touches · Risks · Slices in the task file; ACs as When … Then … | Task §3; ADR for project-wide choices | every §3 sub-section filled (size S, docs/chore tasks: Approach) |
-| 3b | **Plan review (size M)** — create the test plan, then STOP: brief the human (facts, answers + open assumptions, approach + rejected options, risks, slices, ACs) | the human runs `kit-task plan-ok` → `plan_approved:` | code edits ask the human until then (plan gate hook); `verify` fails without it |
+| 3b | **Plan review (size M)** — create the test plan, then STOP: brief the human (facts, answers + open assumptions, approach + rejected options, risks, slices, ACs) | the human says yes → the agent runs `kit-task plan-ok TASK-NNN --by <name>`, the human Allows the prompt (or runs it) → `plan_approved:` | code edits ask the human until then (plan gate hook); `verify` fails without it |
 | 4 | **Tests first** — test cases from every AC (`kit-new testplan`), write them, see them FAIL for the right reason | `docs/qa/TASK-NNN.md` + test code | every AC in the test plan |
 | 5 | **Implement** — smallest change that passes; follow `.agent/rules/`; checkpoint each green step | code + `kit-task checkpoint` | `kit-run check` green; ≤ `checkpoint_max_loc` lines between restore points, task within its size budget (Stop hook) |
 | 6 | **Verify** — all tests pass, review in a fresh context (`kit-review` → `kit-task review "…"`), security (`kit-security`) when relevant, DoD checklist | ticked ACs, review line in Progress log | `kit-task verify` (also run by CI on the PR) |
@@ -18,7 +18,7 @@ Every task traces back to an explicit source (requirement, spec/change, issue, o
 | Size | Changed lines (code; docs, lock and data files not counted) | Plan approval | Test plan |
 |---|---|---|---|
 | **S** | ≤ `size_loc_s` (150) — one obvious approach | not needed (§3 Approach only) | before verify, not before code |
-| **M** | 150–350 aimed, ≤ `size_loc_m` (500) — one vertical slice | human runs `kit-task plan-ok` | `docs/qa/TASK-NNN.md` before code |
+| **M** | 150–350 aimed, ≤ `size_loc_m` (500) — one vertical slice | human approves (`kit-task plan-ok`) | `docs/qa/TASK-NNN.md` before code |
 | **L** | more — several slices | `kit-task start` refuses: `kit-plan` splits it into M tasks | — |
 A task that grows past its budget is stopped by the Stop hook (once per multiple of the budget): finish the slice, put the rest
 into new tasks, or let the human raise the size. Task files from before template 3 have no size and no budget.
