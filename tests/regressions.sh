@@ -2343,7 +2343,11 @@ check "plan-ok refuses an incomplete plan" "[ $ok_rc -ne 0 ] && grep -qx 'plan_a
 wg_fill "$PF"; perl -pi -e 's/^- \[ \] AC1 .*/- [ ] AC1 — ran OK locally, 23 rows\n- [ ] AC2 — Cho đơn mới Khi gọi GET Thì trả 200/' "$PF"
 check "ACs must state behaviour: evidence fails, Vietnamese Cho/Khi/Thì passes" "[ \"\$(pc src/a.js)\" = 1 ] && grep -q 'not in When … Then … form: AC1\$' \"\$WORK/wg-pc.out\""
 perl -pi -e 's/AC1 — ran OK locally, 23 rows/AC1 — Given an order When GET \/orders Then 200/' "$PF"; (cd "$P" && .agent/scripts/kit-new testplan TASK-001 >/dev/null 2>&1)
-check "a complete plan still waits for the human's plan-ok" "[ \"\$(pc src/a.js)\" = 1 ] && [ \"\$(grep -c . \"\$WORK/wg-pc.out\")\" = 1 ] && grep -q 'plan not approved' \"\$WORK/wg-pc.out\""
+# what matters: the approval is the only plan problem left. Lines that are not plan problems (a tool's warning on stderr) do not
+# count, and the output is shown when it holds anything else, so a CI-only failure says what it saw.
+pc_rc="$(pc src/a.js)"; pc_other="$(grep -E '^(§|Acceptance|no test plan|no task|task file)' "$WORK/wg-pc.out" || true)"
+[ "$(grep -c . "$WORK/wg-pc.out")" = 1 ] || sed 's/^/       plan-check: /' "$WORK/wg-pc.out"
+check "a complete plan still waits for the human's plan-ok" "[ \"\$pc_rc\" = 1 ] && [ -z \"\$pc_other\" ] && grep -q 'plan not approved' \"\$WORK/wg-pc.out\""
 gfp() { jq -cn --arg t "${3:-Edit}" --arg p "$1" --arg s "$2" '{tool_name:$t,session_id:$s,tool_input:{file_path:$p,old_string:"a",new_string:"b"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-files.sh" 2>/dev/null; }
 pep() { jq -cn --arg p "$1" '{tool_name:"Edit",tool_input:{file_path:$p}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/post-edit.sh" >/dev/null 2>&1; }
 mkdir -p "$P/src"; echo x > "$P/src/a.js"
