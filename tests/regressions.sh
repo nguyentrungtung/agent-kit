@@ -2328,10 +2328,11 @@ P="$WORK/wg-plan"; wg_project "$P"
 pc() { local rc=0; (cd "$P" && .agent/scripts/kit-task plan-check "$1" >"$WORK/wg-pc.out" 2>&1) || rc=$?; echo "$rc"; }
 check "plan gate: code off a task branch → 'no task'; docs never gated" "[ \"\$(pc src/a.js)\" = 1 ] && grep -q 'no task' \"\$WORK/wg-pc.out\" && [ \"\$(pc docs/x.md)\" = 0 ] && [ \"\$(pc README.md)\" = 0 ]"
 nt1="$(jq -cn '{tool_name:"Edit",session_id:"nt",tool_input:{file_path:"src/a.js",old_string:"a",new_string:"b"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-files.sh" 2>/dev/null)"
+mkdir -p "$P/src" && echo x > "$P/src/a.js"   # the edit happened (post-edit runs only then, on a file that exists)
 jq -cn '{tool_name:"Edit",tool_input:{file_path:"src/a.js"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/post-edit.sh" >/dev/null 2>&1 || true
 nt2="$(jq -cn '{tool_name:"Edit",session_id:"nt",tool_input:{file_path:"src/b.js",old_string:"a",new_string:"b"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-files.sh" 2>/dev/null)"
 check "off a task branch, one approved ask covers the next files of the session (review finding)" "printf '%s' \"\$nt1\" | grep -q 'no task' && [ -z \"\$nt2\" ]"
-rm -f "$P/.agent/local/plan-gate.state"
+rm -rf "$P/.agent/local/plan-gate.state" "$P/src"   # kit-task start below needs a clean tree
 (cd "$P" && .agent/scripts/kit-task new "Orders API" >/dev/null && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1)
 PF="$(ls "$P"/.agent/tasks/TASK-001-*.md)"
 check "kit-task new writes template 3 with size M and an empty plan_approved" "grep -qx 'template: 3' \"\$PF\" && grep -qx 'size: M' \"\$PF\" && grep -qx 'plan_approved:' \"\$PF\""
