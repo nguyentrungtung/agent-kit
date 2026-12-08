@@ -103,6 +103,8 @@ cargo init --lib crates/shared-kernel
 cargo init --lib crates/platform
 cargo init --bin apps/api            # binary mỏng giữ Router
 #    Chưa làm bước này thì mọi lệnh cargo đều lỗi: workspace trỏ tới member không có manifest.
+#    LƯU Ý: cargo init --bin sinh `println!("Hello, world!")` trong apps/api/src/main.rs, mà bảng lint
+#    đặt `print_stdout = "deny"` → KHÔNG biên dịch được. Xoá dòng đó (log bằng `tracing`, xem rules).
 ```
 
 Rồi sửa `Cargo.toml` **gốc** theo mẫu `.agent/stack/rust/snippets/Cargo-workspace.toml` (khai báo `[workspace] members`,
