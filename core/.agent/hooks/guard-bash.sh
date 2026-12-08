@@ -75,7 +75,7 @@ if C="$c" perl -e '
   my $q = $ENV{C}; $q =~ s/\\//g; $q =~ s/\$[\x27\x22]|[\x27\x22]//g;
   for my $seg (split /[;&|\n()]+/, $q) {
     next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat)\b/;
-    exit 0 if $seg =~ /(?:^|[\s\/])kit-task\s+(?:\S+\s+)*?plan-ok\b/;
+    exit 0 if $seg =~ /(?:^|[\s\/])kit-task\s+plan-ok\b/;   # the subcommand itself — a message that mentions plan-ok is not one
   }
   exit 1;
 '; then
@@ -479,6 +479,8 @@ if W="$writes" C="$c_w" perl -e '
 fi
 re '(?:^|[^`A-Za-z])CONFIRMED:' "$c" && re "$writes" "$c_w" \
   && ask "writing 'CONFIRMED:' from the shell — only a human confirms an assumption: $cmd"
+re '(?:^|[^A-Za-z_])(size|template):\s*[A-Za-z0-9]' "$c" && re '\.agent/tasks/' "$c" && re "$writes" "$c_w" \
+  && ask "changing a task's size: or template: from the shell — a smaller size or an older template drops gates (plan approval, test plan); the human decides: $cmd"
 re 'plan_approved:\s*[^\s\x27\x22]' "$c" && re "$writes" "$c_w" \
   && ask "writing 'plan_approved:' from the shell — only a human approves the plan (.agent/scripts/kit-task plan-ok <TASK-ID>): $cmd"
 re '(?i)status:\s*[\\"\x27]*(accepted|rejected)' "$c" && re "$writes" "$c_w" \

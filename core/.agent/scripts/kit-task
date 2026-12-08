@@ -437,7 +437,7 @@ cmd_plan_check() { # plan-check <repo-relative path> — used by the PreToolUse 
   is_code_path "$rel" || return 0
   local br id f mode=code p; br="$(current_branch)"; id="$(task_from_branch)"
   if [ -z "$id" ] || is_protected "$br"; then
-    echo "no task: '$rel' is code and '$br' is not a task branch — .agent/scripts/kit-task new \"<title>\" then kit-task start TASK-NNN"
+    echo "no task: '$br' is not a task branch, and code is written on one — .agent/scripts/kit-task new \"<title>\" then kit-task start TASK-NNN"
     return 1
   fi
   f="$(task_file "$id")"; [ -f "$f" ] || { echo "task file for $id not found in .agent/tasks"; return 1; }
@@ -455,6 +455,12 @@ cmd_plan_ok() { # plan-ok [TASK-ID] [--by "<name>"] — a HUMAN approves the pla
     *) id="$1"; shift ;;
   esac; done
   [ -n "$id" ] || id="$(require_task_branch)"
+  # a task started with --worktree is planned in ../<repo>-TASK-NNN: approve THAT copy, not this checkout's
+  local wt; wt="$(wt_path_for "$id")"
+  if [ -n "$wt" ] && [ "$(cd "$wt" && pwd -P)" != "$(cd "$KIT_ROOT" && pwd -P)" ]; then
+    info "$id is worked on in $wt — approving the plan there"
+    cd "$wt" && exec "$wt/.agent/scripts/kit-task" plan-ok "$id" ${by:+--by "$by"}
+  fi
   local f p; f="$(task_file "$id")"; [ -f "$f" ] || die "task file for $id not found"
   p="$(plan_problems "$f" "$id" approve)"
   [ -z "$p" ] || die "$(printf 'the plan of %s is not complete — nothing to approve yet:\n%s' "$id" "$(printf '%s\n' "$p" | sed 's/^/  - /')")"
@@ -484,8 +490,10 @@ cmd_size() { # size [--quiet] — "since_cp=<n> cp_max=<n> total=<n> budget=<n> 
   f="$(task_file "$id")"; [ -f "$f" ] || die "task file for $id not found"
   type="$(fm_get "$f" type)"; size="$(size_of "$f")"; tpl="$(tpl_of "$f")"
   base="$(task_base_commit "$id" "${type:-feature}")"; [ -n "$base" ] || base=HEAD
-  cp="$(git tag -l "kit/$id/cp-*" | sed 's/.*cp-//' | sort -n | tail -n1 || true)"
-  cpref="$base"; [ -z "$cp" ] || cpref="kit/$id/cp-$cp"
+  cpref="$base"
+  for cp in $(git tag -l "kit/$id/cp-*" | sed 's/.*cp-//' | sort -rn); do   # newest first; after a rollback later tags are not in HEAD
+    git merge-base --is-ancestor "kit/$id/cp-$cp" HEAD 2>/dev/null && { cpref="kit/$id/cp-$cp"; break; }
+  done
   since="$(loc_since "$cpref")"; total="$(loc_since "$base")"
   budget=0; [ "$tpl" -ge 3 ] && budget="$(size_budget "$size")"   # older task files were never sized
   printf 'since_cp=%s cp_max=%s total=%s budget=%s size=%s task=%s\n' "$since" "$(cfg checkpoint_max_loc 250)" "$total" "$budget" "$size" "$id"
@@ -638,8 +646,7 @@ $(printf '%s\n' "$tr" | grep -E '^[[:space:]]+[^ ]*E[^ ]*[[:space:]]' | head -n 
   case "$type" in
     feature|feat|bugfix|fix|hotfix|refactor)
       qa="$KIT_ROOT/docs/qa/$id.md"
-      if [ ! -f "$qa" ] && [ "$tpl" -ge 3 ] && [ "$size" = S ]; then gate ok "test plan: optional for size S (tests still prove every AC)"
-      elif [ -f "$qa" ]; then
+      if [ -f "$qa" ]; then
         gate ok "test plan docs/qa/$id.md exists"
         local n missing=""
         for n in $(printf '%s\n' "$ac" | grep -oE '^- \[.\] AC[0-9]+' | grep -oE 'AC[0-9]+'); do grep -qw "$n" "$qa" || missing="$missing $n"; done

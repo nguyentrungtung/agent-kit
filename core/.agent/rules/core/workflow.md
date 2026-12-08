@@ -17,8 +17,8 @@ Every task traces back to an explicit source (requirement, spec/change, issue, o
 ## Task size
 | Size | Changed lines (code; docs, lock and data files not counted) | Plan approval | Test plan |
 |---|---|---|---|
-| **S** | ≤ `size_loc_s` (150) — one obvious approach | not needed (§3 Approach only) | optional |
-| **M** | ≤ `size_loc_m` (500) — one vertical slice | human runs `kit-task plan-ok` | `docs/qa/TASK-NNN.md` |
+| **S** | ≤ `size_loc_s` (150) — one obvious approach | not needed (§3 Approach only) | before verify, not before code |
+| **M** | 150–350 aimed, ≤ `size_loc_m` (500) — one vertical slice | human runs `kit-task plan-ok` | `docs/qa/TASK-NNN.md` before code |
 | **L** | more — several slices | `kit-task start` refuses: `kit-plan` splits it into M tasks | — |
 A task that grows past its budget is stopped by the Stop hook (once per multiple of the budget): finish the slice, put the rest
 into new tasks, or let the human raise the size. Task files from before template 3 have no size and no budget.
@@ -44,7 +44,7 @@ Everything waiting for the human — unanswered questions, open assumptions, pro
 |---|---|---|
 | `kit-trace` | referenced ids that do not exist; module folders not in modules.md | `kit-run check`, CI guard job |
 | `kit-task verify` | no source, checklist not walked, unanswered questions, open assumptions, §3 sub-section empty, plan not approved, AC not in When/Then form or without real tests, no code review recorded / open BLOCKER-MAJOR, feature code without living doc change; warns when tests or the plan approval came after the code | `kit-task finish`, CI on every task PR |
-| plan gate (`kit-task plan-check`) | code edited off a task branch, or before §1–§3, the ACs, the test plan and the human's plan-ok exist | Claude Code PreToolUse hook (asks the human; `plan_gate: off` disables) |
+| plan gate (`kit-task plan-check`) | code edited off a task branch, or before §1–§3, the ACs, the test plan and the human's plan-ok exist; a task made smaller (`size:`) or older (`template:`) to drop gates | Claude Code PreToolUse hook on Edit/Write (asks the human; `plan_gate: off` disables). Code written from the shell is not seen here — the size gate still counts it |
 | size gate (`kit-task size`) | a big unreviewable diff: too many lines since the last checkpoint, a task past its size budget | Claude Code Stop hook |
 | arch test (`kit-run arch`) | forbidden dependencies between modules/layers (from `.agent/rules/project/modules.md`) | `kit-run check`, CI |
 | human-decision guard | the agent writing `CONFIRMED:` or accepting / rejecting an ADR itself; an ADR accepted in a task without `decided_by:` | hooks (ask the human), `kit-task verify` (`require_human_decisions`) |

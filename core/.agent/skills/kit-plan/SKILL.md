@@ -24,9 +24,9 @@ Split by **vertical slices** (a cohesive slice through all layers: DB + logic + 
 ### Task Sizing Matrix
 | Size | Scope (Lines changed) | Granularity | Execution Strategy |
 |---|---|---|---|
-| **S** | 50–150 lines | Bugfix, standalone utility, schema migration | Single session, direct verify & finish |
-| **M** | 150–350 lines | **SWEET SPOT**: 1 complete vertical feature / endpoint | Single session; use **internal checkpoints** (`kit-task checkpoint`) at each green step; finish once |
-| **L** | > 350 lines | **TOO BIG**: spans multiple aggregates or screens | **Split** into smaller vertical slices (e.g. read flow vs write flow) before coding |
+| **S** | ≤ 150 lines (`size_loc_s`) | Bugfix, standalone utility, schema migration | Single session, no plan approval, direct verify & finish |
+| **M** | 150–350 lines aimed, budget 500 (`size_loc_m`) | **SWEET SPOT**: 1 complete vertical feature / endpoint | Single session; human approves the plan (`kit-task plan-ok`); **internal checkpoints** at each green step; finish once |
+| **L** | > 500 lines, or several slices | **TOO BIG**: spans multiple aggregates or screens | **Split** into smaller vertical slices (e.g. read flow vs write flow) before coding — `kit-task start` refuses L |
 
 Create tasks: `.agent/scripts/kit-task new "<group title>" --type feature --priority P1|P2|P3 --size S|M` (with `--change <name>` when using a spec plugin), set `depends_on`, and copy clear Given/When/Then ACs into each task.
 The size is enforced: `kit-task start` refuses `size: L`, and the Claude Code Stop hook stops a task once it passes its budget

@@ -22,7 +22,7 @@ done:
 # {{ID}} — {{TITLE}}
 <!-- Workflow (kit-task playbook): 1 Understand → 2 Clarify → 3 Solution → [human approves the plan] → 4 Tests first → 5 Implement
      → 6 Verify → 7 Document → 8 Finish.
-     size: S (≤ 150 changed lines, one obvious approach) · M (one vertical slice, ≤ ~500 lines) · L (too big: kit-plan splits it
+     size: S (≤ 150 changed lines, one obvious approach) · M (one vertical slice: 150–350, budget 500) · L (too big: kit-plan splits it
      into M tasks — kit-task start refuses L). The Stop hook counts changed lines and stops a task that outgrows its size.
      Plan gate (M): §1–§3, the ACs and docs/qa/<id>.md are written, then the agent STOPS and shows the plan; a human runs
      `kit-task plan-ok` (writes plan_approved). Editing code before that asks the human (Claude Code hook); verify fails without it.
@@ -81,7 +81,7 @@ done:
 <!-- the order of green, checkpointed steps (each ≤ checkpoint_max_loc lines). More than one task's worth → size L: split it. -->
 
 ## 4. Test plan
-<!-- Link docs/qa/{{ID}}.md (create: .agent/scripts/kit-new testplan {{ID}}) — part of the plan the human approves (size S: optional).
+<!-- Link docs/qa/{{ID}}.md (create: .agent/scripts/kit-new testplan {{ID}}) — part of the plan the human approves (size S: before verify).
      Tests are written and seen failing BEFORE the code. -->
 
 ## 5. Implementation steps

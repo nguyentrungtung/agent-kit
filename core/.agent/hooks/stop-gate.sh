@@ -16,7 +16,7 @@ printf '%s' "$branch" | grep -qE 'TASK-[0-9]+' || { rm -f "$state"; exit 0; }
 # only code changes count (docs, task/memory/context notes are free)
 changed="$(git status --porcelain 2>/dev/null | cut -c4- | sed 's/.* -> //' \
   | grep -vE '^(docs/|\.agent/(tasks|memory|context|local)/)|\.md$' || true)"
-[ -n "$changed" ] || { rm -f "$state"; exit 0; }
+[ -n "$changed" ] || rm -f "$state"   # nothing uncommitted: no quality checks — but the size budget still counts committed work
 
 # Size gate (kit-task size): too many changed lines since the last restore point → checkpoint now; a task past the budget of its
 # size (template 3: S/M) → stop adding scope, once per multiple of the budget. Never fails the hook: no task file, no numbers.
@@ -51,6 +51,8 @@ size_block() {
   else R="agent-kit size gate: $size_reason" perl -MJSON::PP -e 'print JSON::PP->new->encode({decision=>"block", reason=>$ENV{R}})'; fi
   exit 0
 }
+# an agent that checkpoints before every stop leaves nothing uncommitted: the budget above has already counted that work
+if [ -z "$changed" ]; then [ -z "$size_reason" ] || size_block; exit 0; fi
 if [ "$steps" = none ]; then [ -z "$size_reason" ] || size_block; exit 0; fi
 
 out="$(.agent/scripts/kit-run $steps 2>&1)" && { rm -f "$state"; [ -z "$size_reason" ] || size_block; exit 0; }

@@ -135,11 +135,22 @@ case "$tool" in
       # the plan approval belongs to the human too (kit-task plan-ok writes it): a new or changed value asks
       my $pa = qr/^plan_approved:[ \t]*(\S.*?)\s*$/m;
       if ($new =~ $pa) { my $v = $1; print "plan\n" unless $old =~ /^plan_approved:[ \t]*\Q$v\E\s*$/m }
+      # a task file whose size gets smaller or whose template gets older loses gates (plan approval, sub-sections): the human decides
+      if ($ENV{REL} =~ m{(^|/)\.agent/tasks/[^/]+\.md$}i && $old ne "") {
+        my %rank = (S => 1, M => 2, L => 3);
+        my ($os) = $old =~ /^size:[ \t]*([SML])\b/mi; my ($ns) = $new =~ /^size:[ \t]*([SML])\b/mi;
+        print "lower size\n" if defined $os && (!defined $ns || $rank{uc $ns} < $rank{uc $os});
+        my ($ot) = $old =~ /^template:[ \t]*([0-9]+)/m; my ($nt) = $new =~ /^template:[ \t]*([0-9]+)/m;
+        print "lower template\n" if defined $ot && (!defined $nt || $nt < $ot);
+      }
       my $dec = qr/^status:[ \t]*["\x27]?(accepted|rejected)\b/mi;
       if ($ENV{REL} =~ m{(^|/)docs/adr/[^/]+\.md$}i && $new =~ $dec) { my $s = lc $1; print "adr $s\n" unless $old =~ /^status:[ \t]*["\x27]?\Q$s\E\b/mi }
     ' 2>/dev/null || true)"
     case "$human" in
       *confirm*) ask "writing 'CONFIRMED:' in '$rel' — only a human confirms an assumption. Approve only if the human gave this answer (write who + date in it)" ;;
+    esac
+    case "$human" in
+      *"lower size"*|*"lower template"*) ask "making task '$rel' smaller (size:) or older (template:) drops gates — plan approval, test plan, §3 sub-sections. Approve only if the human chose it" ;;
     esac
     case "$human" in
       *plan*) ask "writing 'plan_approved:' in '$rel' — only a human approves the plan. A human runs: .agent/scripts/kit-task plan-ok <TASK-ID> (records who and when)" ;;

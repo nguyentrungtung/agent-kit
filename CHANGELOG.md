@@ -15,17 +15,20 @@ checkpoint. `kit-task verify` bắt đủ các lỗi đó, nhưng chỉ khi đã
   xong, thì **hỏi** người, không chặn cứng. "Kế hoạch xong" gồm: §1 có nội dung, §2 tick đủ và mọi câu hỏi đã có trả lời,
   §3 đủ các mục, có AC, có `docs/qa/TASK-NNN.md` (file test được viết trước test plan), và với size M thì có thêm `plan_approved`.
   Một lần người duyệt được nhớ trong phiên cho tới khi trạng thái kế hoạch đổi; lần sửa bị từ chối thì lần sau vẫn hỏi.
-  Tắt bằng `plan_gate: off`. Lệnh kiểm tay: `kit-task plan-check <path>`.
+  Tắt bằng `plan_gate: off`. Lệnh kiểm tay: `kit-task plan-check <path>`. Hook chỉ thấy Edit/Write; code ghi qua shell
+  (`cat > file`) không bị hỏi, nhưng cổng kích thước vẫn đếm.
 - **Người duyệt kế hoạch:** `kit-task plan-ok [TASK] [--by "<tên>"]` ghi `plan_approved: <ai> <ngày giờ>`. Lệnh từ chối
   kế hoạch còn thiếu. Agent chạy lệnh này, hoặc tự ghi `plan_approved:` (qua Edit/Write hay shell), thì hook hỏi người.
   `kit-task verify` đánh trượt task size M thiếu duyệt (`require_plan_approval`).
 - **Cổng kích thước (hook Stop):** `kit-task size` đếm số dòng code đổi (thêm + xoá). Không tính tài liệu, `.md`, lock file
   và file dữ liệu (`size_exclude_regex`). Vượt `checkpoint_max_loc` (250) từ restore point gần nhất thì đòi checkpoint ngay.
   Vượt ngân sách của size (`size_loc_s` 150, `size_loc_m` 500) thì bắt agent dừng mở rộng phạm vi và báo người, mỗi bội số
-  ngân sách một lần. Vẫn chạy khi `stop_checks: none`.
+  ngân sách một lần. Vẫn chạy khi `stop_checks: none`, và cả khi agent đã checkpoint hết trước khi dừng. Sau `rollback`,
+  số dòng tính từ restore point gần nhất còn nằm trong lịch sử của HEAD.
 - **Mẫu task `template: 3`:** có `size: S|M|L` (`kit-task new --size`) và `plan_approved:`. §3 chia thành Approach ·
   Alternatives considered · Touches · Risks · Slices; verify kiểm từng mục, nên một dòng trỏ sang tài liệu khác không còn qua.
-  Size S và task `docs`/`chore`/… chỉ cần Approach; size S không cần duyệt và test plan là tuỳ chọn. AC phải nói hành vi: có *When/Khi* và *Then/Thì*.
+  Size S và task `docs`/`chore`/… chỉ cần Approach. Size S không cần duyệt; test plan vẫn bắt buộc khi `verify`, chỉ là không
+  cần có trước khi viết code. Agent hạ `size:` hay `template:` của task (qua Edit/Write hay shell) thì hook hỏi người. AC phải nói hành vi: có *When/Khi* và *Then/Thì*.
   `kit-task start` từ chối size L.
 - **`verify` cảnh báo về thứ tự** (không đánh trượt): test commit sau code, duyệt kế hoạch sau khi code đã commit,
   số lần cổng kế hoạch phải hỏi (đọc từ audit log), task vượt ngân sách size.
@@ -37,7 +40,8 @@ checkpoint. `kit-task verify` bắt đủ các lỗi đó, nhưng chỉ khi đã
 > **Lưu ý nâng cấp:** `kit upgrade` thêm khoá `plan_gate`, `require_plan_approval`, `checkpoint_max_loc`, `size_loc_s`,
 > `size_loc_m`, `size_exclude_regex` vào `project.yaml`. Task file đang làm dở (`template: 2`) giữ luật cũ: không bị đòi
 > `plan-ok`, đủ mục §3 hay AC dạng When/Then, và không có ngân sách size. Cổng kế hoạch chỉ **hỏi** những gì verify vốn đã đòi
-> ở cuối task, còn cổng checkpoint áp dụng cho mọi task. `_TEMPLATE.md` bạn đã sửa được giữ nguyên, bản mới nằm ở
+> ở cuối task, còn cổng checkpoint áp dụng cho mọi task (chặn một lượt cho tới khi agent checkpoint — không làm hỏng việc
+> đang dở). `_TEMPLATE.md` bạn đã sửa được giữ nguyên, bản mới nằm ở
 > `_TEMPLATE.md.kit-new`: phải gộp tay thì task mới mới có `template: 3`. Muốn cổng hook chạy thì harness `claude` phải được
 > bật (`kit upgrade --harness claude`); cài với `harnesses: none` thì không có hook nào.
 
