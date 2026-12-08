@@ -253,7 +253,8 @@ cmd_checkpoint() {
   git commit -q -m "chore($id): checkpoint $n - $msg" || die "commit blocked (see hook output above)"
   git tag -f "kit/$id/cp-$n" >/dev/null
   audit_event task action=checkpoint task="$id" cp="cp-$n" msg="$msg"
-  if [ "$(cfg push_checkpoints true)" = true ] && has_remote; then
+  if local_only; then :   # --local install: a restore point stays on this machine whatever push_checkpoints says
+  elif [ "$(cfg push_checkpoints true)" = true ] && has_remote; then
     if git push -q -u "$(remote)" "$(current_branch)" 2>/dev/null; then info "pushed backup to $(remote)"; else warn "push failed (offline?) — checkpoint is local only"; fi
   fi
   info "restore point kit/$id/cp-$n"
@@ -526,6 +527,16 @@ cmd_finish() {
   audit_event task action=finish task="$id" target="$base"
   git add -A "$KIT_TASKS" 2>/dev/null || true   # --local installs keep .agent/ in .git/info/exclude: nothing to add
   git diff --cached --quiet || git commit -q -m "chore($id): ready for review" || true
+  if local_only; then
+    # the team does not use the kit: its remote gets the team's branch name, and only when the human pushes
+    local team_br; team_br="$(printf '%s' "$br" | sed -E "s/$id-?//; s#/-#/#; s#/\$##")"
+    case "$team_br" in */?*) ;; *) team_br="$br" ;; esac   # nothing left after the id: keep the name as it is
+    warn "local-only install (kit.lock): nothing pushed and no PR opened — the gates passed, the rest is yours:"
+    warn "  push under your team's branch name, without the task id:  git push -u $(remote) HEAD:$team_br"
+    warn "  the checkpoint commits ('chore($id): checkpoint …') are local restore points — squash them first if your team"
+    warn "  should not see them:  git reset --soft kit/$id/base && git commit   (then open the merge request to $base yourself)"
+    return
+  fi
   if ! has_remote; then warn "no remote: merge manually → git checkout $base && git merge --no-ff $br"; return; fi
   git push -q -u "$(remote)" "$br"
   local body prov; prov="$(git_provider)"; body="$(mktemp)"

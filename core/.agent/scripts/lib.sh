@@ -107,6 +107,10 @@ git_provider() { # github | gitlab | none — project.yaml git_provider, else gu
   printf '%s' "$p"
 }
 
+# kit init --local: the kit stays on this machine (.git/info/exclude). The team's remote must not see its footprint either —
+# no pushed TASK-NNN branches, no checkpoint commits sent, no PR opened by the kit; the human pushes under the team's names.
+local_only() { [ "$(sed -n 's/^local_only:[[:space:]]*//p' "$KIT_DIR/kit.lock" 2>/dev/null | head -n1 | tr -d ' \r')" = true ]; }
+
 current_branch() { git rev-parse --abbrev-ref HEAD 2>/dev/null || echo ""; }
 
 # Task id from branch name, e.g. feature/TASK-012-login -> TASK-012
