@@ -22,8 +22,8 @@ Rules: `.agent/rules/core/workflow.md` (the 8 steps + ambiguity checklist). Ever
 Read: the task, its linked source (requirement, spec, change, or issue), active plugin docs (`AGENTS.md §1b`), and the stack rules (`.agent/rules/stack/`).
 Write the problem in your own words + links. Do NOT read archived tasks to learn the system.
 **Measure before you assume**: what the code does today, what the API really returns, how many rows, which edge values exist —
-write each fact with where it came from. A new data source / dataset: profile it first (`kit-da`, `kit-analysis` when the data
-module is installed) and link the report. Facts found here usually answer half of §2.
+write each fact with where it came from. A new data source / dataset: profile it first and link the report
+(when the data module is installed: `kit-da`, `kit-analysis`). Facts found here usually answer half of §2.
 
 ## 3. Clarify (task §2)
 Tick every item of the ambiguity checklist in §2 (write n/a when it does not apply); add task-specific items when needed. Ask the human in crisp batches (numbered questions with recommended answers); record Q | A | who/date.

@@ -192,7 +192,7 @@ perl -pi -e 's/^kit_version:.*/kit_version: 0.10.0/' "$d/.agent/project.yaml"   
 perl -ni -e 'print unless /^require_project_context:/' "$d/.agent/project.yaml"   # … so it has no require_project_context key either
 out="$(cd "$d" && git add -A && git commit -qm "chore: init" --no-verify && git branch develop && git checkout -q develop \
   && .agent/scripts/kit-task new "Old task" >/dev/null && f="$(ls .agent/tasks/TASK-001-*.md)" \
-  && perl -0pi -e 's/^template: 2\n//m; s/^- \[ \] [A-Z][^\n]*\n//mg; s/(## 2\. Clarifications\n)/$1None\n/' "$f" \
+  && perl -0pi -e 's/^template: [0-9]+\n//m; s/^- \[ \] [A-Z][^\n]*\n//mg; s/(## 2\. Clarifications\n)/$1None\n/' "$f" \
   && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1 \
   && perl -pi -e 's/^kit_version:.*/kit_version: 0.11.0/' .agent/project.yaml && git commit -qam "chore: upgrade kit to 0.11" --no-verify \
   && mkdir -p docs/notes && echo 'See US-99 (dangling id elsewhere in the repo).' > docs/notes/x.md \
@@ -218,9 +218,9 @@ check "hand-written review line is not accepted"    "printf '%s\n' \"\$out\" | g
 
 printf '\n== template 2 cannot be switched off by deleting the line; a customised _TEMPLATE.md still yields template 2\n'
 out="$(cd "$d" && .agent/scripts/kit-task new "After the upgrade" >/dev/null && f="$(ls .agent/tasks/TASK-002-*.md)" \
-  && perl -0pi -e 's/^template: 2\n//m' "$f" && { .agent/scripts/kit-task verify TASK-002 2>&1 || true; })"
+  && perl -0pi -e 's/^template: [0-9]+\n//m' "$f" && { .agent/scripts/kit-task verify TASK-002 2>&1 || true; })"
 check "deleted template line still enforces gates"  "printf '%s\n' \"\$out\" | grep -q 'tick every item of the checklist'"
-out="$(cd "$d" && perl -0pi -e 's/^template: 2\n//m' .agent/tasks/_TEMPLATE.md && .agent/scripts/kit-task new "From custom template" >/dev/null \
+out="$(cd "$d" && perl -0pi -e 's/^template: [0-9]+\n//m' .agent/tasks/_TEMPLATE.md && .agent/scripts/kit-task new "From custom template" >/dev/null \
   && grep -h '^template:' .agent/tasks/TASK-003-*.md)"
 check "new task from a customised template is 2"    "[ \"\$out\" = 'template: 2' ]"
 out="$(cd "$d" && perl -0pi -e 's/^- \[ \] [A-Z][^\n]*\n//mg' .agent/tasks/_TEMPLATE.md && .agent/scripts/kit-task new "Older template body" 2>&1 >/dev/null; grep -c '^- \[ \] ' .agent/tasks/TASK-004-*.md)"
@@ -1311,7 +1311,7 @@ os_doc_rc=0; os_doc_out="$(cd "$P_OS" && PATH="$WORK/badbin:$PATH" .agent/script
 check "kit-doctor survives non-zero openspec --version shim" "[ $os_doc_rc -le 1 ] && printf '%s\n' \"\$os_doc_out\" | grep -q 'failed to report version' && printf '%s\n' \"\$os_doc_out\" | grep -qE 'all .* checks ok|warning\(s\)|problem\(s\)'"
 
 # guard-files.rules edge cases: no trailing newline, empty pattern skipped, CRLF, & expansion, .agent/plugins/ ask
-mkdir -p "$P_OS/.agent/plugins/r"
+mkdir -p "$P_OS/.agent/plugins/r"; perl -pi -e 's/^plan_gate:.*/plan_gate: off/' "$P_OS/.agent/project.yaml"   # this case is about rules files only
 printf 'ask\t\tshould_not_match\r\n  # comment\r\nask\t^docs/foo/\tedit $rel' > "$P_OS/.agent/plugins/r/guard-files.rules"
 gf_other="$(jq -cn '{tool_name:"Edit",tool_input:{file_path:"src/app.js"}}' | CLAUDE_PROJECT_DIR="$P_OS" "$P_OS/.agent/hooks/guard-files.sh" 2>&1 || true)"
 gf_nonl="$(jq -cn '{tool_name:"Edit",tool_input:{file_path:"docs/foo/a&b.md"}}' | CLAUDE_PROJECT_DIR="$P_OS" "$P_OS/.agent/hooks/guard-files.sh" 2>&1 || true)"
@@ -1416,7 +1416,7 @@ lf_rc=0; lf_out="$(cd "$LF" && git checkout -q -b develop && .agent/scripts/kit-
   && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1 && f="$(ls .agent/tasks/TASK-001-*.md)" \
   && perl -0pi -e 's/(## 1\. Understand\n(?:<!--.*?-->\n)?)/$1Source: readme request (T, 2026-11-30)\n/s; s/^- \[ \] (.*)$/- [x] $1 — n\/a: chore/mg; s/(## 3\. Solution\n(?:<!--.*?-->\n)?)/$1Edit README only.\n/s; s/(## 7\. Result\n(?:<!--.*?-->\n)?)/$1README tidied.\n/s' "$f" \
   && .agent/scripts/kit-task finish 2>&1)" || lf_rc=$?
-check "--local: kit-task finish completes although .agent/ is git-ignored" "[ $lf_rc -eq 0 ] && printf '%s' \"\$lf_out\" | grep -q 'no remote: merge manually'"
+check "--local: kit-task finish completes although .agent/ is git-ignored" "[ $lf_rc -eq 0 ] && printf '%s' \"\$lf_out\" | grep -q 'nothing pushed and no PR opened'"
 check "existing docs kept without *.kit-new or unrequested docs/qa/TEST-PLAN.md" "[ ! -e \"\$SD/docs/README.md.kit-new\" ] && [ ! -e \"\$SD/docs/data/SOURCES.md.kit-new\" ] && [ ! -e \"\$SD/docs/qa/TEST-PLAN.md\" ] && grep -q 'Repo README' \"\$SD/docs/README.md\""
 check "stale local develop behind main picks trunk-based flow" "[ \"\$(yv \"\$SD\" develop_branch)\" = main ] && grep -q \"stale 'develop'\" \"\$SD.log\""
 # …but a --no-ff release merge into main (with a commit made on the release branch) is gitflow working as intended

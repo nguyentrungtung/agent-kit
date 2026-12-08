@@ -381,7 +381,12 @@ s3_missing() { # s3_missing <file> <size> <type> → the §3 sub-sections that a
   local part parts="$S3_PARTS" miss=""
   { [ "$2" = S ] || ! feature_like "${3:-feature}"; } && parts="Approach"
   local IFS='|'
-  for part in $parts; do [ -n "$(subsection_body "$1" '^## 3\. Solution' "^### $part")" ] || miss="$miss${miss:+, }$part"; done
+  for part in $parts; do
+    [ -n "$(subsection_body "$1" '^## 3\. Solution' "^### $part")" ] && continue
+    # text written straight under "## 3. Solution", before the first ### heading, is the approach
+    [ "$part" = Approach ] && [ -n "$(perl -0pe 's/<!--.*?-->//gs' "$1" | awk '/^## /{ins = ($0 ~ /^## 3\. Solution/); next} ins && /^### /{exit} ins' | grep -vE '^[[:space:]]*$' || true)" ] && continue
+    miss="$miss${miss:+, }$part"
+  done
   printf '%s' "$miss"
 }
 s2_open() { # s2_open <file> → "<open boxes> <unanswered question numbers…>"
