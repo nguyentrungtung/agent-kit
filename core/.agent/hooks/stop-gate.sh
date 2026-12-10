@@ -39,8 +39,8 @@ Get this step green (kit-run check) and run: .agent/scripts/kit-task checkpoint 
       size_reason="${size_reason:+$size_reason
 
 }$tid is past its size budget: $total changed lines, size $tsize allows $budget (.agent/project.yaml size_loc_$(printf "%s" "$tsize" | tr "SML" "sml")).
-STOP adding scope. Tell the user, finish and checkpoint the current slice, and put the rest into new tasks (kit-plan playbook);
-only the user may decide to keep going in this task (then raise 'size:' or the budget)."
+STOP adding scope. Finish and checkpoint the current slice, then ASK the user — do not split the task on your own. The user
+decides: keep going in this task (they raise the budget in .agent/project.yaml), or move the slices left into a new task (kit-plan)."
     fi
   fi
 fi
