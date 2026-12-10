@@ -2,6 +2,48 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.26.0 — Ngân sách task lớn hơn và lấy từ `project.yaml`, đếm dòng sát thực tế hơn, bớt chặn nhầm
+
+Rút ra từ một dự án thật (Spring Boot + React, 13 task). Một lát cắt dọc đầy đủ (DB + API + UI + test) thường thay đổi
+1.500–2.000 dòng. Với ngân sách 500 dòng, agent tách task ngay giữa chừng rồi phải gộp lại: kế hoạch 37 task còn 20 sau
+khi gộp 16 cặp. Dự án đã nâng `size_loc_m` lên 2000, nhưng playbook vẫn ghi cứng "150–350, budget 500", nên agent vẫn
+lập kế hoạch task nhỏ.
+
+- **Ngân sách mặc định:** `size_loc_m` 500 → **2000**, `size_loc_s` 150 → 300, `checkpoint_max_loc` 250 → 500.
+- **Chỉ ghi số ở `project.yaml`.** `AGENTS.md`, `workflow.md`, `kit-plan`, `kit-task`, `_TEMPLATE.md`, `planner` và
+  `tasks/README.md` nhắc tên khoá chứ không ghi số. `kit-context` in ra ngân sách thật của dự án ngay đầu phiên.
+- **`kit-plan` ưu tiên ít task mà đủ lớn.** Gộp các story cùng aggregate hoặc màn hình. Ước lượng theo số dòng của các
+  task đã xong. Chỉ tách ở ranh giới thật.
+- **Không tự tách task giữa chừng.** Khi một task vượt ngân sách, hook Stop bảo agent làm xong lát đang dở rồi **hỏi
+  người**: nâng ngân sách, hoặc chuyển phần còn lại sang task mới. Trước đây hook bảo agent tự "put the rest into new tasks".
+- **Cách đếm dòng (`kit-task size`, hook Stop, `verify`):**
+  - Mỗi file lấy số lớn hơn giữa dòng thêm và dòng xoá. Một dòng sửa tính là 1, không còn là 2.
+  - File test chỉ tính `size_test_pct` phần trăm (mặc định 50). File test nhận diện theo `size_test_regex`.
+  - File đánh dấu `linguist-generated` trong `.gitattributes` không được tính (client API sinh từ OpenAPI, file dump schema).
+- **`kit-task checkpoint`:**
+  - Bỏ tiền tố Conventional Commits mà agent tự viết trong message (`feat(x): …`, `chore(TASK-1): checkpoint 2 - docs(y): …`).
+  - Subject dài hơn `commit_subject_max` được cắt theo byte, không cắt giữa ký tự UTF-8, thêm `...` ở cuối. Toàn bộ
+    message gốc nằm trong body.
+  - Trước đây hook commit-msg từ chối các commit này (6 lần trong một dự án).
+- **guard-bash bớt chặn nhầm khi agent ghi tài liệu bằng heredoc.** Chỉ nới lỏng đúng một dạng lệnh; mọi dạng khác vẫn
+  kiểm tra như trước:
+  - `[cd <dir> &&] cat > <file> <<'EOF'`, `tee [-a] <file> <<'EOF'` hoặc `cat <<'EOF' > <file>`: thân là dữ liệu. Chữ `sudo`,
+    `.env`, `kit-adr` trong văn bản không còn bị chặn hay hỏi.
+  - `[cd <dir> &&] python3|node|ruby|perl - <<'EOF'`: thân là code.
+    - `.env` và file khoá vẫn kiểm tra như với một lệnh shell.
+    - `sudo` chỉ bị chặn khi đứng như một lệnh: `['sudo', …]`, `"sudo -u …"`, `"ls && sudo rm"`.
+    - Câu văn có chữ "sudo" thì không bị chặn.
+  - Điều kiện để được nới lỏng:
+    - delimiter có nháy, nên bash không mở rộng gì trong thân;
+    - heredoc mở ở dòng đầu và đóng ở dòng cuối.
+
+    Vì vậy, ghi script rồi chạy nó trong cùng một lệnh vẫn bị kiểm tra chặt.
+  - Liệt kê hoặc đọc `kit-adr` (`kit-adr 2>&1 | head`, `sed -n … kit-adr`) không còn bị hỏi như khi ra quyết định.
+
+**Nâng cấp:** `kit upgrade <dir>` thêm `size_test_pct` và `size_test_regex` vào `project.yaml`. Giá trị bạn đang dùng cho
+`size_loc_*` và `checkpoint_max_loc` được **giữ nguyên**: nếu chúng vẫn là mặc định cũ (150 / 500 / 250), hãy tự đổi trong
+`.agent/project.yaml`. `AGENTS.md` và playbook đã sửa tay sẽ nhận bản mới qua `*.kit-new`.
+
 ## 0.25.1 — Duyệt kế hoạch ngay trong chat (cả từ điện thoại), vá các lỗ hổng của cổng kế hoạch và cổng kích thước
 
 - **Duyệt kế hoạch trong chat.** Trước đây playbook bảo người tự chạy `kit-task plan-ok` trong terminal. Từ app điện thoại

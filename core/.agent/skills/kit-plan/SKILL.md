@@ -22,15 +22,30 @@ Avoid splitting by horizontal layers (e.g. do NOT create separate tasks for Enti
 Split by **vertical slices** (a cohesive slice through all layers: DB + logic + API/UI + tests).
 
 ### Task Sizing Matrix
-| Size | Scope (Lines changed) | Granularity | Execution Strategy |
+The budgets are **this project's** values in `.agent/project.yaml` — read them first (`grep -E '^(size_|checkpoint_max_loc)' .agent/project.yaml`,
+also printed by `kit-context`). Never plan against numbers remembered from another project or an older kit.
+
+| Size | Scope (changed lines) | Granularity | Execution Strategy |
 |---|---|---|---|
-| **S** | ≤ 150 lines (`size_loc_s`) | Bugfix, standalone utility, schema migration | Single session, no plan approval, direct verify & finish |
-| **M** | 150–350 lines aimed, budget 500 (`size_loc_m`) | **SWEET SPOT**: 1 complete vertical feature / endpoint | Single session; human approves the plan (`kit-task plan-ok`); **internal checkpoints** at each green step; finish once |
-| **L** | > 500 lines, or several slices | **TOO BIG**: spans multiple aggregates or screens | **Split** into smaller vertical slices (e.g. read flow vs write flow) before coding — `kit-task start` refuses L |
+| **S** | ≤ `size_loc_s` | Bugfix, standalone utility, schema migration | Single session, no plan approval, direct verify & finish |
+| **M** | aim at **half to most** of `size_loc_m` | **SWEET SPOT**: one complete vertical feature — often 2–3 related stories on the same aggregate / screen | Single session; human approves the plan (`kit-task plan-ok`); **internal checkpoints** every ≤ `checkpoint_max_loc` lines; finish once |
+| **L** | > `size_loc_m`, or unrelated slices | **TOO BIG**: spans unrelated aggregates or screens | **Split** into vertical slices before coding — `kit-task start` refuses L |
+
+**Prefer fewer, fuller tasks.** Every task costs a branch, a plan approval, a review and a PR; a plan of many tiny tasks
+spends more on that overhead than on the feature, and the human ends up merging them back. Before you write the tasks:
+- **Merge** stories that touch the same aggregate, table or screen and ship together (create + list + edit of one entity; a
+  feature and its admin settings) into one task while the estimate stays within `size_loc_m`.
+- Estimate with the project's real numbers: look at what earlier tasks changed (`git diff --stat <start>..<ready>` of a
+  finished task, or `kit-task size` on one in flight) instead of guessing small.
+- Split only on a real seam: a different aggregate, an independent screen, a dependency another task waits for, or a
+  piece that needs a human answer first.
+- Never split a task **while it is being built** just because it got bigger than planned: finish the green slice and ask
+  the human (the Stop hook says the same) — they raise the budget or move the slices left into a new task.
 
 Create tasks: `.agent/scripts/kit-task new "<group title>" --type feature --priority P1|P2|P3 --size S|M` (with `--change <name>` when using a spec plugin), set `depends_on`, and copy clear Given/When/Then ACs into each task.
 The size is enforced: `kit-task start` refuses `size: L`, and the Claude Code Stop hook stops a task once it passes its budget
-(`size_loc_s` / `size_loc_m` changed lines in `.agent/project.yaml`; lock files, data files and docs are not counted).
+(`size_loc_s` / `size_loc_m` changed lines in `.agent/project.yaml`: per file the larger of added / removed; test files count
+`size_test_pct` percent; lock files, data files, docs and files marked `linguist-generated` in `.gitattributes` are not counted).
 Example — a new data source is not one task: engine + raw/Bronze load · cleaning/Silver + data-quality tests · marts/Gold +
 serving, each one size-M task with its own ACs, depending on the previous one.
 Order: foundations (schema, contracts, skeleton) → features → hardening (security, performance, observability).

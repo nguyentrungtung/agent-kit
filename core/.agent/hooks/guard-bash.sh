@@ -8,6 +8,34 @@ cmd="$(json_get tool_input.command)"
 c="$(printf '%s' "$cmd" | tr '\n' ' ')"
 set -f   # no glob expansion when tokenizing the command
 
+# Heredoc bodies the agent writes as DATA — a doc written with cat/tee, a python script that edits a doc — name sudo, .env or
+# kit-adr in prose, and that is not a command. Only ONE narrow shape is relaxed; anything else is checked as a whole, as before:
+#   [cd <dir> &&] cat > <file> <<'EOF' | tee [-a] <file> <<'EOF' | cat <<'EOF' > <file>   → the body is data (dropped)
+#   [cd <dir> &&] python3|node|ruby|perl - <<'EOF'                                       → the body is code (hd_view code)
+# with a QUOTED delimiter (bash expands nothing in the body), the heredoc opened on the first line and closed on the last
+# (nothing runs after it — writing a script and running it is two commands, and stays strict).
+# hd_view cmd → what to check as shell; hd_view code → an interpreter body, checked with its own rules below.
+hd_view() {
+  MODE="$1" C="$cmd" perl -e '
+    my ($mode, $c) = @ENV{qw(MODE C)};
+    my @l = split /\n/, $c, -1; pop @l while @l && $l[-1] =~ /^\s*$/;
+    my $strict = sub { print $mode eq "cmd" ? join(" ", split /\n/, $c) : ""; exit 0 };
+    $strict->() unless @l >= 2;
+    my $p = qr{[^\s;&|<>`\$()\x27"\\\\]+};                    # a plain path: no quoting, no expansion, no operator
+    my $cd = qr{(?:cd\s+$p\s*&&\s*)?};
+    my $hd = qr{<<-?\s*([\x27"])([A-Za-z_][A-Za-z0-9_]*)\1};    # quoted delimiter only
+    my ($kind, $d);
+    if    ($l[0] =~ /^\s*${cd}(?:cat\s*>>?\s*$p|tee\s+(?:-a\s+)?$p)\s*$hd\s*$/) { ($kind, $d) = ("data", $2) }
+    elsif ($l[0] =~ /^\s*${cd}cat\s*$hd\s*>>?\s*$p\s*$/)                       { ($kind, $d) = ("data", $2) }
+    elsif ($l[0] =~ /^\s*${cd}(?:python[0-9.]*|node|ruby|perl)\s+-\s*$hd\s*$/) { ($kind, $d) = ("code", $2) }
+    else  { $strict->() }
+    my @body = @l[1 .. $#l - 1];
+    $strict->() unless $l[-1] =~ /^\s*\Q$d\E\s*$/ && !grep { /^\s*\Q$d\E\s*$/ } @body;
+    print $mode eq "cmd" ? $l[0] : $kind eq "code" ? join(" ", @body) : "";
+  '
+}
+c_cmd="$(hd_view cmd)"; c_code="$(hd_view code)"
+
 # Commands routed through this repo's kit scripts are trusted (only single commands with no unquoted metacharacters/redirections).
 is_trusted_kit_cmd() {
   CMD="$cmd" PDIR="$PROJECT_DIR" perl -MCwd=realpath -e '
@@ -52,18 +80,21 @@ is_trusted_kit_cmd() {
   '
 }
 # a decision is the human's, however the command is spelled (./, bash …, quotes, env vars, a wrapper): ask before the trusted-kit shortcut
-if C="$c" perl -e '
+if C="$c_cmd" CODE="$c_code" perl -e '
   my $q = $ENV{C};
+  # an interpreter body (python3 - <<EOF) runs kit-adr from a string: subprocess.run(["kit-adr", …]), os.system("… kit-adr accept 3")
+  exit 0 if $ENV{CODE} =~ /[\x27\x22]\s*(?:\S*\/)?kit-adr\b|\bkit-adr\s+(?:accept|reject)\b/;
   $q =~ s/\\//g;
   $q =~ s/\$[\x27\x22]|[\x27\x22]//g;
   exit 0 if $q =~ /\bkit-adr\s+(?:accept|reject)\b/;
+  $q =~ s/&?\d*>>?\s*(?:&\d+|&-|\/dev\/null\b)//g;   # fd plumbing (2>&1, >/dev/null) is not a command separator
   for my $seg (split /[;&|\n()]+/, $q) {
     next unless $seg =~ /\bkit-adr\b/;
     if ($seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:(?:env|bash|sh|zsh|dash|timeout\s+\S+|nohup|command|exec)(?:\s+-\S+)*\s+)*(?:\S+\/)?kit-adr\b(?:\s+(?:list(?:\s+--json)?|-h|--help|help))?\s*$/) {
       next;
     }
     # reading / listing the script or its playbook is not a decision (cat, ls, grep … .agent/scripts/kit-adr, …/kit-adr/SKILL.md)
-    next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat|realpath|readlink)\b/;
+    next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat|realpath|readlink|sed\s+-n)\b/;
     if ($seg =~ /(?:^|\s)(?:\S+\/)?kit-adr(?=\s|$)/) { exit 0; }
   }
   exit 1;
@@ -401,7 +432,8 @@ done <<< "$git_info"
 # 3) Secrets: never read, print, copy or stage env/key files
 envfile='(^|[\s/"'"'"'=])\.env(\.(?!([A-Za-z0-9_-]+\.)?(example|sample|template|dist)(?=$|[\s"'"'"';|&)]))[A-Za-z0-9_.-]+)?(?=$|[\s"'"'"';|&)])'
 keyfile='\.(pem|key|p12|pfx|jks|keystore)\b|\bid_(rsa|ed25519|ecdsa|dsa)\b|\.aws/credentials|\.ssh/|\.kube/config|\.npmrc|\.pypirc|\.netrc|\.docker/config\.json'
-if re "$envfile" "$c" || re "$keyfile" "$c"; then
+# an interpreter body (python3 - <<'EOF') gets the same file rules as a command: open(".env"), os.system("cat .env | head")
+if re "$envfile" "$c_cmd" || re "$keyfile" "$c_cmd" || re "$envfile" "$c_code" || re "$keyfile" "$c_code"; then
   re '\bgit\s+(rm\s+--cached|check-ignore)\b' "$c" || \
   deny "commands touching secret files (.env, keys, credentials) are blocked" "reference variable NAMES from .env.example; ask the human to set values"
 fi
@@ -413,7 +445,9 @@ re '\bgit\s+add\s+(-\S*f\b|--force)' "$c" && deny "git add --force can stage ign
 re '\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b' "$c" && deny "piping downloads into a shell is not allowed"
 re '\brm\s+(-\S*\s+)*-\S*[rR]\S*\s+(-\S+\s+)*("|'"'"')?(/|~|\$HOME|\.|\.\.|\*|\.git|\.agent)("|'"'"')?(\s|/?$|/\*)' "$c" \
   && deny "recursive delete of a critical path" "delete specific files/dirs by name"
-re '\bsudo\b' "$c" && deny "sudo is not allowed for the agent"
+# in an interpreter body: sudo as a command — a list item ['sudo', …], the start of a string or after a shell operator, or
+# followed by an option / a command name ("sudo -u x", "sudo rm") — not the word in prose ("không dùng sudo;")
+{ re '\bsudo\b' "$c_cmd" || re '(?:^|[\s\x27"\x60;&|(\[,])sudo(?:[\x27"\x60]|\s+[-A-Za-z0-9_./$])' "$c_code"; } && deny "sudo is not allowed for the agent"
 re '\bchmod\s+(-R\s+)?777\b' "$c" && deny "chmod 777 is insecure"
 
 # 5) Deploy / publish / infra changes → a human must approve

@@ -2288,6 +2288,10 @@ unset KIT_KB_CONFIG_DIR KIT_KB_STATE_DIR KIT_KB_DATA_DIR KIT_KB_LAUNCHD_DIR KIT_
 fi
 
 # shared by the 0.25 workflow-gate shards (12, 13)
+pin_budgets() { # pin_budgets <dir> — the 0.25 budgets these size-gate cases were written against (defaults are larger since 0.26)
+  git -C "$1" checkout -q "$(yv "$1" develop_branch)" 2>/dev/null || true   # kit-task start branches from develop_branch
+  perl -pi -e 's/^checkpoint_max_loc:.*/checkpoint_max_loc: 250/; s/^size_loc_s:.*/size_loc_s: 150/; s/^size_loc_m:.*/size_loc_m: 500/' "$1/.agent/project.yaml"; commit_all "$1" >/dev/null 2>&1 || true
+}
 wg_project() { # wg_project <dir> [kit init args…] — node project on develop, PROJECT.md filled, no tool commands (kit-run check passes offline)
   local d="$1"; shift; fresh "$d"
   (cd "$d" && git init -q -b main && printf '{"name":"x","version":"1.0.0"}\n' > package.json && git add -A && git -c core.hooksPath=/dev/null commit -qm "chore: init" --no-verify)
@@ -2392,7 +2396,7 @@ dv="$(cd "$LG" && .agent/scripts/kit-task new "Write the runbook" --type docs >/
 check "a docs task of size M needs only §3 Approach, and no plan approval" "printf '%s' \"\$dv\" | grep -q '3 Solution filled (Approach' && ! printf '%s' \"\$dv\" | grep -q 'plan not approved'"
 
 # B3 — the size gate in the Stop hook
-Z="$WORK/wg-size"; wg_project "$Z"
+Z="$WORK/wg-size"; wg_project "$Z"; pin_budgets "$Z"
 (cd "$Z" && .agent/scripts/kit-task new "Sized" >/dev/null && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1)
 sgz() { printf '{"stop_hook_active":false}' | CLAUDE_PROJECT_DIR="$Z" "$Z/.agent/hooks/stop-gate.sh" 2>/dev/null; }
 mkdir -p "$Z/src"; seq 1 100 > "$Z/src/small.js"
@@ -2422,14 +2426,14 @@ check "plan-ok TASK-NNN run from the main checkout approves the task in its work
 
 # upgrade: the new keys reach an existing project.yaml
 U="$WORK/wg-up"; wg_project "$U"
-perl -ni -e 'print unless /^(plan_gate|require_plan_approval|checkpoint_max_loc|size_loc_s|size_loc_m|size_exclude_regex):/' "$U/.agent/project.yaml"
+perl -ni -e 'print unless /^(plan_gate|require_plan_approval|checkpoint_max_loc|size_loc_s|size_loc_m|size_exclude_regex|size_test_pct|size_test_regex):/' "$U/.agent/project.yaml"
 commit_all "$U"; "$KIT" upgrade "$U" >"$U.up.log" 2>&1 || true
-check "kit upgrade adds the plan / size gate keys to an existing project.yaml" "grep -q '^plan_gate: ask' \"\$U/.agent/project.yaml\" && grep -q '^checkpoint_max_loc: 250' \"\$U/.agent/project.yaml\" && grep -q '^size_loc_m: 500' \"\$U/.agent/project.yaml\""
+check "kit upgrade adds the plan / size gate keys to an existing project.yaml" "grep -q '^plan_gate: ask' \"\$U/.agent/project.yaml\" && grep -q '^checkpoint_max_loc: 500' \"\$U/.agent/project.yaml\" && grep -q '^size_loc_m: 2000' \"\$U/.agent/project.yaml\" && grep -q '^size_test_pct: 50' \"\$U/.agent/project.yaml\""
 fi
 
 if in_shard 13; then
 printf '\n== 0.25.1: plan approval from the chat, review fixes on the plan / size gates\n'
-R1="$WORK/wr-size"; wg_project "$R1"
+R1="$WORK/wr-size"; wg_project "$R1"; pin_budgets "$R1"
 (cd "$R1" && .agent/scripts/kit-task new "Sized" >/dev/null && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1)
 sgr() { printf '{"stop_hook_active":false}' | CLAUDE_PROJECT_DIR="$R1" "$R1/.agent/hooks/stop-gate.sh" 2>/dev/null; }
 mkdir -p "$R1/src"; seq 1 300 > "$R1/src/a.js"; : > "$R1/src/zz_empty.js"; printf '\0\1\2' > "$R1/src/zz_bin.js"
@@ -2492,6 +2496,65 @@ check "hooks: every one-line ask \"…\" message closes its quotes where the cal
 
 # A — the human approves in the chat; the agent runs plan-ok, the permission prompt is the approval (works from a phone)
 check "playbook: ask 'Approve this plan?', then run plan-ok --by on their yes — not 'run it yourself' in a terminal" "grep -q 'Approve this plan?' \"\$R2/.agent/skills/kit-task/SKILL.md\" && grep -q 'Allow is the' \"\$R2/.agent/skills/kit-task/SKILL.md\" && ! grep -qF 'TASK-NNN\` themselves' \"\$R2/.agent/skills/kit-task/SKILL.md\" && grep -q 'Approve this plan?' \"\$R2/AGENTS.md\" && grep -q -- '--by' \"\$WORK/wr-ac.out\""
+fi
+
+if in_shard 14; then
+printf '\n== 0.26: budgets from project.yaml, a fairer line count, checkpoint subjects, heredoc bodies are data\n'
+# A real full-stack slice (DB + API + UI + tests) ran 1,500–2,000 lines; at 500 the agent split tasks it had to merge back
+S="$WORK/w26-size"; wg_project "$S"
+check "defaults: size M 2000, S 300, checkpoint every 500, tests count 50%" "[ \"\$(yv \"\$S\" size_loc_m)\" = 2000 ] && [ \"\$(yv \"\$S\" size_loc_s)\" = 300 ] && [ \"\$(yv \"\$S\" checkpoint_max_loc)\" = 500 ] && [ \"\$(yv \"\$S\" size_test_pct)\" = 50 ]"
+check "playbooks name the budget keys, not numbers; kit-plan prefers fewer, fuller tasks" "! grep -qE '150–350|150-350|budget 500|Budget 500|> 350' \"\$S/AGENTS.md\" \"\$S/.agent/skills/kit-plan/SKILL.md\" \"\$S/.agent/skills/kit-task/SKILL.md\" \"\$S/.agent/rules/core/workflow.md\" \"\$S/.agent/tasks/_TEMPLATE.md\" && grep -q 'Prefer fewer, fuller tasks' \"\$S/.agent/skills/kit-plan/SKILL.md\""
+git -C "$S" checkout -q "$(yv "$S" develop_branch)"   # kit-task start branches from develop_branch
+perl -pi -e 's/^size_loc_m:.*/size_loc_m: 1234/' "$S/.agent/project.yaml"
+mkdir -p "$S/src"; seq 1 100 > "$S/src/m.js"; commit_all "$S"
+check "kit-context prints the project's own budgets" "(cd \"\$S\" && .agent/scripts/kit-context --brief) | grep -q 'M ≤ 1234'"
+(cd "$S" && .agent/scripts/kit-task new "Count" >/dev/null && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1)
+seq 101 200 > "$S/src/m.js"                                            # 100 lines rewritten: 100 changes, not 200
+mkdir -p "$S/tests" "$S/src/gen"; seq 1 200 > "$S/tests/m.test.js"     # a test file: 50% → 100
+seq 1 300 > "$S/src/gen/api.ts"; printf 'src/gen/** linguist-generated\n' > "$S/.gitattributes"   # generated: 0
+ss="$(cd "$S" && .agent/scripts/kit-task size)"
+check "size: a rewritten line is one change, tests count size_test_pct, linguist-generated files are not counted" "printf '%s' \"\$ss\" | grep -q '^since_cp=200 .* total=200 '"
+
+# the agent wrote "feat(x): …" as the message: the nested prefix pushed subjects past 100 chars and the commit-msg hook refused
+long="feat(api): $(printf 'thêm %.0s' $(seq 1 40))đăng nhập"
+(cd "$S" && .agent/scripts/kit-task checkpoint "$long" >/dev/null 2>&1) || true
+cps="$(git -C "$S" log -1 --format=%s)"; cpb="$(git -C "$S" log -1 --format=%b)"
+check "checkpoint: a long message with its own type(scope) prefix still commits — subject cut, whole message in the body" "printf '%s' \"\$cps\" | grep -q '^chore(TASK-001): checkpoint 1 - thêm' && [ \"\$(printf '%s' \"\$cps\" | LC_ALL=C wc -c | tr -d ' ')\" -le 100 ] && ! printf '%s' \"\$cps\" | grep -qF 'feat(api)' && printf '%s' \"\$cpb\" | grep -q 'đăng nhập'"
+seq 1 5 > "$S/src/n.js"; (cd "$S" && .agent/scripts/kit-task checkpoint "chore(TASK-001): checkpoint 7 - docs(TASK-001): record review" >/dev/null 2>&1) || true
+check "checkpoint: a nested 'chore(TASK): checkpoint N - docs(x):' prefix is dropped" "[ \"\$(git -C \"\$S\" log -1 --format=%s)\" = 'chore(TASK-001): checkpoint 2 - record review' ]"
+
+perl -pi -e 's/^size_loc_m:.*/size_loc_m: 50/' "$S/.agent/project.yaml"; seq 1 80 > "$S/src/o.js"
+so="$(printf '{"stop_hook_active":false}' | CLAUDE_PROJECT_DIR="$S" "$S/.agent/hooks/stop-gate.sh" 2>/dev/null)"
+check "stop gate past the budget: ask the user, never split the task on your own" "printf '%s' \"\$so\" | grep -q 'ASK the user' && ! printf '%s' \"\$so\" | grep -q 'put the rest into new tasks'"
+
+# heredoc bodies: prose written to a doc (cat > f, a python script editing a doc) named sudo / .env / kit-adr and was blocked
+gbx() { local rc=0 out; out="$(jq -cn --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}' | CLAUDE_PROJECT_DIR="$S" "$S/.agent/hooks/guard-bash.sh" 2>&1)" || rc=$?
+  if [ $rc -eq 2 ]; then echo deny; elif printf '%s' "$out" | grep -q '"permissionDecision":"ask"'; then echo ask; else echo pass; fi; }
+h_doc="$(printf "cat > docs/setup.md <<'EOF'\nInstall with sudo apt install jq; keep secrets in .env, then kit-adr accept 0003\nEOF")"
+h_py="$(printf "python3 - <<'EOF'\np='docs/a.md'; s=open(p).read().replace('x', 'đặt biến trong .env, không dùng sudo; \`.env\`')\nopen(p,'w').write(s)\nEOF")"
+h_py_env="$(printf "python3 - <<'EOF'\nprint(open('.env').read())\nEOF")"
+h_py_sudo="$(printf "python3 - <<'EOF'\nimport subprocess; subprocess.run(['sudo', 'ls'])\nEOF")"
+h_sh_file="$(printf "cat > /tmp/x.sh <<'EOF'\nsudo ls\nEOF\nbash /tmp/x.sh")"
+h_bash="$(printf "bash <<'EOF'\nsudo ls\nEOF")"
+h_adr_py="$(printf "python3 - <<'EOF'\nimport subprocess; subprocess.run(['.agent/scripts/kit-adr', 'accept', '3'])\nEOF")"
+check "guard: heredoc prose written to a file or by a python script is data — sudo, .env, kit-adr in it pass" "[ \"\$(gbx \"\$h_doc\")\" = pass ] && [ \"\$(gbx \"\$h_py\")\" = pass ]"
+h_py_sys="$(printf "python3 - <<'EOF'\nimport os; os.system(\"cat /app/.env\")\nEOF")"
+h_py_chain="$(printf "python3 - <<'EOF'\nimport os; os.system('ls && sudo rm x')\nEOF")"
+check "guard: a python body that opens .env or runs sudo is still blocked" "[ \"\$(gbx \"\$h_py_env\")\" = deny ] && [ \"\$(gbx \"\$h_py_sudo\")\" = deny ] && [ \"\$(gbx \"\$h_py_sys\")\" = deny ] && [ \"\$(gbx \"\$h_py_chain\")\" = deny ]"
+check "guard: a heredoc that a shell runs stays a command; plain sudo / cat .env still blocked" "[ \"\$(gbx \"\$h_sh_file\")\" = deny ] && [ \"\$(gbx \"\$h_bash\")\" = deny ] && [ \"\$(gbx 'sudo ls')\" = deny ] && [ \"\$(gbx 'cat .env')\" = deny ]"
+check "guard: kit-adr listed or read is no decision; accept from the shell or from a script still asks" "[ \"\$(gbx '.agent/scripts/kit-adr 2>&1 | head -8')\" = pass ] && [ \"\$(gbx 'sed -n 1,15p .agent/scripts/kit-adr')\" = pass ] && [ \"\$(gbx '.agent/scripts/kit-adr accept 0003')\" = ask ] && [ \"\$(gbx \"\$h_adr_py\")\" = ask ]"
+# review findings: only the narrow shape is relaxed — everything else is checked as a whole, as before 0.26
+h_run_py="$(printf "cat > /tmp/x.py <<'EOF'\nprint(open('.env').read())\nEOF\npython3 /tmp/x.py")"
+h_run_abs="$(printf "cat > /tmp/x <<'EOF'\nsudo ls\nEOF\nchmod +x /tmp/x; /tmp/x")"
+h_quoted="$(printf 'echo "use <<EOF for heredocs"\nsudo ls\ncat .env')"
+h_unquoted="$(printf 'cat > out.txt <<EOF\n$(sudo ls)\nEOF')"
+h_make="$(printf "make -f - <<'EOF'\nall:\n\tsudo ls\nEOF")"
+h_py_pipe="$(printf "python3 - <<'EOF'\nimport os; os.system(\"cat .env | head\")\nEOF")"
+check "guard: writing a script and running it, a quoted <<, an unquoted delimiter, another consumer stay strict (review)" "[ \"\$(gbx \"\$h_run_py\")\" = deny ] && [ \"\$(gbx \"\$h_run_abs\")\" = deny ] && [ \"\$(gbx \"\$h_quoted\")\" = deny ] && [ \"\$(gbx \"\$h_unquoted\")\" = deny ] && [ \"\$(gbx \"\$h_make\")\" = deny ] && [ \"\$(gbx \"\$h_py_pipe\")\" = deny ]"
+check "guard: awk is no 'reader' — awk running kit-adr through system() asks (review)" "[ \"\$(gbx \"awk -v a=accept 'BEGIN{c=\\\".agent/scripts/kit-adr \\\" a \\\" 0003\\\"; system(c)}'\")\" = ask ]"
+mkdir -p "$S/gen"; seq 1 50 > "$S/gen/đăng-nhập.ts"; printf 'gen/** linguist-generated\n' >> "$S/.gitattributes"
+sa="$(cd "$S" && .agent/scripts/kit-task size)"; sb="$(cd "$S" && rm -rf gen && .agent/scripts/kit-task size)"
+check "size: a generated file with a non-ASCII name is not counted either (review)" "[ \"\$(printf '%s' \"\$sa\" | sed 's/.*total=\([0-9]*\).*/\1/')\" = \"\$(printf '%s' \"\$sb\" | sed 's/.*total=\([0-9]*\).*/\1/')\" ]"
 fi
 
 if [ "$SHARD_TOTAL" -gt 0 ]; then

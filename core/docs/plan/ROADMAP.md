@@ -3,7 +3,7 @@
 <!-- 
 Quy tắc phân chia (3-in-1 Velocity):
 - Milestone M1: Walking Skeleton (lát cắt mỏng xuyên suốt mọi tầng, chạy được ngay).
-- Task breakdown: Chia theo Vertical Slice (Size M: 150-350 lines). Không chia vụn theo tầng kỹ thuật.
+- Task breakdown: Chia theo Vertical Slice (Size M: ≤ `size_loc_m` trong `.agent/project.yaml`; gộp các story cùng aggregate/màn hình). Không chia vụn theo tầng kỹ thuật.
 - Parallel: Đánh dấu các Task độc lập (Depends on = -) để chạy song song bằng worktree (kit-task start --worktree).
 -->
 

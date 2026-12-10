@@ -56,10 +56,12 @@ audit_log: true                 # .agent/local/audit.jsonl (git-ignored): blocke
 stop_repeat_max: 3           # the same stop-gate failure this many turns in a row → stop patching: rollback or ask the human, write LESSONS.md
 plan_gate: ask                  # Claude Code hook: editing code off a task branch, or before the plan is ready (§1–§3, ACs, test plan, plan-ok) asks the human (ask | off)
 require_plan_approval: true     # template-3 feature/fix tasks of size M: the human approves the plan (kit-task plan-ok) before code; kit-task verify fails without it
-checkpoint_max_loc: 250         # Stop hook: more changed code lines than this since the last restore point → checkpoint now (0 = off)
-size_loc_s: 150                 # changed-line budget of a size-S task (template 3); past it the Stop hook stops the agent once per multiple (0 = off)
-size_loc_m: 500                 # … of a size-M task (one vertical slice); size L tasks do not start — kit-plan splits them
+checkpoint_max_loc: 500         # Stop hook: more changed code lines than this since the last restore point → checkpoint now (0 = off)
+size_loc_s: 300                 # changed-line budget of a size-S task (template 3); past it the Stop hook stops the agent once per multiple (0 = off)
+size_loc_m: 2000                # … of a size-M task (one vertical slice: DB + logic + API/UI + tests); size L tasks do not start — kit-plan splits them
 size_exclude_regex: (^|/)(vendor|node_modules|dist|build|target)/|\.(lock|csv|tsv|snap|svg|min\.js|min\.css)$|-lock\.json$|(^|/)go\.sum$   # not counted by the size gate (generated / data files)
+size_test_pct: 50               # test files count at this percent of their changed lines (100 = like code, 0 = not counted)
+size_test_regex: (^|/)(tests?|__tests__|specs?|e2e|testdata)/|(^|/)test_[^/]*\.py$|[._-](test|spec)\.[A-Za-z0-9]+$|_test\.go$|(Test|Tests|IT|Spec)\.[A-Za-z]+$   # what a test file is (ERE); files marked linguist-generated in .gitattributes are never counted
 max_file_kb: 2048
 commit_types: feat|fix|chore|docs|style|refactor|perf|test|build|ci|revert|sec
 commit_subject_max: 100

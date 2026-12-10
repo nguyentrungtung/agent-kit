@@ -15,13 +15,14 @@ Every task traces back to an explicit source (requirement, spec/change, issue, o
 | 8 | **Finish** — `kit-task finish` (gates + checks + plugin archive + PR) → human merges; if unexpected issues occurred, add 1 lesson to `.agent/memory/LESSONS.md` (`- YYYY-MM-DD [topic] what went wrong → what to do instead`) | PR | CI green, human approval |
 
 ## Task size
-| Size | Changed lines (code; docs, lock and data files not counted) | Plan approval | Test plan |
+| Size | Changed lines (code; tests count `size_test_pct` %; docs, lock, data and generated files not counted) | Plan approval | Test plan |
 |---|---|---|---|
-| **S** | ≤ `size_loc_s` (150) — one obvious approach | not needed (§3 Approach only) | before verify, not before code |
-| **M** | 150–350 aimed, ≤ `size_loc_m` (500) — one vertical slice | human approves (`kit-task plan-ok`) | `docs/qa/TASK-NNN.md` before code |
+| **S** | ≤ `size_loc_s` — one obvious approach | not needed (§3 Approach only) | before verify, not before code |
+| **M** | ≤ `size_loc_m`, aim at half to most of it — one vertical slice, often 2–3 related stories | human approves (`kit-task plan-ok`) | `docs/qa/TASK-NNN.md` before code |
 | **L** | more — several slices | `kit-task start` refuses: `kit-plan` splits it into M tasks | — |
-A task that grows past its budget is stopped by the Stop hook (once per multiple of the budget): finish the slice, put the rest
-into new tasks, or let the human raise the size. Task files from before template 3 have no size and no budget.
+The numbers are this project's: `.agent/project.yaml` (`size_loc_s`, `size_loc_m`, `checkpoint_max_loc`; `kit-context` prints them).
+A task that grows past its budget is stopped by the Stop hook (once per multiple of the budget): finish the slice and ask the
+human — they raise the budget or move the slices left into a new task; never split on your own. Task files from before template 3 have no size and no budget.
 
 ## Ambiguity checklist (step 2)
 - Who exactly: actor, role, permission? What if unauthorized?
