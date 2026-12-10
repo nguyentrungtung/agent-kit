@@ -44,9 +44,9 @@ source / plugin planning ─▶ kit-task start ─▶ 1 understand ─▶ 2 clar
 - Work **only on a task branch** (`<type>/TASK-NNN-slug`, gitflow: `.agent/rules/core/git-workflow.md`). `main` (go-live only), `develop` (integration), `staging`, `release/*`, `hotfix/*` are protected.
 - Create documents with `.agent/scripts/kit-new` — never invent the skeleton.
 - Small steps: change → `kit-run check` → `kit-task checkpoint "<what is now working>"`. Same error 3× → rollback, LESSONS.md, re-plan.
-- **Full-stack Developer on Vertical Slices (Size M: 150–350 LOC)**: One agent implements DB + Logic + API + UI + Tests for a feature. Never split tasks horizontally.
-  Budget 500 changed lines (`size_loc_m`). Claude Code hooks: Edit/Write of code before the plan asks the human; the Stop hook asks
-  for a checkpoint every `checkpoint_max_loc` lines and stops a task past its size budget (`kit-task size`).
+- **Full-stack Developer on Vertical Slices (size M)**: One agent implements DB + Logic + API + UI + Tests for a feature. Never split tasks horizontally.
+  Budgets live in `.agent/project.yaml` (`size_loc_s`, `size_loc_m`, `checkpoint_max_loc`; `kit-context` prints them). Claude Code hooks: Edit/Write of code before the plan asks the human; the Stop hook asks
+  for a checkpoint every `checkpoint_max_loc` lines and stops a task past its size budget (`kit-task size`): then ask the human, never split it yourself.
 - Done = `kit-task verify` passes + `.agent/checklists/definition-of-done.md`. Then `kit-task finish`. CI re-runs `kit-task verify` on the PR.
 
 ## 3. Hard rules (also enforced by hooks / git hooks / CI)

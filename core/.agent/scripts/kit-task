@@ -2,7 +2,7 @@
 # kit-task — task lifecycle with gitflow branches, checkpoints and safe rollback
 #
 #   kit-task new "<title>" [--type feature|bugfix|hotfix|refactor|chore|docs|test|ci|perf] [--priority P1|P2|P3] [--change <id>]
-#                                     [--size S|M|L]  S ≤ 150 changed lines · M one vertical slice (default) · L must be split (kit-plan)
+#                                     [--size S|M|L]  S ≤ size_loc_s changed lines · M one vertical slice (default) · L must be split (kit-plan)
 #                                     gitflow: hotfix branches from main, every other type from develop (fix = bugfix, bug = bugfix)
 #   kit-task verify [TASK-ID]         check the workflow gates (source, clarify checklist, solution, tests, result, AC,
 #                                     assumptions, traceability, living docs, change). CI runs it on every task PR.
@@ -253,6 +253,26 @@ cmd_cleanup() {
   git worktree remove "$path" && info "removed worktree $path (branch $br kept$(branch_merged "$br" && echo ', merged'))"
 }
 
+checkpoint_subject() { # checkpoint_subject <id> <n> <msg> → "chore(<id>): checkpoint <n> - <msg>" that the commit-msg hook accepts:
+  # a Conventional Commits prefix the agent put in <msg> ("feat(x): …", "chore(TASK-1): checkpoint 2 - …") is dropped — the
+  # subject has its own — and a subject longer than commit_subject_max is cut on a character boundary, counting bytes (the
+  # hook counts bytes under LC_ALL=C), with "..." at the end
+  local max; max="$(cfg commit_subject_max 100)"; case "$max" in ''|*[!0-9]*) max=100 ;; esac
+  ID="$1" N="$2" MSG="$3" MAX="$max" TYPES="$(cfg commit_types 'feat|fix|chore|docs|style|refactor|perf|test|build|ci|revert|sec')" perl -CS -e '
+    use Encode qw(encode);
+    my ($id, $n, $m, $max, $t) = @ENV{qw(ID N MSG MAX TYPES)};
+    utf8::decode($_) for $id, $m, $t;
+    $m =~ s/\s*\n.*//s;                                         # first line only
+    1 while $m =~ s/^\s*(?:$t)(?:\([^)]*\))?!?:\s*(?:checkpoint\s+\d+\s*-\s*)?//i;
+    $m =~ s/^\s+|\s+$//g; $m = "wip" if $m eq "";
+    my $s = "chore($id): checkpoint $n - $m";
+    if ($max >= 40 && length(encode("UTF-8", $s)) > $max) {   # a tiny commit_subject_max cannot hold the prefix: leave it to the hook
+      chop $s while length(encode("UTF-8", $s)) > $max - 3;
+      $s =~ s/\s+$//; $s .= "...";
+    }
+    print $s;
+  '
+}
 cmd_checkpoint() {
   local id msg="${1:-wip}"; id="$(require_task_branch)"
   local n empty=""
@@ -266,7 +286,9 @@ cmd_checkpoint() {
   n="$(next_cp "$id")"
   log_progress "$(task_file "$id")" "checkpoint cp-$n: $msg"
   git add -A
-  git commit -q $empty -m "chore($id): checkpoint $n - $msg" || die "commit blocked (see hook output above)"
+  local subj body=""; subj="$(checkpoint_subject "$id" "$n" "$msg")"
+  [ "$subj" = "chore($id): checkpoint $n - $msg" ] || body="$msg"   # shortened or cleaned: the message as given goes into the body
+  git commit -q $empty -m "$subj" ${body:+-m "$body"} || die "commit blocked (see hook output above)"
   git tag -f "kit/$id/cp-$n" >/dev/null
   audit_event task action=checkpoint task="$id" cp="cp-$n" msg="$msg"
   if local_only; then :   # --local install: a restore point stays on this machine whatever push_checkpoints says
@@ -481,20 +503,30 @@ cmd_plan_ok() { # plan-ok [TASK-ID] [--by "<name>"] — a HUMAN approves the pla
   info "$id: plan approved by $by — tests first, then code"
 }
 
-loc_since() { # loc_since <commit> → changed lines (added + removed) in code files between <commit> and the working tree
-  local ref="$1" ex; ex="$(cfg size_exclude_regex '(^|/)(vendor|node_modules|dist|build|target)/|\.(lock|csv|tsv|snap|svg|min\.js|min\.css)$|-lock\.json$|(^|/)go\.sum$')"
-  { git -c core.quotePath=false diff --numstat "$ref" -- 2>/dev/null | awk -F'\t' '$1 != "-" {print $1 + $2 "\t" $3}'
+loc_since() { # loc_since <commit> → changed lines in code files between <commit> and the working tree: per file the larger of
+  # added / removed (a rewritten line is one change, not two); test files (size_test_regex) count size_test_pct percent;
+  # files marked linguist-generated in .gitattributes (a generated API client, a schema dump) are not counted
+  local ref="$1" ex tre tpct rows gen n p
+  ex="$(cfg size_exclude_regex '(^|/)(vendor|node_modules|dist|build|target)/|\.(lock|csv|tsv|snap|svg|min\.js|min\.css)$|-lock\.json$|(^|/)go\.sum$')"
+  tre="$(cfg size_test_regex '(^|/)(tests?|__tests__|specs?|e2e|testdata)/|(^|/)test_[^/]*\.py$|[._-](test|spec)\.[A-Za-z0-9]+$|_test\.go$|(Test|Tests|IT|Spec)\.[A-Za-z]+$')"
+  tpct="$(cfg size_test_pct 50)"; case "$tpct" in ''|*[!0-9]*) tpct=100 ;; esac; tpct=$((10#$tpct))   # 08 is not octal
+  rows="$({ git -c core.quotePath=false diff --numstat --no-renames "$ref" -- 2>/dev/null | awk -F'\t' '$1 != "-" {print ($1 + 0 > $2 + 0 ? $1 : $2) "\t" $3}'
     git -c core.quotePath=false ls-files -o --exclude-standard | while IFS= read -r p; do
       # if/then, not a && chain: an empty or binary file last in the list would end the loop with 1 (pipefail → no count at all)
       if [ -f "$p" ] && grep -Iq . "$p" 2>/dev/null; then printf '%s\t%s\n' "$(wc -l < "$p" | tr -d ' ')" "$p"; fi; done
   } | while IFS="$(printf '\t')" read -r n p; do
-      is_code_path "$p" || continue
-      [ -n "$ex" ] && [[ $p =~ $ex ]] && continue
-      printf '%s\n' "$n"
+      if is_code_path "$p" && ! { [ -n "$ex" ] && [[ $p =~ $ex ]]; }; then printf '%s\t%s\n' "$n" "$p"; fi
+    done)"
+  [ -n "$rows" ] || { echo 0; return 0; }
+  gen="$(printf '%s\n' "$rows" | cut -f2 | git -c core.quotePath=false check-attr --stdin linguist-generated 2>/dev/null \
+    | grep -E ': linguist-generated: (set|true)$' | sed -E 's/: linguist-generated: (set|true)$//' || true)"
+  printf '%s\n' "$rows" | while IFS="$(printf '\t')" read -r n p; do
+      if [ -n "$gen" ] && grep -Fxq -- "$p" <<< "$gen"; then continue; fi
+      if [ -n "$tre" ] && [[ $p =~ $tre ]]; then echo $(( n * tpct / 100 )); else echo "$n"; fi
     done | awk '{s += $1} END {print s + 0}'
 }
 size_budget() { # size_budget <S|M> → changed-line budget of the whole task (0 = no limit)
-  case "$1" in S) cfg size_loc_s 150 ;; *) cfg size_loc_m 500 ;; esac
+  case "$1" in S) cfg size_loc_s 300 ;; *) cfg size_loc_m 2000 ;; esac
 }
 cmd_size() { # size [--quiet] — "since_cp=<n> cp_max=<n> total=<n> budget=<n> size=<S|M|L> task=<id>" (the Stop hook reads it)
   local id f type size tpl base cp cpref since total budget; id="$(require_task_branch)"
@@ -511,7 +543,7 @@ cmd_size() { # size [--quiet] — "since_cp=<n> cp_max=<n> total=<n> budget=<n> 
   done
   since="$(loc_since "$cpref")"; total="$(loc_since "$base")"
   budget=0; [ "$tpl" -ge 3 ] && budget="$(size_budget "$size")"   # older task files were never sized
-  printf 'since_cp=%s cp_max=%s total=%s budget=%s size=%s task=%s\n' "$since" "$(cfg checkpoint_max_loc 250)" "$total" "$budget" "$size" "$id"
+  printf 'since_cp=%s cp_max=%s total=%s budget=%s size=%s task=%s\n' "$since" "$(cfg checkpoint_max_loc 500)" "$total" "$budget" "$size" "$id"
 }
 
 cmd_review() { # cmd_review "<summary>" — log the latest code review; the summary must give BLOCKER and MAJOR counts

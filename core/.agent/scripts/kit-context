@@ -23,6 +23,8 @@ clip() { head -n "${2:-40}" "$1" 2>/dev/null; }
 
 echo "## agent-kit context — $(cfg name "$(basename "$KIT_ROOT")") · $(now)"
 echo "stack: $(cfg stack) · docs language: $(cfg docs_language vi) · branch: $(current_branch)"
+# the budgets are the project's own: playbooks name the keys, this line gives the numbers (plan against these, not remembered ones)
+echo "task size (changed lines, .agent/project.yaml): S ≤ $(cfg size_loc_s 300) · M ≤ $(cfg size_loc_m 2000) · checkpoint every $(cfg checkpoint_max_loc 500) · tests count $(cfg size_test_pct 50)%"
 is_protected "$(current_branch)" && echo "⚠ You are on a PROTECTED branch. Start a task first: .agent/scripts/kit-task start TASK-NNN"
 
 section "STATE (.agent/memory/STATE.md)"

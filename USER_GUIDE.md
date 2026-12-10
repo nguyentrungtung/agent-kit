@@ -189,7 +189,7 @@ Gói toàn bộ đặc tả vào OpenSpec và chia thành các Task cỡ vừa (
 ---
 
 ### Giai đoạn 2: Tạo Task và Bắt đầu làm việc (Vai trò Full-stack Developer)
-Mỗi tính năng được phân rã thành các Task vừa vặn (Size M: 150–350 dòng code) do **Full-stack Developer** thực hiện:
+Mỗi tính năng được phân rã thành các Task vừa vặn (Size M: tới `size_loc_m` dòng, mặc định 2000, thường 2–3 story liền mạch) do **Full-stack Developer** thực hiện:
 * **Lát cắt dọc trọn vẹn (Vertical Slice):** 1 Developer agent chịu trách nhiệm triển khai từ Database $\to$ Backend Logic $\to$ API Endpoint $\to$ Frontend UI Component $\to$ Automated Test.
 * **Không tách riêng BE và FE:** Loại bỏ hoàn toàn tình trạng lệch hợp đồng API, không cần mock data tạm thời, tiết kiệm ~65% token và không gây tắc nghẽn giữa các agent.
 ```bash
@@ -265,7 +265,7 @@ Sau khi Pull Request được review và merge vào nhánh `develop`:
 
 ### 1. Quy tắc kích thước Task (Sweet Spot) & Vai trò Full-stack Developer
 * **Tuyệt đối không chia vụn theo tầng kỹ thuật (Horizontal):** Không chia riêng task Entity, task DTO, task Controller, hay tách riêng task Backend và task Frontend.
-* **Chia theo lát cắt dọc (Vertical Slice - Size M: 150–350 LOC):** 1 task giải quyết trọn vẹn 1 tính năng/endpoint gồm cả Database Migration + Logic Nghiệp vụ + API Endpoint + UI Component + Test tự động.
+* **Chia theo lát cắt dọc (Vertical Slice - Size M: ≤ `size_loc_m`, mặc định 2000 dòng; ngân sách nằm ở `.agent/project.yaml`):** 1 task giải quyết trọn vẹn 1 tính năng/endpoint gồm cả Database Migration + Logic Nghiệp vụ + API Endpoint + UI Component + Test tự động.
 * **Tại sao không nên tạo role FE và Design riêng biệt?**
   * Tách riêng role FE/Design gây ra hiện tượng **Agent Churn & Token Bloat** (tốn 60-70% token chỉ để bàn giao và tóm tắt lại ngữ cảnh cho nhau).
   * Gây ra lỗi **Lệch Interface (Contract Drift)** giữa BE và FE do 2 agent tự suy đoán khác nhau.

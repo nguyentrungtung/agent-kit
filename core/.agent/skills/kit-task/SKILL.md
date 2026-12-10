@@ -9,7 +9,7 @@ Rules: `.agent/rules/core/workflow.md` (the 8 steps + ambiguity checklist). Ever
 ## 0. Preconditions
 - A task file exists (`.agent/scripts/kit-task new "<title>" --size S|M` / `kit-new task`). No task → `kit-plan` or ask.
   A broad request ("do all of it", a whole new data source, several screens) is **size L**: run `kit-plan` to split it into
-  size-M tasks first — `kit-task start` refuses L. Size S = ≤ 150 changed lines with one obvious approach; anything else is M.
+  size-M tasks first — `kit-task start` refuses L. Size S = ≤ `size_loc_s` changed lines with one obvious approach; anything else is M (budgets: `.agent/project.yaml`).
 - `depends_on` tasks are done. Check any linked change / spec from active plugins in `AGENTS.md §1b`.
 
 ## 1. Start
@@ -38,7 +38,8 @@ Fill every sub-section **in the task file** (a pointer to another doc is not a p
 (at least one real option and why it lost) · **Touches** (files, modules, tables, endpoints and who depends on them) · **Risks**
 (what can break, how it is detected or rolled back) · **Slices** (ordered green steps, each ≤ `checkpoint_max_loc` lines).
 Write the ACs now, as behaviour: `Given … When … Then …` (`Cho … Khi … Thì …`). Project-wide choice → `kit-new adr "<title>"` (`kit-adr`).
-If the slices add up to more than one task (past `size_loc_m`), stop: split with `kit-plan` instead of starting a big diff.
+If the slices add up to more than one task (past `size_loc_m` in `.agent/project.yaml`), stop: split with `kit-plan` instead of
+starting a big diff. Once the work has started, a task that grows past its budget is not split by you: finish the slice and ask the human.
 
 ## 4b. Plan review — STOP here (size M)
 Create the test plan now (`.agent/scripts/kit-new testplan TASK-NNN`, one row per AC — step 5 fills the tests).
@@ -88,7 +89,7 @@ On Claude Code, the `PostToolUse` hook also checks each edited file immediately 
 The same failure `stop_repeat_max` turns in a row means you are patching in circles: roll back to the last green checkpoint or ask, and write `LESSONS.md`.
 **Plan gate** (`PreToolUse`): editing code off a task branch, or before the plan is ready, asks the human — see what is missing
 with `.agent/scripts/kit-task plan-check <path>`. **Size gate** (`Stop`): more than `checkpoint_max_loc` changed lines since the
-last restore point → checkpoint now; past the task's size budget → stop adding scope and tell the human (`kit-task size`).
+last restore point → checkpoint now; past the task's size budget → stop adding scope and ask the human (`kit-task size`).
 Other harnesses have no hooks: run `kit-task plan-check <path>` before the first code edit and `kit-task size` at each checkpoint.
 `kit init --local` installs: `checkpoint` and `finish` never push — `finish` prints the push command under your team's branch name.
 
