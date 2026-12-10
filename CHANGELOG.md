@@ -2,6 +2,44 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.27.0 — Mỗi task để lại tài liệu sống: bảng Docs impact, bài học từ review, tài liệu theo module, daily không bị sót
+
+Rút ra từ một dự án thật (Spring Boot + React, 6 task tính năng đã merge). Sau 6 task:
+- Không có tài liệu nào mô tả module đang làm gì. Dự án bỏ OpenSpec (một ADR), nên `openspec/specs/` không còn ai cập nhật,
+  và cũng không có gì thay thế. Phần phân tích và quy tắc nghiệp vụ đã chốt chỉ nằm trong §1–§3 của file task. Task xong
+  thì file bị lưu trữ, mà luật lại cấm đọc file lưu trữ để hiểu hệ thống.
+- `LESSONS.md` trống, dù các review đã ghi 2 BLOCKER và 6 MAJOR. Bài học bị ghi vào mục "Watch out" của `STATE.md`, mà file
+  này bị ghi đè mỗi phiên.
+- Có 3 ngày làm việc (141 commit) nhưng chỉ có 1 báo cáo daily.
+- Gate living docs vẫn qua, vì chỉ cần sửa `README.md` hoặc `openapi.yaml`.
+
+- **Task `template: 4`:** §7 có bảng `### Docs impact` với 8 mục: tài liệu module, data model, API, bảo mật / dữ liệu cá
+  nhân, glossary, kiến trúc, bài học, ADR. Mỗi dòng ghi file đã sửa trong nhánh, hoặc `n/a — <lý do>`. `kit-task verify`
+  (và CI) chặn khi:
+  - còn dòng trống;
+  - ghi `n/a` mà không có lý do;
+  - dòng không nêu file nào;
+  - dòng nêu một file mà nhánh không sửa. Chữ như "and/or" không bị coi là đường dẫn: chỉ token mà nhánh đã sửa, hoặc repo
+    đang có, mới được tính.
+
+  Task size S (sửa nhỏ) được để trống cả bảng: verify bỏ qua và ghi "skipped". Đã điền một dòng thì cả bảng bị kiểm như M/L.
+- **Bài học từ review:** dòng `Review:` nào có `BLOCKER n` hoặc `MAJOR n` với n > 0 thì `.agent/memory/LESSONS.md` phải đổi
+  trong nhánh. Bản cài `--local` (`.agent/` không nằm trong git) chỉ nhận cảnh báo.
+- **Bảng Docs impact không được tính là Result:** riêng khung bảng không làm gate "7 Result filled" qua. Phải có nội dung đã
+  làm và cách kiểm, nằm phía trên bảng.
+- **Tài liệu module:** `kit-new module-doc <name>` tạo `docs/modules/<name>.md` (mục đích, dữ liệu, API và quyền, sự kiện,
+  quy tắc đã chốt, điểm dễ sai, nguồn) và thêm dòng vào `docs/modules/README.md`. `kit-new module` tự tạo file này.
+  `docs/modules/` được tính là living doc.
+- **Daily:** `kit-task finish` ghi daily hôm nay vào commit "ready for review". `kit-daily --missing [N]` viết báo cáo cho
+  mọi ngày trong N ngày gần nhất (mặc định 14) có commit mà chưa có báo cáo. `kit-handoff` gọi lệnh này.
+- **Luật & playbook:** `workflow.md` bước 7, `documentation.md` (tài liệu module, quy tắc 9), `definition-of-done.md`,
+  `kit-task` §8, `kit-handoff` bước 4–5 (chuyển "Watch out" lâu dài sang LESSONS, quy tắc đã chốt sang tài liệu module),
+  `kit-review` bước 5.
+
+**Nâng cấp:** task đang làm (`template: 3` trở xuống) giữ nguyên gate cũ. Chỉ task tạo sau khi nâng cấp mới có bảng Docs
+impact và các gate mới. Dự án đã tự sửa `.agent/tasks/_TEMPLATE.md` sẽ nhận file `_TEMPLATE.md.kit-new`: gộp bảng
+`### Docs impact` vào và đổi thành `template: 4`.
+
 ## 0.26.0 — Ngân sách task lớn hơn và lấy từ `project.yaml`, đếm dòng sát thực tế hơn, bớt chặn nhầm
 
 Rút ra từ một dự án thật (Spring Boot + React, 13 task). Một lát cắt dọc đầy đủ (DB + API + UI + test) thường thay đổi

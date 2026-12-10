@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # kit-daily [YYYY-MM-DD]   create/refresh docs/daily/<YYYY-MM>/<date>.md (auto section regenerated, notes kept)
 # kit-daily --week         write a weekly roll-up of the last 7 days
+# kit-daily --missing [N]  write the report of every day of the last N days (default 14) that has commits but no report
 source "$(dirname "$0")/lib.sh"
 cd "$KIT_ROOT"
 
@@ -104,8 +105,21 @@ write_week() {
   info "weekly roll-up: ${f#"$KIT_ROOT"/}"
 }
 
+write_missing() { # write_missing <days> — a day with commits and no report is a gap the next session cannot read back
+  local n="$1" i d made=0
+  [[ "$n" =~ ^[0-9]+$ ]] || die "usage: kit-daily --missing [days]"
+  for ((i = n - 1; i >= 0; i--)); do
+    d="$(date -d "$(today) -$i days" +%Y-%m-%d 2>/dev/null || date -v-"${i}"d +%Y-%m-%d)"
+    [ -f "$KIT_ROOT/docs/daily/${d:0:7}/$d.md" ] && continue
+    [ -n "$(git log --all --no-merges --since="$d 00:00" --until="$d 23:59:59" --format=%h -1 2>/dev/null)" ] || continue
+    write_daily "$d"; made=$((made + 1))
+  done
+  [ $made -gt 0 ] && warn "$made day(s) had commits and no report: fill their Summary from the commits and task logs" || info "no missing daily reports in the last $n day(s)"
+}
+
 case "${1:-}" in
   --week) write_week ;;
+  --missing) write_missing "${2:-14}" ;;
   "") write_daily "$(today)" ;;
-  *) [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "usage: kit-daily [YYYY-MM-DD|--week]"; write_daily "$1" ;;
+  *) [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "usage: kit-daily [YYYY-MM-DD|--week|--missing [N]]"; write_daily "$1" ;;
 esac

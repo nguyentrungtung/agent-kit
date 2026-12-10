@@ -6,7 +6,7 @@ type: {{TYPE}}
 priority: {{PRIORITY}}
 tags: {{TAGS}}
 size: {{SIZE}}
-template: 3
+template: 4
 goal_ref: G?
 change: {{CHANGE}}
 depends_on: []
@@ -89,9 +89,22 @@ done:
 1.
 
 ## 7. Result
-<!-- Filled before finish: what changed (behaviour, files), how it was verified (tests, commands), living docs updated
-     (docs/architecture, README, or active plugin docs such as openspec/specs or docs/api), follow-ups created as new tasks.
-     A feature that needs no doc change says so explicitly: "Docs: none — <why>". -->
+<!-- Filled before finish: what changed (behaviour, files), how it was verified (tests, commands), follow-ups created as new tasks.
+     Docs impact (template 4, feature/fix/refactor): walk the diff against every row. Write the file(s) you changed in this branch,
+     or "n/a — <why>". kit-task verify fails on an empty row, on a named file this branch did not change, and on a review that
+     found a BLOCKER/MAJOR while .agent/memory/LESSONS.md did not change. Size S may leave the whole table blank. -->
+
+### Docs impact
+| Area | Updated (file changed in this branch) or n/a — why |
+|---|---|
+| Module doc (`docs/modules/<module>.md`, or the spec of an active spec plugin) | |
+| Data model (migrations → data-model doc) | |
+| API contract | |
+| Security / personal data | |
+| Glossary (`docs/GLOSSARY.md`) | |
+| Architecture / module boundaries | |
+| Lessons (`.agent/memory/LESSONS.md` — one line per review BLOCKER/MAJOR, rework, surprise) | |
+| ADR | |
 
 ## Risks / rollback notes
 

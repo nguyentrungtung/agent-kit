@@ -10,6 +10,7 @@ description: Code review of the current task diff against .agent/checklists/code
 3. Output findings: `[BLOCKER|MAJOR|MINOR|NIT] file:line — problem — suggested fix`.
 4. Fix BLOCKER + MAJOR now (checkpoint after), create follow-up tasks for out-of-scope MINOR items, ignore NITs the linter doesn't flag.
 5. Record it: `.agent/scripts/kit-task review "BLOCKER 0 · MAJOR 1 fixed · MINOR 2 → TASK-031 — by <reviewer>"`.
+   Every BLOCKER/MAJOR also becomes one line in `.agent/memory/LESSONS.md` (verify checks it on template-4 tasks).
    `kit-task verify` (and CI) block when no review is recorded or the latest one has a BLOCKER/MAJOR marked `open`.
    Re-review after fixing BLOCKER/MAJOR when the fix was large, and record the new line (newest wins).
 

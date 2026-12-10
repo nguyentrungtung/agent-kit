@@ -384,6 +384,7 @@ code_fingerprint() { # content hash of every code file in the working tree (docs
 
 # ---- plan gate & size gate (template 3) ----------------------------------------------------------------------------------
 # template: 3 (kit ≥ 0.25): size S|M|L, §3 in sub-sections, ACs in When/Then form, and a human approves the plan before code.
+# template: 4 (kit ≥ 0.27): §7 Docs impact table + a LESSONS.md line for a review BLOCKER/MAJOR (docs_impact_gates).
 # Earlier task files keep their rules: the hooks only ask them for what verify would have asked at the end anyway.
 TEST_RE='(^|/)(tests?|__tests__|spec|specs|e2e)/|\.(test|spec)\.[a-z]+$|_test\.[a-z]+$|(^|/)test_[^/]*\.py$'
 tpl_of() { # tpl_of <task file> → template version (a file with no 'template:' that was not created before 0.11 counts as 2)
@@ -605,6 +606,92 @@ order_warnings() { # order_warnings <id> <file> <type> <size> — the workflow's
   return 0
 }
 
+# template: 4 (kit ≥ 0.27): §7 has a "### Docs impact" table — one row per living-doc area, each naming the file(s) this branch
+# changed or "n/a — <why>" — and a review that found a BLOCKER/MAJOR needs a line in .agent/memory/LESSONS.md.
+docs_impact_table() { # docs_impact_table <file> → raw lines of the "### Docs impact" table in §7 (comments removed)
+  perl -0pe 's/<!--.*?-->//gs' "$1" | awk '/^## /{s7 = ($0 ~ /^## 7\. Result/); ins = 0; next} s7 && /^### /{ins = ($0 ~ /^### Docs impact/); next} s7 && ins' \
+    | grep -E '^[[:space:]]*\|' || true
+}
+result_text() { # result_text <file> → §7 without its Docs impact sub-section: what the task says it did
+  perl -0pe 's/<!--.*?-->//gs' "$1" | awk '/^## /{s7 = ($0 ~ /^## 7\. Result/); di = 0; next} s7 && /^### /{di = ($0 ~ /^### Docs impact/); next} s7 && !di' \
+    | grep -vE '^[[:space:]]*$' || true
+}
+docs_impact_problems() { # docs_impact_problems <table> <changed-list file> → one line per problem: EMPTY|REASON|NOPATH <area>, UNCHANGED <area>\t<path>
+  # A path in `backticks` always counts; in prose a token counts only when this branch changed it or the repo has it (so
+  # "and/or" is no path). A bare file name (THREAT-MODEL.md) matches any changed or tracked file with that name.
+  local tracked; tracked="$(mktemp)"; git -c core.quotePath=false ls-files > "$tracked" 2>/dev/null || true
+  TBL="$1" CHANGED_FILE="$2" TRACKED_FILE="$tracked" perl -CSD -e '
+    use utf8; my $tbl = $ENV{TBL}; utf8::decode($tbl);
+    sub slurp { my %h; open(my $fh, "<:encoding(UTF-8)", shift) or return %h; while (<$fh>) { chomp; $h{$_} = 1 if length } %h }
+    my %ch = slurp($ENV{CHANGED_FILE}); my %tr = slurp($ENV{TRACKED_FILE});
+    sub hit { my ($p, $set) = @_;
+      return 1 if $set->{$p};
+      for my $c (keys %$set) { return 1 if index($c, "$p/") == 0 || ($p !~ m{/} && $c =~ m{(^|/)\Q$p\E$}) } 0 }
+    my $first = 1;
+    for my $l (split /\n/, $tbl) {
+      next if $l =~ /^\s*\|[-|:\s]+\|\s*$/;            # separator
+      if ($first) { $first = 0; next }                   # header
+      $l =~ s/\\\|/\x{A6}/g; my @c = split /\|/, $l, -1;
+      my ($a, $v) = map { my $x = $_ // ""; $x =~ s/^\s+|\s+$//g; $x } @c[1, 2];
+      (my $name = $a) =~ s/\s*\(.*$//; $name =~ s/`//g; next unless length $name;
+      if ($v eq "") { print "EMPTY\t$name\n"; next }
+      if ($v =~ /^\W*(n\/?a|none|không|khong)\b/i) {
+        (my $why = $v) =~ s/^\W*(n\/?a|none|không|khong)\b[\s\x{2014}\x{2013}:;,.\-]*//i;
+        print "REASON\t$name\n" if length($why) < 3; next }
+      my ($ok, @miss) = (0);
+      my $quoted = join " ", $v =~ /`([^`]*)`/g; (my $prose = $v) =~ s/`[^`]*`/ /g;
+      for my $part ([$quoted, 1], [$prose, 0]) {
+        my ($text, $sure) = @$part;
+        while ($text =~ /([A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)+\/?|[A-Za-z0-9_.\-]+\.(?:md|mdx|ya?ml|json|sql|txt|adoc|rst|feature))/g) {
+          my $t = $1; $t =~ s{^\./}{}; $t =~ s{/$}{};
+          next if $t =~ m{^(https?:|www\.)} || $t =~ m{^\.*$};
+          next if $ENV{SKIP_AGENT} && $t =~ m{^\.agent/};  # local-only install: .agent/ is outside git
+          # `quoted` is a path even when it does not exist (the doc was never written); prose counts only when the repo has it
+          if (hit($t, \%ch)) { $ok++ } elsif ($sure || hit($t, \%tr) || -e $t) { push @miss, $t } } }
+      if (!$ok && !@miss) { print "NOPATH\t$name\n"; next }
+      print "UNCHANGED\t$name\t$_\n" for @miss;
+    }'
+  rm -f "$tracked"
+}
+docs_impact_gates() { # docs_impact_gates <id> <file> <type> — called from cmd_verify (uses its gate/bad)
+  local id="$1" f="$2" type="$3" tbl base changed probs empty reason nopath unchanged size rows
+  tbl="$(docs_impact_table "$f")"; size="$(size_of "$f")"
+  base="$(task_base_commit "$id" "$type")"
+  changed="$( { [ -n "$base" ] && git -c core.quotePath=false diff --name-only "$base" 2>/dev/null; git -c core.quotePath=false ls-files --others --exclude-standard; } | sort -u)"
+  if [ -n "$tbl" ]; then
+    local chf; chf="$(mktemp)"; printf '%s\n' "$changed" > "$chf"
+    probs="$(SKIP_AGENT="$(local_only && echo 1)" docs_impact_problems "$tbl" "$chf")"; rm -f "$chf"
+  fi
+  # size S (a small fix): the table is optional — left out or left blank it is skipped; once filled it is checked like M/L
+  rows="$(printf '%s\n' "$tbl" | grep -cvE '^[[:space:]]*\|[[:space:]]*(Area[[:space:]]*\||[-:|[:space:]]+$)' || true)"
+  if [ "$size" = S ] && { [ -z "$tbl" ] || [ "$(printf '%s\n' "$probs" | grep -c '^EMPTY' || true)" -ge "$rows" ]; }; then
+    printf '  %s-%s 7 Docs impact skipped (size S, table not filled)\n' "$c_dim" "$c_off"
+  elif [ -z "$tbl" ] || [ "$rows" -eq 0 ]; then
+    gate no "7 no '### Docs impact' table in §7 — copy it from .agent/tasks/_TEMPLATE.md and fill every row (file changed, or n/a — why)"
+  else
+    empty="$(printf '%s\n' "$probs" | awk -F'\t' '$1 == "EMPTY" {printf "%s%s", s, $2; s = ", "}')"
+    reason="$(printf '%s\n' "$probs" | awk -F'\t' '$1 == "REASON" {printf "%s%s", s, $2; s = ", "}')"
+    nopath="$(printf '%s\n' "$probs" | awk -F'\t' '$1 == "NOPATH" {printf "%s%s", s, $2; s = ", "}')"
+    unchanged="$(printf '%s\n' "$probs" | awk -F'\t' '$1 == "UNCHANGED" {printf "%s%s: %s", s, $2, $3; s = ", "}')"
+    if [ -z "$probs" ]; then gate ok "7 Docs impact: every area updated in this branch or n/a with a reason"
+    else
+      [ -z "$empty" ] || gate no "7 Docs impact rows left empty: $empty — walk the diff against each area: name the file you updated, or write 'n/a — <why>'"
+      [ -z "$reason" ] || gate no "7 Docs impact 'n/a' without a reason: $reason — write 'n/a — <why>'"
+      [ -z "$nopath" ] || gate no "7 Docs impact rows name no file: $nopath — name the doc you changed (path), or write 'n/a — <why>'"
+      [ -z "$unchanged" ] || gate no "7 Docs impact names files this branch did not change — $unchanged. Update them, or move the row to 'n/a — <why>'"
+    fi
+  fi
+  # a review that found a BLOCKER or MAJOR is a lesson: .agent/memory/LESSONS.md must change in this branch
+  local found
+  found="$(section_body "$f" '^## Progress log' | grep -E '^- [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} — Review: ' \
+    | grep -oE '(BLOCKER|MAJOR) [1-9][0-9]*' | head -n1 || true)"
+  if [ -n "$found" ]; then
+    if local_only; then printf '  %s!%s review found %s — add a line to .agent/memory/LESSONS.md (local-only install: .agent/ is not in git, so not checked)\n' "$c_yel" "$c_off" "$found"
+    elif printf '%s\n' "$changed" | grep -qxF '.agent/memory/LESSONS.md'; then gate ok "lessons: the review found $found and LESSONS.md has the lesson"
+    else gate no "lessons: a review found $found but .agent/memory/LESSONS.md did not change — one line per finding: '- YYYY-MM-DD [topic] what went wrong → what to do instead'"; fi
+  fi
+}
+
 cmd_verify() {
   local id="${1:-}"; [ -n "$id" ] || id="$(require_task_branch)"
   local f; f="$(task_file "$id")"; [ -f "$f" ] || die "task file for $id not found"
@@ -727,7 +814,12 @@ $(printf '%s\n' "$bad_ref" | sed 's/^/      /' | head -n 10)"
       fi ;;
   esac
   local s7; s7="$(section_body "$f" '^## 7\. Result')"
-  [ -n "$s7" ] && gate ok "7 Result filled" || gate no "7 Result is empty — what changed, how verified, docs updated"
+  if [ "$tpl" -ge 4 ]; then   # the Docs impact table skeleton alone must not read as a result
+    [ -n "$(result_text "$f")" ] && gate ok "7 Result filled" || gate no "7 Result is empty — what changed and how it was verified (above the Docs impact table)"
+  else
+    [ -n "$s7" ] && gate ok "7 Result filled" || gate no "7 Result is empty — what changed, how verified, docs updated"
+  fi
+  if [ "$tpl" -ge 4 ] && feature_like "$type"; then docs_impact_gates "$id" "$f" "$type"; fi
   # living docs: a feature that changes code must change a spec / living doc in the same branch (or say why not)
   case "$type" in feature|feat)
     if [ "$tpl" -ge 2 ]; then
@@ -736,10 +828,10 @@ $(printf '%s\n' "$bad_ref" | sed 's/^/      /' | head -n 10)"
       if [ -n "$base" ]; then
         changed="$( { git -c core.quotePath=false diff --name-only "$base" 2>/dev/null; git -c core.quotePath=false ls-files --others --exclude-standard; } | sort -u)"
         code="$(printf '%s\n' "$changed" | grep -vE "$PLANNING_RE"'|\.md$|(^|/)(tests?|__tests__|spec|e2e)/|\.(test|spec)\.[a-z]+$|_test\.[a-z]+$' | grep . || true)"
-        local docs_re; docs_re="^($(plugin_re_join 'README\.md$' living_docs_re))"
+        local docs_re; docs_re="^($(plugin_re_join 'README\.md$|docs/modules/' living_docs_re))"
         docs="$(printf '%s\n' "$changed" | grep -E "$docs_re" || true)"
         if [ -z "$code" ] || [ -n "$docs" ] || printf '%s\n' "$s7" | grep -qiE '(^|[^a-z])docs?[*_]*:[*_]*[[:space:]]*(none|n/?a|no[[:space:]]|không)'; then gate ok "living docs updated with the code (or 'Docs: none — <why>' in §7)"
-        else gate no "code changed but no spec / living doc did (README.md or active plugin living docs) — update them, or write 'Docs: none — <why>' in §7"; fi
+        else gate no "code changed but no spec / living doc did (README.md, docs/modules/, or active plugin living docs) — update them, or write 'Docs: none — <why>' in §7"; fi
       fi
     fi ;;
   esac
@@ -788,6 +880,11 @@ cmd_finish() {
   fm_set "$f" status review
   log_progress "$f" "finished, PR to $base"
   audit_event task action=finish task="$id" target="$base"
+  # today's daily report goes with the PR: finishing a task is the moment the day has something to report
+  if [ -x "$KIT_DIR/scripts/kit-daily" ] && [ -f "$KIT_ROOT/docs/daily/_TEMPLATE.md" ]; then
+    { "$KIT_DIR/scripts/kit-daily" && "$KIT_DIR/scripts/kit-daily" --missing; } >/dev/null 2>&1 && git add -A "$KIT_ROOT/docs/daily" 2>/dev/null \
+      || warn "kit-daily failed — write today's report yourself (kit-daily playbook)"
+  fi
   git add -A "$KIT_TASKS" 2>/dev/null || true   # --local installs keep .agent/ in .git/info/exclude: nothing to add
   git diff --cached --quiet || git commit -q -m "chore($id): ready for review" || true
   if local_only; then

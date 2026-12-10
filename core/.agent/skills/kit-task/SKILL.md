@@ -74,14 +74,19 @@ without it, and on any BLOCKER/MAJOR marked open), walk `.agent/checklists/defin
 Then `.agent/scripts/kit-task verify`.
 
 ## 8. Document (task §7)
-Update matching living docs in this PR (`README.md` and active plugin docs/specs/contracts).
-Fill **Result**: what changed, how verified (commands/tests), docs updated, follow-up tasks created (keep PR summary concise with before/after evidence).
+Re-read the whole diff (`git diff --stat kit/TASK-NNN/base`) and walk the **Docs impact** table in §7 row by row:
+module doc `docs/modules/<module>.md` (create it with `kit-new module-doc <name>`; write the business rules decided in §2 there —
+the task file is archived, the module doc is not), data model, API contract, security / personal data, glossary, architecture,
+lessons, ADR. Each row names the file you changed in this branch, or `n/a — <why>`; prefer extending a doc to creating a new one.
+Every BLOCKER/MAJOR in the review line → one `.agent/memory/LESSONS.md` line (`- YYYY-MM-DD [topic] what went wrong → what to do instead`).
+`kit-task verify` checks all of it (template 4; a size-S task may leave the whole table blank). Then fill **Result**: what changed, how verified (commands/tests), follow-up tasks
+created (keep PR summary concise with before/after evidence).
 
 ## 9. Finish
 ```bash
 .agent/scripts/kit-task finish   # verify gates → kit-run check → plugin archive (if any) → push → PR
 ```
-Update `STATE.md`, run `kit-daily`. After merge: `kit-task merged TASK-NNN`; worktree: `kit-task cleanup TASK-NNN`.
+`finish` writes today's daily report (and any missing day, `kit-daily --missing`) into the PR — fill its Summary. Update `STATE.md`. After merge: `kit-task merged TASK-NNN`; worktree: `kit-task cleanup TASK-NNN`.
 
 ## Fast checks, plan gate & Stop gate
 Run `.agent/scripts/kit-run format_check lint test_fast` (or `.agent/scripts/kit-run check`) before every checkpoint across all harnesses.
