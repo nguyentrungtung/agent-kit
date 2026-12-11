@@ -2340,7 +2340,7 @@ check "off a task branch, one approved ask covers the next files of the session 
 rm -rf "$P/.agent/local/plan-gate.state" "$P/src"   # kit-task start below needs a clean tree
 (cd "$P" && .agent/scripts/kit-task new "Orders API" >/dev/null && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1)
 PF="$(ls "$P"/.agent/tasks/TASK-001-*.md)"
-check "kit-task new writes template 3 with size M and an empty plan_approved" "grep -qx 'template: 3' \"\$PF\" && grep -qx 'size: M' \"\$PF\" && grep -qx 'plan_approved:' \"\$PF\""
+check "kit-task new writes template 4 with size M and an empty plan_approved" "grep -qx 'template: 4' \"\$PF\" && grep -qx 'size: M' \"\$PF\" && grep -qx 'plan_approved:' \"\$PF\""
 check "plan gate: an empty plan lists §1, §2, §3 sub-sections, ACs, test plan and the approval" "[ \"\$(pc src/a.js)\" = 1 ] && grep -q '§1 Understand' \"\$WORK/wg-pc.out\" && grep -q '8 checklist' \"\$WORK/wg-pc.out\" && grep -q 'Alternatives considered' \"\$WORK/wg-pc.out\" && grep -q 'none written' \"\$WORK/wg-pc.out\" && grep -q 'docs/qa/TASK-001.md' \"\$WORK/wg-pc.out\" && grep -q 'plan-ok TASK-001' \"\$WORK/wg-pc.out\""
 check "plan gate: a test file may come before the test plan doc" "[ \"\$(pc tests/orders.test.js)\" = 1 ] && ! grep -q 'docs/qa' \"\$WORK/wg-pc.out\""
 ok_rc=0; (cd "$P" && .agent/scripts/kit-task plan-ok >/dev/null 2>&1) || ok_rc=$?
@@ -2369,7 +2369,7 @@ gbp() { jq -cn --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}' | CLAUD
 check "a checkpoint message that mentions plan-ok does not ask (review finding)" "[ -z \"\$(gbp '.agent/scripts/kit-task checkpoint \"document the plan-ok flow\"')\" ]"
 check "kit-task plan-ok from the agent asks, however it is spelled; reading the script does not" "gbp '.agent/scripts/kit-task plan-ok TASK-001' | grep -q 'approving a task plan' && gbp \"bash ./.agent/scripts/kit-task 'plan-ok'\" | grep -q 'approving a task plan' && [ -z \"\$(gbp 'grep -n plan-ok .agent/scripts/kit-task')\" ] && gbp \"sed -i 's/^plan_approved:.*/plan_approved: me/' .agent/tasks/x.md\" | grep -q 'plan_approved'"
 lw="$(jq -cn --arg p "$PF" '{tool_name:"Edit",session_id:"s1",tool_input:{file_path:$p,old_string:"size: M",new_string:"size: S"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-files.sh" 2>/dev/null)"
-lt="$(jq -cn --arg p "$PF" '{tool_name:"Edit",session_id:"s1",tool_input:{file_path:$p,old_string:"template: 3",new_string:"template: 2"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-files.sh" 2>/dev/null)"
+lt="$(jq -cn --arg p "$PF" '{tool_name:"Edit",session_id:"s1",tool_input:{file_path:$p,old_string:"template: 4",new_string:"template: 2"}}' | CLAUDE_PROJECT_DIR="$P" "$P/.agent/hooks/guard-files.sh" 2>/dev/null)"
 check "the agent lowering size: or template: of its task asks the human, from Edit or the shell (review finding)" "printf '%s' \"\$lw\" | grep -q 'drops gates' && printf '%s' \"\$lt\" | grep -q 'drops gates' && gbp \"sed -i 's/^size: M/size: S/' .agent/tasks/TASK-001-x.md\" | grep -q 'drops gates'"
 (cd "$P" && .agent/scripts/kit-task plan-ok --by "Human H" >/dev/null 2>&1) || true
 check "plan-ok records who and when; plan-check passes afterwards" "grep -qE '^plan_approved: Human H [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}\$' \"\$PF\" && [ \"\$(pc src/a.js)\" = 0 ] && grep -q 'Plan approved by Human H' \"\$PF\""
@@ -2387,7 +2387,7 @@ check "kit-task start refuses a size-L task" "[ $sl_rc -ne 0 ] && printf '%s' \"
 bad_size_rc=0; (cd "$P" && .agent/scripts/kit-task new "x" --size XL >/dev/null 2>&1) || bad_size_rc=$?
 check "kit-task new rejects an unknown size" "[ $bad_size_rc -ne 0 ]"
 LG="$WORK/wg-legacy"; wg_project "$LG"
-lv="$(cd "$LG" && .agent/scripts/kit-task new "Old" >/dev/null && f="$(ls .agent/tasks/TASK-001-*.md)" && perl -pi -e 's/^template: 3/template: 2/; s/^size: .*\n//; s/^plan_approved:.*\n//' "$f" \
+lv="$(cd "$LG" && .agent/scripts/kit-task new "Old" >/dev/null && f="$(ls .agent/tasks/TASK-001-*.md)" && perl -pi -e 's/^template: [34]/template: 2/; s/^size: .*\n//; s/^plan_approved:.*\n//' "$f" \
   && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1 && perl -0pi -e 's/(## 3\. Solution\n(?:<!--.*?-->\n)?)/$1Old-style solution.\n/s' "$f" && { .agent/scripts/kit-task verify 2>&1 || true; })"
 check "a template-2 task in flight is not asked for plan-ok, §3 sub-sections or When/Then" "printf '%s' \"\$lv\" | grep -q '3 Solution filled' && ! printf '%s' \"\$lv\" | grep -qE 'plan not approved|When … Then'"
 
@@ -2464,7 +2464,7 @@ check "ACs in other list styles are read; one without When/Then is named by its 
 perl -0pi -e 's/^\* \[ \]/* [x]/m; s/^1\. \[ \]/1. [x]/m; s/^- \[ \] ran OK locally\n//m' "$RF"
 check "verify counts * [x] and 1. [x] as ticked ACs" "(cd \"\$R2\" && .agent/scripts/kit-task verify 2>&1) | grep -q 'all acceptance criteria ticked'"
 R3="$WORK/wr-legacy"; wg_project "$R3"
-(cd "$R3" && .agent/scripts/kit-task new "Old" >/dev/null && f="$(ls .agent/tasks/TASK-001-*.md)" && perl -pi -e 's/^template: 3/template: 2/; s/^size: .*\n//; s/^plan_approved:.*\n//; s/^- \[ \] AC1 — Given … When … Then …/- [ ] the list shows 20 rows/' "$f" \
+(cd "$R3" && .agent/scripts/kit-task new "Old" >/dev/null && f="$(ls .agent/tasks/TASK-001-*.md)" && perl -pi -e 's/^template: [34]/template: 2/; s/^size: .*\n//; s/^plan_approved:.*\n//; s/^- \[ \] AC1 — Given … When … Then …/- [ ] the list shows 20 rows/' "$f" \
   && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1 && { .agent/scripts/kit-task plan-check src/a.js > "$WORK/wr-legacy.out" 2>&1 || true; })
 check "a template-2 task in flight with ACs written without ids is not told it has none (review finding)" "[ -s \"\$WORK/wr-legacy.out\" ] && ! grep -q 'Acceptance criteria' \"\$WORK/wr-legacy.out\""
 
@@ -2555,6 +2555,54 @@ check "guard: awk is no 'reader' — awk running kit-adr through system() asks (
 mkdir -p "$S/gen"; seq 1 50 > "$S/gen/đăng-nhập.ts"; printf 'gen/** linguist-generated\n' >> "$S/.gitattributes"
 sa="$(cd "$S" && .agent/scripts/kit-task size)"; sb="$(cd "$S" && rm -rf gen && .agent/scripts/kit-task size)"
 check "size: a generated file with a non-ASCII name is not counted either (review)" "[ \"\$(printf '%s' \"\$sa\" | sed 's/.*total=\([0-9]*\).*/\1/')\" = \"\$(printf '%s' \"\$sb\" | sed 's/.*total=\([0-9]*\).*/\1/')\" ]"
+fi
+
+if in_shard 15; then
+printf '\n== 0.27 living docs: Docs impact table, lessons from review findings, module docs, missing daily reports\n'
+D="$WORK/di"; wg_project "$D"
+(cd "$D" && .agent/scripts/kit-task new "Orders list" --size M >/dev/null && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1)
+DF="$(ls "$D"/.agent/tasks/TASK-001-*.md)"; wg_fill "$DF"
+perl -pi -e 's/^- \[ \] AC1/- [x] AC1/' "$DF"
+(cd "$D" && .agent/scripts/kit-new testplan TASK-001 >/dev/null 2>&1)
+perl -pi -e 's/\| unit \| \| \| \| \| todo \|/| unit | | | tests\/orders.test.js | pass |/' "$D/docs/qa/TASK-001.md"
+mkdir -p "$D/src" "$D/tests"; echo 'export const list = 1;' > "$D/src/orders.js"; echo 't' > "$D/tests/orders.test.js"
+(cd "$D" && git add -A && git -c core.hooksPath=/dev/null commit -qm "feat: orders" --no-verify && .agent/scripts/kit-task review "BLOCKER 0 · MAJOR 1 fixed — by reviewer" >/dev/null 2>&1)
+dv() { (cd "$D" && { .agent/scripts/kit-task verify 2>&1 || true; }); }
+v1="$(dv)"
+check "template 4: an untouched Docs impact table fails, row by row, and the table skeleton is no Result" "printf '%s' \"\$v1\" | grep -q '7 Docs impact rows left empty: Module doc, Data model' && printf '%s' \"\$v1\" | grep -q '7 Result is empty'"
+check "template 4: a review MAJOR without a LESSONS.md change fails" "printf '%s' \"\$v1\" | grep -q 'lessons: a review found MAJOR 1'"
+perl -0pi -e 's/(## 7\. Result\n(?:<!--.*?-->\n)?)/$1Orders list endpoint; unit test.\n/s' "$DF"
+perl -0pi -e 's/^\| Module doc (.*?)\| \|$/| Module doc $1| `docs\/modules\/orders.md` |/m; s/^\| Data model (.*?)\| \|$/| Data model $1| n\/a |/m;
+  s/^\| API contract \| \|$/| API contract | `docs\/STYLEGUIDE.md` read\/write rules |/m; s/^\| Security (.*?)\| \|$/| Security $1| updated it |/m;
+  s/^\| (Glossary|Architecture|ADR)(.*?)\| \|$/| $1$2| n\/a — no new term, module or choice |/mg; s/^\| Lessons (.*?)\| \|$/| Lessons $1| `.agent\/memory\/LESSONS.md` |/m' "$DF"
+v2="$(dv)"
+check "Docs impact: n/a needs a reason; a row must name a file; a named file must change in this branch; prose 'read/write' is no path" "printf '%s' \"\$v2\" | grep -q \"'n/a' without a reason: Data model\" && printf '%s' \"\$v2\" | grep -q 'name no file: Security' && printf '%s' \"\$v2\" | grep -q 'did not change — Module doc: docs/modules/orders.md' && printf '%s' \"\$v2\" | grep -q 'API contract: docs/STYLEGUIDE.md' && ! printf '%s' \"\$v2\" | grep -q 'read/write'"
+mdo2_rc=0; (cd "$D" && .agent/scripts/kit-new module-doc orders >/dev/null 2>&1 && { .agent/scripts/kit-new module-doc orders >/dev/null 2>&1 || exit 7; }) || mdo2_rc=$?
+check "kit-new module-doc writes docs/modules/<name>.md from the template, indexes it once, never overwrites" "[ -f \"\$D/docs/modules/orders.md\" ] && grep -q '^# Module orders' \"\$D/docs/modules/orders.md\" && [ \"\$(grep -c '(orders.md)' \"\$D/docs/modules/README.md\")\" = 1 ] && [ $mdo2_rc -eq 7 ]"
+perl -0pi -e 's/^\| Data model (.*?)\| n\/a \|$/| Data model $1| n\/a — no schema change |/m; s/^\| API contract \| .*$/| API contract | n\/a — no endpoint |/m; s/^\| Security (.*?)\| updated it \|$/| Security $1| n\/a — no personal data |/m' "$DF"
+echo '- 2026-12-10 [api] lost update → lock the row' >> "$D/.agent/memory/LESSONS.md"
+v3="$(dv)"
+check "Docs impact filled truthfully + a lesson for the MAJOR: the docs gates pass" "printf '%s' \"\$v3\" | grep -q '7 Docs impact: every area updated' && printf '%s' \"\$v3\" | grep -q 'lessons: the review found MAJOR 1' && printf '%s' \"\$v3\" | grep -q '7 Result filled' && printf '%s' \"\$v3\" | grep -q 'living docs updated with the code'"
+# a template-3 task in flight keeps its gates
+(cd "$D" && git add -A && git -c core.hooksPath=/dev/null commit -qm docs --no-verify && .agent/scripts/kit-task new "Older" --size S >/dev/null 2>&1)
+OF="$(ls "$D"/.agent/tasks/TASK-002-*.md)"; perl -pi -e 's/^template: 4/template: 3/' "$OF"
+ov="$(cd "$D" && { .agent/scripts/kit-task verify TASK-002 2>&1 || true; })"
+check "a template-3 task gets no Docs impact or lessons gate" "! printf '%s' \"\$ov\" | grep -qE 'Docs impact|lessons:'"
+# size S: a blank table is skipped, a half-filled one is checked
+(cd "$D" && .agent/scripts/kit-task new "Tiny fix" --type fix --size S >/dev/null 2>&1)
+SF="$(ls "$D"/.agent/tasks/TASK-003-*.md)"; perl -0pi -e 's/(## 7\. Result\n(?:<!--.*?-->\n)?)/$1Typo fixed.\n/s' "$SF"
+sv1="$(cd "$D" && { .agent/scripts/kit-task verify TASK-003 2>&1 || true; })"
+perl -0pi -e 's/^\| ADR \| \|$/| ADR | n\/a |/m' "$SF"
+sv2="$(cd "$D" && { .agent/scripts/kit-task verify TASK-003 2>&1 || true; })"
+check "size S: a blank Docs impact table is skipped; once a row is filled the table is checked" "printf '%s' \"\$sv1\" | grep -q 'Docs impact skipped (size S' && ! printf '%s' \"\$sv1\" | grep -q 'rows left empty' && printf '%s' \"\$sv2\" | grep -q 'rows left empty: Module doc' && printf '%s' \"\$sv2\" | grep -q \"'n/a' without a reason: ADR\""
+# kit-daily --missing writes the report of every day with commits and no report, and only those
+DD="$WORK/di-daily"; wg_project "$DD"
+d2="$(date -d '-2 days' +%Y-%m-%d 2>/dev/null || date -v-2d +%Y-%m-%d)"; d1="$(date -d '-1 days' +%Y-%m-%d 2>/dev/null || date -v-1d +%Y-%m-%d)"
+(cd "$DD" && echo a > a.txt && git add -A && GIT_AUTHOR_DATE="$d2 10:00:00" GIT_COMMITTER_DATE="$d2 10:00:00" git -c core.hooksPath=/dev/null commit -qm "a" --no-verify)
+mo="$(cd "$DD" && .agent/scripts/kit-daily --missing 3 2>&1)"
+check "kit-daily --missing writes a day with commits, skips a day without" "[ -f \"\$DD/docs/daily/\${d2:0:7}/\$d2.md\" ] && [ ! -f \"\$DD/docs/daily/\${d1:0:7}/\$d1.md\" ] && printf '%s' \"\$mo\" | grep -q 'had commits and no report'"
+mo2="$(cd "$DD" && .agent/scripts/kit-daily --missing 3 2>&1)"
+check "kit-daily --missing leaves existing reports alone" "! printf '%s' \"\$mo2\" | grep -q 'had commits' && [ \"\$(grep -c \"(\${d2:0:7}/\$d2.md)\" \"\$DD/docs/daily/README.md\")\" = 1 ]"
 fi
 
 if [ "$SHARD_TOTAL" -gt 0 ]; then

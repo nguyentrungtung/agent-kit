@@ -4,6 +4,7 @@ Rule: read **living** docs to understand the system; change records only for the
 | Where | What | Kind | Created / updated by |
 |---|---|---|---|
 | `../openspec/specs/` | Current behaviour per capability (requirements + scenarios; module `openspec`) | living | archiving an OpenSpec change (`kit-task finish`) |
+| `modules/` | Current behaviour per module: purpose, data, API, permissions, events, rules as decided, pitfalls | living | `kit-new module-doc`, same PR as the code (task §7 Docs impact) |
 | `architecture/` | Solution architecture (interview, patterns & algorithms), C4, project structure BE+FE, UI design system, data model (module `sa`) | living | `kit-sa` |
 | `api/` | OpenAPI contracts (module `api`) | living | same PR as the API change |
 | `platform/` | Environments, hosting, CI/CD, SLOs, backup/DR, sizing, runbooks (module `devops`) | living | `kit-devops`, `kit-new runbook` |

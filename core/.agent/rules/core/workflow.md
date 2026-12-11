@@ -11,7 +11,7 @@ Every task traces back to an explicit source (requirement, spec/change, issue, o
 | 4 | **Tests first** — test cases from every AC (`kit-new testplan`), write them, see them FAIL for the right reason | `docs/qa/TASK-NNN.md` + test code | every AC in the test plan |
 | 5 | **Implement** — smallest change that passes; follow `.agent/rules/`; checkpoint each green step | code + `kit-task checkpoint` | `kit-run check` green; ≤ `checkpoint_max_loc` lines between restore points, task within its size budget (Stop hook) |
 | 6 | **Verify** — all tests pass, review in a fresh context (`kit-review` → `kit-task review "…"`), security (`kit-security`) when relevant, DoD checklist | ticked ACs, review line in Progress log | `kit-task verify` (also run by CI on the PR) |
-| 7 | **Document** — update living docs in the same PR (README / active plugin docs such as specs, contracts, architecture); fill Result | Task §7 | §7 not empty + docs check |
+| 7 | **Document** — re-read the diff, walk the **Docs impact** table in §7: module doc (`docs/modules/<module>.md`), data model, API, security, glossary, architecture, lessons, ADR — each row names the file changed in this branch or `n/a — <why>` (size S may leave the whole table blank); a review BLOCKER/MAJOR becomes a `LESSONS.md` line; fill Result | Task §7 | §7 not empty, every Docs impact row filled and true (template 4), lesson for each BLOCKER/MAJOR |
 | 8 | **Finish** — `kit-task finish` (gates + checks + plugin archive + PR) → human merges; if unexpected issues occurred, add 1 lesson to `.agent/memory/LESSONS.md` (`- YYYY-MM-DD [topic] what went wrong → what to do instead`) | PR | CI green, human approval |
 
 ## Task size
@@ -44,7 +44,7 @@ Everything waiting for the human — unanswered questions, open assumptions, pro
 | Guard | Catches | Where |
 |---|---|---|
 | `kit-trace` | referenced ids that do not exist; module folders not in modules.md | `kit-run check`, CI guard job |
-| `kit-task verify` | no source, checklist not walked, unanswered questions, open assumptions, §3 sub-section empty, plan not approved, AC not in When/Then form or without real tests, no code review recorded / open BLOCKER-MAJOR, feature code without living doc change; warns when tests or the plan approval came after the code | `kit-task finish`, CI on every task PR |
+| `kit-task verify` | no source, checklist not walked, unanswered questions, open assumptions, §3 sub-section empty, plan not approved, AC not in When/Then form or without real tests, no code review recorded / open BLOCKER-MAJOR, feature code without living doc change, Docs impact row empty or naming a file the branch did not change, review BLOCKER/MAJOR without a LESSONS.md line (template 4); warns when tests or the plan approval came after the code | `kit-task finish`, CI on every task PR |
 | plan gate (`kit-task plan-check`) | code edited off a task branch, or before §1–§3, the ACs, the test plan and the human's plan-ok exist; a task made smaller (`size:`), older (`template:`) or a non-feature `type:` to drop gates — from Edit/Write or the shell | Claude Code PreToolUse hook on Edit/Write (asks the human; `plan_gate: off` disables). Code written from the shell is not seen here — the size gate still counts it |
 | size gate (`kit-task size`) | a big unreviewable diff: too many lines since the last checkpoint, a task past its size budget | Claude Code Stop hook |
 | arch test (`kit-run arch`) | forbidden dependencies between modules/layers (from `.agent/rules/project/modules.md`) | `kit-run check`, CI |

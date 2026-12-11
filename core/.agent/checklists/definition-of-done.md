@@ -25,5 +25,7 @@
 ## Docs & memory
 - [ ] Task file: progress log + handoff notes updated
 - [ ] ADR written if a decision was made (`kit-adr`)
-- [ ] Living docs updated in this PR: docs/architecture, README, and active plugin docs (when enabled: e.g. OpenSpec specs, docs/api)
-- [ ] Lesson added to LESSONS.md if something went wrong on the way
+- [ ] §7 Docs impact walked against the diff: every row names a file changed in this PR or `n/a — <why>` (size S: may be left blank)
+- [ ] Living docs updated in this PR: `docs/modules/<module>.md`, data model, docs/architecture, README, GLOSSARY, and active plugin docs (when enabled: e.g. OpenSpec specs, docs/api, docs/security)
+- [ ] One LESSONS.md line per review BLOCKER/MAJOR, rework, or surprise on the way
+- [ ] Today's daily report exists (`kit-task finish` writes it; fill its Summary)
