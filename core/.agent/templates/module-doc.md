@@ -1,5 +1,5 @@
 ---
-title: Module {{MODULE}}
+title: {{MODULE_YAML}}
 category: reference         # tutorial | how-to | reference | explanation (Diataxis)
 status: draft               # draft | approved | deprecated
 owner:

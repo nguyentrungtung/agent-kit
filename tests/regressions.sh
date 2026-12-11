@@ -2603,6 +2603,34 @@ mo="$(cd "$DD" && .agent/scripts/kit-daily --missing 3 2>&1)"
 check "kit-daily --missing writes a day with commits, skips a day without" "[ -f \"\$DD/docs/daily/\${d2:0:7}/\$d2.md\" ] && [ ! -f \"\$DD/docs/daily/\${d1:0:7}/\$d1.md\" ] && printf '%s' \"\$mo\" | grep -q 'had commits and no report'"
 mo2="$(cd "$DD" && .agent/scripts/kit-daily --missing 3 2>&1)"
 check "kit-daily --missing leaves existing reports alone" "! printf '%s' \"\$mo2\" | grep -q 'had commits' && [ \"\$(grep -c \"(\${d2:0:7}/\$d2.md)\" \"\$DD/docs/daily/README.md\")\" = 1 ]"
+
+printf '\n== 0.27.1 review fixes: whole backticked paths, missing areas, fenced headings, --local lessons row, daily, module-doc names\n'
+# a whole backticked path with accents or spaces is one path; a fenced "## Example" in §7 is no section boundary
+mkdir -p "$D/docs/modules"; echo '# t' > "$D/docs/modules/tài-khoản.md"; echo '# g' > "$D/docs/My Guide.md"
+perl -CSD -Mutf8 -0pi -e 's/^\| Module doc (.*?)\| `docs\/modules\/orders.md` \|$/| Module doc $1| `docs\/modules\/tài-khoản.md`, `docs\/My Guide.md` |/m' "$DF"
+perl -0pi -e 's/(## 7\. Result\n(?:<!--.*?-->\n)?)/$1```md\n## Example\n### Docs impact\n| Area | x |\n```\n/s' "$DF"
+v4="$(dv)"
+check "Docs impact: a whole backticked path (accents, spaces) is matched as one path; a fenced heading is no section" "printf '%s' \"\$v4\" | grep -q '7 Docs impact: every area updated' && printf '%s' \"\$v4\" | grep -q '7 Result filled' && ! printf '%s' \"\$v4\" | grep -q 'did not change'"
+# a table cut down to some rows names the areas that went missing
+cp "$DF" "$WORK/di-task.bak"; perl -0pi -e 's/^\| (Glossary|Data model)[^\n]*\n//mg' "$DF"
+v5="$(dv)"; cp "$WORK/di-task.bak" "$DF"
+check "Docs impact: an area deleted from the table is reported missing" "printf '%s' \"\$v5\" | grep -q 'areas missing from the table: Data model, Glossary'"
+# --local install: a Lessons row naming .agent/… is handled, not "names no file"
+cp "$D/.agent/kit.lock" "$WORK/di-lock.bak"; echo 'local_only: true' >> "$D/.agent/kit.lock"
+perl -0pi -e 's/^\| Lessons (.*?)\| `\.agent\/memory\/LESSONS\.md` \|$/| Lessons $1| .agent\/memory\/LESSONS.md |/m' "$DF"
+v6="$(dv)"; cp "$WORK/di-lock.bak" "$D/.agent/kit.lock"
+check "--local install: a Lessons row naming .agent/memory/LESSONS.md is handled (no 'name no file')" "! printf '%s' \"\$v6\" | grep -q 'name no file' && printf '%s' \"\$v6\" | grep -q '7 Docs impact: every area updated'"
+# kit-new module-doc: "readme" is not the index; a title with ": " and quotes stays valid YAML
+(cd "$D" && .agent/scripts/kit-new module-doc readme >/dev/null 2>&1 && .agent/scripts/kit-new module-doc 'Orders: "B"' >/dev/null 2>&1) || true
+check "kit-new module-doc: 'readme' gets readme-module.md and the index stays an index" "[ -f \"\$D/docs/modules/readme-module.md\" ] && grep -q '(readme-module.md)' \"\$D/docs/modules/README.md\" && ! grep -q '^title:' \"\$D/docs/modules/README.md\""
+check "kit-new module-doc: the front matter title is a quoted, escaped YAML string" "grep -qxF 'title: \"Module Orders: \\\"B\\\"\"' \"\$D/docs/modules/orders-b.md\""
+# kit-daily --missing: a leading zero is decimal; a day with only a stash is no day with commits
+mo3_rc=0; mo3="$(cd "$DD" && .agent/scripts/kit-daily --missing 08 2>&1)" || mo3_rc=$?
+check "kit-daily --missing 08 reads the day count as decimal" "[ $mo3_rc -eq 0 ] && printf '%s' \"\$mo3\" | grep -q 'in the last 8 day'"
+DS="$WORK/di-stash"; wg_project "$DS"; d3="$(date -d '-3 days' +%Y-%m-%d 2>/dev/null || date -v-3d +%Y-%m-%d)"
+(cd "$DS" && tf="$(git ls-files | grep -m1 "\.md$")" && echo x >> "$tf" && GIT_AUTHOR_DATE="$d3 10:00:00" GIT_COMMITTER_DATE="$d3 10:00:00" git stash -q)
+mo4="$(cd "$DS" && .agent/scripts/kit-daily --missing 5 2>&1)"
+check "kit-daily --missing: a day with only a stash gets no report" "[ -n \"\$(git -C \"\$DS\" stash list)\" ] && [ ! -f \"\$DS/docs/daily/\${d3:0:7}/\$d3.md\" ]"
 fi
 
 if [ "$SHARD_TOTAL" -gt 0 ]; then

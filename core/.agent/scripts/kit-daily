@@ -17,10 +17,12 @@ auto_tasks() {
   done
 }
 
+commit_lines() { # commit_lines <since> <until> → one line per commit, stash commits left out (the same filter decides "a day with commits")
+  git log --all --source --no-merges --since="$1" --until="$2" \
+    --date=format:'%m-%d %H:%M' --format='- `%h` %ad %an — %s  _(%S)_' 2>/dev/null | grep -v 'refs/stash' || true
+}
 auto_commits() { # auto_commits <since> <until>
-  local out
-  out="$(git log --all --source --no-merges --since="$1" --until="$2" \
-        --date=format:'%m-%d %H:%M' --format='- `%h` %ad %an — %s  _(%S)_' 2>/dev/null | grep -v 'refs/stash' || true)"
+  local out; out="$(commit_lines "$1" "$2")"
   echo "${out:-_(no commits)_}"
 }
 
@@ -106,15 +108,16 @@ write_week() {
 }
 
 write_missing() { # write_missing <days> — a day with commits and no report is a gap the next session cannot read back
-  local n="$1" i d made=0
+  local n="$1" i d made=0 days=""
   [[ "$n" =~ ^[0-9]+$ ]] || die "usage: kit-daily --missing [days]"
+  n=$((10#$n))   # "014" / "08" are decimal days, not octal
   for ((i = n - 1; i >= 0; i--)); do
     d="$(date -d "$(today) -$i days" +%Y-%m-%d 2>/dev/null || date -v-"${i}"d +%Y-%m-%d)"
     [ -f "$KIT_ROOT/docs/daily/${d:0:7}/$d.md" ] && continue
-    [ -n "$(git log --all --no-merges --since="$d 00:00" --until="$d 23:59:59" --format=%h -1 2>/dev/null)" ] || continue
-    write_daily "$d"; made=$((made + 1))
+    [ -n "$(commit_lines "$d 00:00" "$d 23:59:59")" ] || continue
+    write_daily "$d"; made=$((made + 1)); days="${days:+$days }$d"
   done
-  [ $made -gt 0 ] && warn "$made day(s) had commits and no report: fill their Summary from the commits and task logs" || info "no missing daily reports in the last $n day(s)"
+  [ $made -gt 0 ] && warn "$made day(s) had commits and no report ($days): fill their Summary from the commits and task logs" || info "no missing daily reports in the last $n day(s)"
 }
 
 case "${1:-}" in
