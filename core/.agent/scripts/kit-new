@@ -21,7 +21,7 @@ usage() {
   exit 1
 }
 slug() { ascii_slug "$1" 50; }
-esc() { printf '%s' "$1" | sed 's/[\/&|]/\\&/g'; }
+esc() { printf '%s' "$1" | sed 's/[\/&|\\]/\\&/g'; }   # sed replacement: escape / & | and backslash
 next_num() { # next_num <dir> <prefix-regex> <width>  → zero-padded next number
   local n; n="$(ls "$1" 2>/dev/null | grep -oE "^$2[0-9]+" | grep -oE '[0-9]+$' | sed 's/^0*//' | sort -n | tail -n1)"
   printf "%0${3}d" $(( ${n:-0} + 1 ))
@@ -37,11 +37,18 @@ render() { # render <template> <dest> <key=value>...
   echo "${d#"$KIT_ROOT"/}"
 }
 
+module_slug() { # module_slug <name> → file name of its module doc; "readme" would be the index docs/modules/README.md itself
+  local k; k="$(ascii_slug "$1" 40)"
+  [ "$k" = readme ] && k=readme-module
+  printf '%s' "$k"
+}
 module_doc() { # module_doc <name> — docs/modules/<name>.md from the template, listed in docs/modules/README.md
   local name="$1" kebab dest idx
-  kebab="$(ascii_slug "$name" 40)"; [ -n "$kebab" ] || die 'usage: kit-new module-doc <name>'
+  kebab="$(module_slug "$name")"; [ -n "$kebab" ] || die 'usage: kit-new module-doc <name>'
   dest="$KIT_ROOT/docs/modules/$kebab.md"
-  render "$TPL/module-doc.md" "$dest" MODULE="$name" DATE="$(today)"
+  # front matter title as a double-quoted YAML string ("Orders: Billing" is no plain scalar)
+  local ytitle; ytitle="$(printf '%s' "Module $name" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  render "$TPL/module-doc.md" "$dest" MODULE="$name" MODULE_YAML="\"$ytitle\"" DATE="$(today)"
   idx="$KIT_ROOT/docs/modules/README.md"
   if [ ! -f "$idx" ]; then
     printf '# Module docs\n\nOne living document per module: what it does now, its data, API, permissions, events, rules and pitfalls.\nRead it before changing the module; update it in the same PR (task §7 Docs impact).\n\n| Module | Doc |\n|---|---|\n' > "$idx"
@@ -122,7 +129,7 @@ case "$kind" in
       fi
       echo "${cpath#.}${cpath:+/}${path}" | sed 's#^\./##; s#^/##'; made=$((made+1))
     done < "$skel"
-    [ -e "$KIT_ROOT/docs/modules/$kebab.md" ] || module_doc "$kebab"
+    [ -e "$KIT_ROOT/docs/modules/$(module_slug "$kebab").md" ] || module_doc "$kebab"
     info "module $pascal ($style, $stack): $made folder(s). Next: kit-task for its first use case; describe it in docs/modules/$kebab.md; architecture rules: ${skel#"$KIT_ROOT"/}"
     ;;
 

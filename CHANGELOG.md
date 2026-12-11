@@ -2,6 +2,29 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.27.1 — Vá các góp ý review của 0.27: bảng Docs impact, daily, module doc
+
+- **Bảng Docs impact (`kit-task verify`):**
+  - Đường dẫn trong backtick được so nguyên chuỗi, nên tên có dấu hay dấu cách (`docs/modules/tài-khoản.md`,
+    `docs/My Guide.md`) không còn bị cắt thành mảnh rồi báo "nhánh không sửa".
+  - Bản cài `--local`: dòng nêu `.agent/…` (ví dụ `.agent/memory/LESSONS.md`) được tính là đã xử lý. Trước đây dòng
+    Lessons bị báo "không nêu file nào" dù đã ghi bài học.
+  - Bảng bị xoá bớt mục (chỉ còn `ADR | n/a`) bị chặn: mọi mục của template phải còn, kể cả khi ghi `n/a — lý do`.
+  - Tiêu đề hay bảng nằm trong khối ``` / ~~~ (ví dụ trong §7) không còn bị hiểu là cấu trúc của file task.
+- **Daily:**
+  - `kit-daily --missing 014` / `08` đọc là số thập phân (trước đây `014` thành bát phân, `08` báo lỗi).
+  - Ngày chỉ có commit của stash không còn bị coi là "có commit" (dùng chung bộ lọc với phần Commits của báo cáo).
+  - `kit-task finish` hiện cảnh báo những ngày `--missing` vừa viết bù, kèm ngày, để người điền Summary.
+- **`kit-new module-doc`:**
+  - Tên `readme` thành `docs/modules/readme-module.md`, không ghi đè lên file index `docs/modules/README.md`.
+  - `title` trong front matter là chuỗi YAML có nháy và được escape (`"Orders: Billing"` không còn làm hỏng YAML).
+    `kit-new` escape cả dấu `\` khi điền template.
+- **Tài liệu:** README và CHANGELOG 0.27 ghi rõ hai gate mới chỉ áp cho task feature/fix/refactor, và bản `--local` chỉ cảnh
+  báo phần LESSONS.
+
+**Nâng cấp:** `kit upgrade <dir>`. Không có thay đổi phá vỡ. Task `template: 4` đang làm mà đã xoá bớt dòng của bảng Docs
+impact sẽ bị `verify` yêu cầu thêm lại các dòng đó (ghi `n/a — <lý do>` nếu không liên quan).
+
 ## 0.27.0 — Mỗi task để lại tài liệu sống: bảng Docs impact, bài học từ review, tài liệu theo module, daily không bị sót
 
 Rút ra từ một dự án thật (Spring Boot + React, 6 task tính năng đã merge). Sau 6 task:
@@ -22,6 +45,7 @@ Rút ra từ một dự án thật (Spring Boot + React, 6 task tính năng đã
   - dòng nêu một file mà nhánh không sửa. Chữ như "and/or" không bị coi là đường dẫn: chỉ token mà nhánh đã sửa, hoặc repo
     đang có, mới được tính.
 
+  Hai gate này (bảng Docs impact và bài học) chỉ áp cho task feature/fix/refactor; task chore/docs bỏ qua.
   Task size S (sửa nhỏ) được để trống cả bảng: verify bỏ qua và ghi "skipped". Đã điền một dòng thì cả bảng bị kiểm như M/L.
 - **Bài học từ review:** dòng `Review:` nào có `BLOCKER n` hoặc `MAJOR n` với n > 0 thì `.agent/memory/LESSONS.md` phải đổi
   trong nhánh. Bản cài `--local` (`.agent/` không nằm trong git) chỉ nhận cảnh báo.

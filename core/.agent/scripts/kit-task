@@ -609,14 +609,17 @@ order_warnings() { # order_warnings <id> <file> <type> <size> — the workflow's
 # template: 4 (kit ≥ 0.27): §7 has a "### Docs impact" table — one row per living-doc area, each naming the file(s) this branch
 # changed or "n/a — <why>" — and a review that found a BLOCKER/MAJOR needs a line in .agent/memory/LESSONS.md.
 docs_impact_table() { # docs_impact_table <file> → raw lines of the "### Docs impact" table in §7 (comments removed)
-  perl -0pe 's/<!--.*?-->//gs' "$1" | awk '/^## /{s7 = ($0 ~ /^## 7\. Result/); ins = 0; next} s7 && /^### /{ins = ($0 ~ /^### Docs impact/); next} s7 && ins' \
+  # a heading or table inside a ``` / ~~~ fence is an example, not structure
+  perl -0pe 's/<!--.*?-->//gs' "$1" | awk '/^[[:space:]]*(```|~~~)/{fc = !fc; next} fc{next}
+    /^## /{s7 = ($0 ~ /^## 7\. Result/); ins = 0; next} s7 && /^### /{ins = ($0 ~ /^### Docs impact/); next} s7 && ins' \
     | grep -E '^[[:space:]]*\|' || true
 }
 result_text() { # result_text <file> → §7 without its Docs impact sub-section: what the task says it did
-  perl -0pe 's/<!--.*?-->//gs' "$1" | awk '/^## /{s7 = ($0 ~ /^## 7\. Result/); di = 0; next} s7 && /^### /{di = ($0 ~ /^### Docs impact/); next} s7 && !di' \
+  perl -0pe 's/<!--.*?-->//gs' "$1" | awk '/^[[:space:]]*(```|~~~)/{fc = !fc} !fc && /^## /{s7 = ($0 ~ /^## 7\. Result/); di = 0; next}
+    !fc && s7 && /^### /{di = ($0 ~ /^### Docs impact/); next} s7 && !di' \
     | grep -vE '^[[:space:]]*$' || true
 }
-docs_impact_problems() { # docs_impact_problems <table> <changed-list file> → one line per problem: EMPTY|REASON|NOPATH <area>, UNCHANGED <area>\t<path>
+docs_impact_problems() { # docs_impact_problems <table> <changed-list file> → one line per problem: EMPTY|REASON|NOPATH|MISSING <area>, UNCHANGED <area>\t<path>
   # A path in `backticks` always counts; in prose a token counts only when this branch changed it or the repo has it (so
   # "and/or" is no path). A bare file name (THREAT-MODEL.md) matches any changed or tracked file with that name.
   local tracked; tracked="$(mktemp)"; git -c core.quotePath=false ls-files > "$tracked" 2>/dev/null || true
@@ -627,34 +630,42 @@ docs_impact_problems() { # docs_impact_problems <table> <changed-list file> → 
     sub hit { my ($p, $set) = @_;
       return 1 if $set->{$p};
       for my $c (keys %$set) { return 1 if index($c, "$p/") == 0 || ($p !~ m{/} && $c =~ m{(^|/)\Q$p\E$}) } 0 }
-    my $first = 1;
+    my ($first, %seen) = (1);
     for my $l (split /\n/, $tbl) {
       next if $l =~ /^\s*\|[-|:\s]+\|\s*$/;            # separator
       if ($first) { $first = 0; next }                   # header
       $l =~ s/\\\|/\x{A6}/g; my @c = split /\|/, $l, -1;
       my ($a, $v) = map { my $x = $_ // ""; $x =~ s/^\s+|\s+$//g; $x } @c[1, 2];
-      (my $name = $a) =~ s/\s*\(.*$//; $name =~ s/`//g; next unless length $name;
+      (my $name = $a) =~ s/\s*\(.*$//; $name =~ s/`//g; next unless length $name; $seen{lc $name} = 1;
       if ($v eq "") { print "EMPTY\t$name\n"; next }
       if ($v =~ /^\W*(n\/?a|none|không|khong)\b/i) {
         (my $why = $v) =~ s/^\W*(n\/?a|none|không|khong)\b[\s\x{2014}\x{2013}:;,.\-]*//i;
         print "REASON\t$name\n" if length($why) < 3; next }
       my ($ok, @miss) = (0);
-      my $quoted = join " ", $v =~ /`([^`]*)`/g; (my $prose = $v) =~ s/`[^`]*`/ /g;
-      for my $part ([$quoted, 1], [$prose, 0]) {
-        my ($text, $sure) = @$part;
-        while ($text =~ /([A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)+\/?|[A-Za-z0-9_.\-]+\.(?:md|mdx|ya?ml|json|sql|txt|adoc|rst|feature))/g) {
-          my $t = $1; $t =~ s{^\./}{}; $t =~ s{/$}{};
-          next if $t =~ m{^(https?:|www\.)} || $t =~ m{^\.*$};
-          next if $ENV{SKIP_AGENT} && $t =~ m{^\.agent/};  # local-only install: .agent/ is outside git
-          # `quoted` is a path even when it does not exist (the doc was never written); prose counts only when the repo has it
-          if (hit($t, \%ch)) { $ok++ } elsif ($sure || hit($t, \%tr) || -e $t) { push @miss, $t } } }
+      my $judge = sub { my ($t, $sure) = @_; $t =~ s{^\./}{}; $t =~ s{/$}{};
+        return if $t =~ m{^(https?:|www\.)} || $t =~ m{^\.*$};
+        if ($ENV{SKIP_AGENT} && $t =~ m{^\.agent/}) { $ok++; return }   # local-only install: .agent/ is outside git — handled, not checked
+        # `quoted` is a path even when it does not exist (the doc was never written); prose counts only when the repo has it
+        if (hit($t, \%ch)) { $ok++ } elsif ($sure || hit($t, \%tr) || -e $t) { push @miss, $t } };
+      my $tokens = sub { my ($text, $sure) = @_;
+        while ($text =~ /([A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)+\/?|[A-Za-z0-9_.\-]+\.(?:md|mdx|ya?ml|json|sql|txt|adoc|rst|feature))/g) { $judge->($1, $sure) } };
+      # a whole `backticked` path is one path (unicode, spaces: docs/modules/tài-khoản.md, docs/My Guide.md); anything else in
+      # backticks (a command, "a.md + b.md") and the prose around them are scanned for path-like tokens
+      for my $q ($v =~ /`([^`]*)`/g) {
+        (my $t = $q) =~ s/^\s+|\s+$//g;
+        if (length $t && $t !~ /[<>|&;\$*]|(^|\s)-/ && ($t =~ m{/} || $t =~ /\.(?:md|mdx|ya?ml|json|sql|txt|adoc|rst|feature)$/i)) { $judge->($t, 1) }
+        else { $tokens->($t, 1) } }
+      (my $prose = $v) =~ s/`[^`]*`/ /g; $tokens->($prose, 0);
       if (!$ok && !@miss) { print "NOPATH\t$name\n"; next }
       print "UNCHANGED\t$name\t$_\n" for @miss;
-    }'
+    }
+    # every area of the template must still be there: a table cut down to one "ADR | n/a" row checks nothing
+    for my $req ("Module doc", "Data model", "API contract", "Security / personal data", "Glossary", "Architecture / module boundaries", "Lessons", "ADR") {
+      print "MISSING\t$req\n" unless grep { index($_, lc $req) == 0 } keys %seen }'
   rm -f "$tracked"
 }
 docs_impact_gates() { # docs_impact_gates <id> <file> <type> — called from cmd_verify (uses its gate/bad)
-  local id="$1" f="$2" type="$3" tbl base changed probs empty reason nopath unchanged size rows
+  local id="$1" f="$2" type="$3" tbl base changed probs empty reason nopath unchanged missing size rows
   tbl="$(docs_impact_table "$f")"; size="$(size_of "$f")"
   base="$(task_base_commit "$id" "$type")"
   changed="$( { [ -n "$base" ] && git -c core.quotePath=false diff --name-only "$base" 2>/dev/null; git -c core.quotePath=false ls-files --others --exclude-standard; } | sort -u)"
@@ -673,11 +684,13 @@ docs_impact_gates() { # docs_impact_gates <id> <file> <type> — called from cmd
     reason="$(printf '%s\n' "$probs" | awk -F'\t' '$1 == "REASON" {printf "%s%s", s, $2; s = ", "}')"
     nopath="$(printf '%s\n' "$probs" | awk -F'\t' '$1 == "NOPATH" {printf "%s%s", s, $2; s = ", "}')"
     unchanged="$(printf '%s\n' "$probs" | awk -F'\t' '$1 == "UNCHANGED" {printf "%s%s: %s", s, $2, $3; s = ", "}')"
+    missing="$(printf '%s\n' "$probs" | awk -F'\t' '$1 == "MISSING" {printf "%s%s", s, $2; s = ", "}')"
     if [ -z "$probs" ]; then gate ok "7 Docs impact: every area updated in this branch or n/a with a reason"
     else
       [ -z "$empty" ] || gate no "7 Docs impact rows left empty: $empty — walk the diff against each area: name the file you updated, or write 'n/a — <why>'"
       [ -z "$reason" ] || gate no "7 Docs impact 'n/a' without a reason: $reason — write 'n/a — <why>'"
       [ -z "$nopath" ] || gate no "7 Docs impact rows name no file: $nopath — name the doc you changed (path), or write 'n/a — <why>'"
+      [ -z "$missing" ] || gate no "7 Docs impact areas missing from the table: $missing — put their rows back from .agent/tasks/_TEMPLATE.md (file changed, or n/a — why)"
       [ -z "$unchanged" ] || gate no "7 Docs impact names files this branch did not change — $unchanged. Update them, or move the row to 'n/a — <why>'"
     fi
   fi
@@ -882,8 +895,12 @@ cmd_finish() {
   audit_event task action=finish task="$id" target="$base"
   # today's daily report goes with the PR: finishing a task is the moment the day has something to report
   if [ -x "$KIT_DIR/scripts/kit-daily" ] && [ -f "$KIT_ROOT/docs/daily/_TEMPLATE.md" ]; then
-    { "$KIT_DIR/scripts/kit-daily" && "$KIT_DIR/scripts/kit-daily" --missing; } >/dev/null 2>&1 && git add -A "$KIT_ROOT/docs/daily" 2>/dev/null \
-      || warn "kit-daily failed — write today's report yourself (kit-daily playbook)"
+    local miss
+    if "$KIT_DIR/scripts/kit-daily" >/dev/null 2>&1 && miss="$("$KIT_DIR/scripts/kit-daily" --missing 2>&1)"; then
+      # days written by --missing still need a human Summary: say which; keep the routine "none missing" quiet
+      printf '%s\n' "$miss" | grep -v 'no missing daily reports' >&2 || true
+      git add -A "$KIT_ROOT/docs/daily" 2>/dev/null || true
+    else warn "kit-daily failed — write today's report yourself (kit-daily playbook)"; fi
   fi
   git add -A "$KIT_TASKS" 2>/dev/null || true   # --local installs keep .agent/ in .git/info/exclude: nothing to add
   git diff --cached --quiet || git commit -q -m "chore($id): ready for review" || true
