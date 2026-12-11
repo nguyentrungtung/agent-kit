@@ -141,8 +141,15 @@ npx --no-install prettier --write src >/dev/null
 sed -i.bak 's/^- \[ \] AC/- [x] AC/' "$F" && rm -f "$F.bak"
 sed -i.bak 's/^- \[ \]/- [x]/' "$C/tasks.md" && rm -f "$C/tasks.md.bak"
 python3 - "$F" <<'EOF'
-import sys;p=sys.argv[1];s=open(p).read()
-s=s.replace("## Risks / rollback notes","Thêm greet() + test; spec greeting archive vào openspec/specs.\n\n## Risks / rollback notes",1)
+import re,sys;p=sys.argv[1];s=open(p).read()
+# template 4: the Result goes above the Docs impact table, and every row names a changed file or says n/a — why
+s=s.replace("### Docs impact","Thêm greet() + test (src/greeting.test.ts); spec greeting archive vào openspec/specs.\n\n### Docs impact",1)
+rows={"Module doc":"openspec/changes/add-greeting/specs/greeting/spec.md","Data model":"n/a — không có bảng",
+      "API contract":"n/a — hàm nội bộ, không có API","Security / personal data":"n/a — không đọc dữ liệu cá nhân",
+      "Glossary":"n/a — không có thuật ngữ mới","Architecture / module boundaries":"n/a — một file trong src/",
+      "Lessons":".agent/memory/LESSONS.md","ADR":"n/a — không có quyết định mới"}
+for k,v in rows.items():
+    s=re.sub(r"^(\| "+re.escape(k)+r"\b[^\n]*\|) \|$", lambda m: m.group(1)+" "+v+" |", s, count=1, flags=re.M)
 open(p,'w').write(s)
 EOF
 step "verify must FAIL while the test plan does not point to real tests"
@@ -166,6 +173,7 @@ $T review "BLOCKER 0 · MAJOR 1 open · MINOR 0 — by e2e" | tail -1
 vrc=0; vout="$($T verify 2>&1)" || vrc=$?
 if [ "$vrc" -ne 0 ] && printf '%s\n' "$vout" | grep -q 'open BLOCKER/MAJOR'; then echo "ok: blocked (open MAJOR)"; else echo "UNEXPECTED: open MAJOR not reported"; exit 1; fi
 $T review "BLOCKER 0 · MAJOR 1 fixed · MINOR 0 — by e2e" | tail -1
+echo '- 2026-12-11 [greeting] a blank name printed "Xin chào, " → trim before the empty check' >> .agent/memory/LESSONS.md   # a review MAJOR needs a lesson
 $T checkpoint "review recorded" | tail -1
 
 step "finish: gates + check + archive change"
