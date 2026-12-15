@@ -2,6 +2,38 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.28.0 — PR chỉ đổi tài liệu chạy CI nhanh, đóng task không cần PR riêng
+
+Rút ra từ dự án thật (Spring Boot + React): một PR chỉ đổi file task/STATE vẫn chạy toàn bộ CI khoảng 10 phút, và việc đóng
+task sau khi merge từng phải mở thêm một PR.
+
+- **`kit-ci scope` (mới):** cho biết PR/MR có đổi code không (`code=true|false`, ghi cả vào `$GITHUB_OUTPUT`). Khi mọi file
+  đổi khớp `ci_docs_only_regex` và không file nào khớp `ci_docs_code_regex`, CI bỏ qua install, format/lint/typecheck, arch,
+  API, ops, test, dup và build. Guard, task gates, OpenSpec, render sơ đồ và job security vẫn chạy. Push lên develop/main
+  luôn chạy đủ. Để trống `ci_docs_only_regex` để tắt.
+  - Mặc định: `docs/`, `openspec/`, `.agent/{tasks,memory,context,rules,skills,checklists}/`, file `.md` ở thư mục gốc.
+    `docs/api/` (OpenAPI → client sinh ra) tính là code. File `.md` trong thư mục component (ví dụ `frontend/README.md`)
+    tính là code vì formatter của component có thể kiểm nó.
+  - Template GitHub (`ci.yml`) và GitLab (`.gitlab-ci.kit.yml`) đã gọi `kit-ci scope`.
+- **Đóng task:** merge task bằng **merge commit**; `kit-task merged` giờ nói rõ không cần PR đóng task (lần `kit-task start`
+  sau tự đánh dấu done và archive). Nếu merge bằng squash, nó cảnh báo và hướng dẫn đóng tay trên nhánh task kế tiếp.
+  Quy tắc git-workflow và playbook kit-task ghi theo.
+- **`kit-ci task-gates`:** nhánh docs/chore mang mã của một task đã `review`/`done` trên nhánh đích (ví dụ
+  `docs/TASK-012-close`) không còn bị verify lại rồi báo "Docs impact names files this branch did not change".
+- **`kit-task start --worktree`:** task file tạo bằng `kit-task new` mà chưa commit không còn bị bỏ lại ở checkout chính.
+  Trước đây bản thừa đó làm `git pull` develop sau khi merge báo "untracked working tree files would be overwritten".
+- **`kit-task start`:** khi từ chối vì có file chưa commit (ví dụ file xlsx của người dùng), thông báo gợi ý
+  `.git/info/exclude` hoặc `--worktree`.
+- **`kit-task finish`:** chạy lại khi PR đã mở thì in đường dẫn PR đó, không còn báo "gh pr create failed".
+
+  Đổi tên/di chuyển file được tính cả đường dẫn cũ (`--no-renames`): chuyển `src/x` vào `docs/x` vẫn là đổi code.
+- **`kit-task merged`** đọc cả tip nhánh trên remote, nên một checkpoint local làm sau khi merge không bị báo nhầm là squash.
+
+**Nâng cấp:** `kit upgrade <dir>` thêm `ci_docs_only_regex:` **để trống** (CI vẫn chạy đủ như cũ) và `ci_docs_code_regex`.
+Muốn bật: điền `ci_docs_only_regex` theo mặc định trong `core/.agent/project.yaml.tpl` — bỏ `docs/` ra nếu build hay test của
+bạn đọc nó (mkdocs, doctest). Nếu `ci.yml` của bạn đã sửa tay, kit ghi bản mới thành `ci.yml.kit-new`: chép bước `scope` và
+các dòng `if: steps.scope.outputs.code != 'false'` sang. Không có thay đổi phá vỡ.
+
 ## 0.27.1 — Vá các góp ý review của 0.27: bảng Docs impact, daily, module doc
 
 - **Bảng Docs impact (`kit-task verify`):**

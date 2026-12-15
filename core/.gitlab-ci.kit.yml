@@ -39,16 +39,18 @@ kit-quality:
     - .agent/scripts/kit-ci prepare
     # @@GL_SETUP@@
   script:
-    - .agent/scripts/kit-run install
-    - .agent/scripts/kit-run format_check lint typecheck
-    - .agent/scripts/kit-run arch
+    # a docs-only merge request (kit-ci scope, ci_docs_only_regex) skips install, lint, tests and build; the gates below still run
+    - KIT_CODE="$(.agent/scripts/kit-ci scope | sed -n 's/^code=//p')"
+    - '[ "$KIT_CODE" = false ] || .agent/scripts/kit-run install'
+    - '[ "$KIT_CODE" = false ] || .agent/scripts/kit-run format_check lint typecheck'
+    - '[ "$KIT_CODE" = false ] || .agent/scripts/kit-run arch'
     - .agent/scripts/kit-run specs
     - .agent/scripts/kit-ci task-gates
-    - .agent/scripts/kit-ci api
-    - .agent/scripts/kit-run ops
-    - .agent/scripts/kit-run testcov
-    - .agent/scripts/kit-run dup
-    - .agent/scripts/kit-run build
+    - '[ "$KIT_CODE" = false ] || .agent/scripts/kit-ci api'
+    - '[ "$KIT_CODE" = false ] || .agent/scripts/kit-run ops'
+    - '[ "$KIT_CODE" = false ] || .agent/scripts/kit-run testcov'
+    - '[ "$KIT_CODE" = false ] || .agent/scripts/kit-run dup'
+    - '[ "$KIT_CODE" = false ] || .agent/scripts/kit-run build'
     - .agent/scripts/kit-run docs
 
 kit-sast:

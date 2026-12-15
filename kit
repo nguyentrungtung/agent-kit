@@ -1294,6 +1294,7 @@ sync_project_keys() { # add keys that newer kits introduced; never change values
     case "$line" in *'{{'*) continue ;; esac
     [ "$k" = gitflow_enforce ] && line="gitflow_enforce: warn        # upgraded project: CI only warns about branch names / merge directions — set block when ready"
     [ "$k" = require_project_context ] && line="require_project_context: false   # upgraded project: true = kit-task start refuses feature/fix tasks while .agent/context/PROJECT.md has TODO"
+    [ "$k" = ci_docs_only_regex ] && ! grep -q "^$k:" "$cfg" && { line="ci_docs_only_regex:   # upgraded project: empty = CI always runs everything; set it (see .agent/project.yaml.tpl in the kit) to let docs-only PRs skip install/lint/tests/build"; note "project.yaml: ci_docs_only_regex added empty — docs-only PRs still run the whole CI; set it to opt in (does your build or tests read docs/ or *.md? then leave it empty)"; }
     [ "$k" = require_human_decisions ] && line="require_human_decisions: false   # upgraded project: true = kit-task verify fails when a task sets an ADR to accepted/rejected without decided_by: (kit-adr accept|reject)"
     grep -q "^$k:" "$cfg" || { echo "$line" >> "$cfg"; added="$added $k"; }
   done < "$CORE/.agent/project.yaml.tpl"

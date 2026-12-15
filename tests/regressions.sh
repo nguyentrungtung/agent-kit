@@ -779,6 +779,35 @@ check "release branch verifies nothing"            "! printf '%s\n' \"\$out\" | 
 out="$(cd "$r" && KIT_CI_EVENT=push .agent/scripts/kit-ci task-gates 2>&1 || true)"
 check "a plain push has no task gates"              "printf '%s\n' \"\$out\" | grep -q 'merge requests only\|pull / merge requests only'"
 
+# a docs branch named after a task already finished on the base (docs/TASK-NNN-close) does not re-verify it (0.28)
+(cd "$r" && git checkout -q develop && printf -- '---\nstatus: review\n---\n' > .agent/tasks/TASK-003-done.md && git add -A && git commit -qm "chore: t3" \
+  && git -C "$r.git" fetch -q "$r" +develop:develop \
+  && git checkout -q -b docs/TASK-003-close && sed -i.bak 's/review/done/' .agent/tasks/TASK-003-done.md && rm -f .agent/tasks/*.bak && git commit -qam "docs: close")
+out="$(kci docs/TASK-003-close task-gates || true)"
+check "a docs branch naming a task finished on the base does not re-verify it" "! printf '%s\n' \"\$out\" | grep -q 'VERIFY TASK-003' && printf '%s\n' \"\$out\" | grep -q 'already finished on develop'"
+
+printf '\n== kit-ci scope: a docs-only PR skips install, lint, tests and build\n'
+printf 'ci_docs_only_regex: ^(docs/|openspec/|\\.agent/(tasks|memory|context|rules|skills|checklists)/|[^/]+\\.md$)   # x\nci_docs_code_regex: ^docs/api/\n' > "$r/.agent/project.yaml"
+sc() { # sc <branch> <file> — a branch off develop that changes only <file>; prints kit-ci scope for it as a PR
+  (cd "$r" && git checkout -q develop && git checkout -q -B "$1" && mkdir -p "$(dirname "$2")" && echo "$RANDOM" >> "$2" && git add -A "$2" && git commit -qm "docs: x" \
+    && KIT_CI_EVENT=pr KIT_CI_BASE=develop KIT_CI_HEAD="$1" .agent/scripts/kit-ci scope 2>/dev/null | tail -n1)
+}
+check "scope: docs/, task files and a root .md are docs-only" "[ \"\$(sc docs/a docs/guide.md)\" = code=false ] && [ \"\$(sc docs/b .agent/tasks/TASK-009-x.md)\" = code=false ] && [ \"\$(sc docs/c README.md)\" = code=false ]"
+check "scope: docs/api/ (generated client) and code count as code" "[ \"\$(sc docs/d docs/api/openapi.yaml)\" = code=true ] && [ \"\$(sc feature/TASK-009-e src/a.js)\" = code=true ] && [ \"\$(sc docs/f frontend/README.md)\" = code=true ]"
+out="$(cd "$r" && git checkout -q docs/a && KIT_CI_EVENT=push .agent/scripts/kit-ci scope 2>/dev/null | tail -n1)"
+check "scope: a push to develop/main always runs everything" "[ \"\$out\" = code=true ]"
+go="$WORK/ci.ghout"; : > "$go"
+(cd "$r" && git checkout -q docs/a && GITHUB_OUTPUT="$go" KIT_CI_EVENT=pr KIT_CI_BASE=develop KIT_CI_HEAD=docs/a .agent/scripts/kit-ci scope >/dev/null 2>&1) || true
+check "scope: the answer reaches \$GITHUB_OUTPUT (steps.scope.outputs.code)" "grep -qx 'code=false' \"\$go\""
+printf 'ci_docs_only_regex:\n' > "$r/.agent/project.yaml"
+check "scope: an empty ci_docs_only_regex turns it off" "[ \"\$(sc docs/g docs/other.md)\" = code=true ]"
+printf 'ci_docs_only_regex: ^(docs/|[^/]+\\.md$)\n' > "$r/.agent/project.yaml"
+(cd "$r" && git checkout -q develop && mkdir -p src && echo x > src/m.js && git add -A src && git commit -qm "chore: m" && git -C "$r.git" fetch -q "$r" +develop:develop \
+  && git checkout -q -b docs/move && mkdir -p docs && git mv src/m.js docs/m.js && git commit -qm "docs: move")
+out="$(cd "$r" && KIT_CI_EVENT=pr KIT_CI_BASE=develop KIT_CI_HEAD=docs/move .agent/scripts/kit-ci scope 2>/dev/null | tail -n1)"
+check "scope: moving code into docs/ is a code change (review finding: renames)" "[ \"\$out\" = code=true ]"
+rm -f "$r/.agent/project.yaml"; (cd "$r" && git checkout -q develop)
+
 printf '\n== kit-ci guard: branch name and Conventional Commits (GitHub and GitLab variables are understood)\n'
 printf '#!/usr/bin/env bash\nexit 0\n' > "$r/.agent/scripts/kit-secrets-scan"; cp "$r/.agent/scripts/kit-secrets-scan" "$r/.agent/scripts/kit-trace"; chmod +x "$r/.agent/scripts/kit-secrets-scan" "$r/.agent/scripts/kit-trace"
 (cd "$r" && git checkout -q develop && git checkout -q -b feature/TASK-009-x && echo a > a.txt && git add -A && git commit -qm "bad subject here" --no-verify)
@@ -2426,9 +2455,10 @@ check "plan-ok TASK-NNN run from the main checkout approves the task in its work
 
 # upgrade: the new keys reach an existing project.yaml
 U="$WORK/wg-up"; wg_project "$U"
-perl -ni -e 'print unless /^(plan_gate|require_plan_approval|checkpoint_max_loc|size_loc_s|size_loc_m|size_exclude_regex|size_test_pct|size_test_regex):/' "$U/.agent/project.yaml"
+perl -ni -e 'print unless /^(plan_gate|require_plan_approval|checkpoint_max_loc|size_loc_s|size_loc_m|size_exclude_regex|size_test_pct|size_test_regex|ci_docs_only_regex|ci_docs_code_regex):/' "$U/.agent/project.yaml"
 commit_all "$U"; "$KIT" upgrade "$U" >"$U.up.log" 2>&1 || true
 check "kit upgrade adds the plan / size gate keys to an existing project.yaml" "grep -q '^plan_gate: ask' \"\$U/.agent/project.yaml\" && grep -q '^checkpoint_max_loc: 500' \"\$U/.agent/project.yaml\" && grep -q '^size_loc_m: 2000' \"\$U/.agent/project.yaml\" && grep -q '^size_test_pct: 50' \"\$U/.agent/project.yaml\""
+check "kit upgrade adds ci_docs_only_regex empty: an upgraded project keeps running the whole CI (review finding)" "grep -q '^ci_docs_only_regex:' \"\$U/.agent/project.yaml\" && [ -z \"\$(yv \"\$U\" ci_docs_only_regex)\" ] && grep -q 'ci_docs_only_regex added empty' \"\$U.up.log\""
 fi
 
 if in_shard 13; then
@@ -2631,6 +2661,23 @@ DS="$WORK/di-stash"; wg_project "$DS"; d3="$(date -d '-3 days' +%Y-%m-%d 2>/dev/
 (cd "$DS" && tf="$(git ls-files | grep -m1 "\.md$")" && echo x >> "$tf" && GIT_AUTHOR_DATE="$d3 10:00:00" GIT_COMMITTER_DATE="$d3 10:00:00" git stash -q)
 mo4="$(cd "$DS" && .agent/scripts/kit-daily --missing 5 2>&1)"
 check "kit-daily --missing: a day with only a stash gets no report" "[ -n \"\$(git -C \"\$DS\" stash list)\" ] && [ ! -f \"\$DS/docs/daily/\${d3:0:7}/\$d3.md\" ]"
+fi
+
+if in_shard 16; then
+printf '\n== kit-task start --worktree: an uncommitted task file does not stay behind in the main checkout (0.28)\n'
+WU="$WORK/wt-untracked"; wg_project "$WU"; rm -rf "$WU-TASK-001"
+(cd "$WU" && git checkout -q develop 2>/dev/null; .agent/scripts/kit-task new "Leftover" >/dev/null 2>&1 && .agent/scripts/kit-task start TASK-001 --worktree >/dev/null 2>&1) || true
+check "start --worktree moves an uncommitted task file to the task branch, none left in the main checkout" "ls \"\$WU-TASK-001\"/.agent/tasks/TASK-001-*.md >/dev/null 2>&1 && ! ls \"\$WU\"/.agent/tasks/TASK-001-*.md >/dev/null 2>&1 && git -C \"\$WU-TASK-001\" log -1 --format=%s | grep -q 'start task (worktree)'"
+WC="$WORK/wt-committed"; wg_project "$WC"; rm -rf "$WC-TASK-001"
+(cd "$WC" && git checkout -q develop 2>/dev/null; .agent/scripts/kit-task new "Planned" >/dev/null 2>&1) || true
+commit_all "$WC" >/dev/null 2>&1 || true
+(cd "$WC" && .agent/scripts/kit-task start TASK-001 --worktree >/dev/null 2>&1) || true
+check "start --worktree keeps a task file that is committed on the base" "ls \"\$WC\"/.agent/tasks/TASK-001-*.md >/dev/null 2>&1 && [ -d \"\$WC-TASK-001\" ]"
+printf '\n== kit-task start: a refusal over untracked files says how to get past it\n'
+WX="$WORK/wt-xlsx"; wg_project "$WX"
+(cd "$WX" && git checkout -q develop 2>/dev/null; .agent/scripts/kit-task new "Report" >/dev/null 2>&1; : > T1.xlsx)
+out="$(cd "$WX" && .agent/scripts/kit-task start TASK-001 2>&1 || true)"
+check "the refusal names .git/info/exclude and --worktree" "printf '%s' \"\$out\" | grep -q 'T1.xlsx' && printf '%s' \"\$out\" | grep -q '.git/info/exclude, or start with --worktree'"
 fi
 
 if [ "$SHARD_TOTAL" -gt 0 ]; then

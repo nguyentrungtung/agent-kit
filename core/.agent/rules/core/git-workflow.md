@@ -39,7 +39,7 @@ A production bug is a **hotfix** (from main); a bug found while testing develop/
 - Small commits that each build and pass tests (checkpoints). Formatting-only changes in their own commit.
 - Rebase the task branch on `develop` **before** opening the PR; never rewrite pushed shared history; no merge commits from develop into a task branch.
 - PR/MR: one task = one branch = one PR into `develop` (hotfix → `main`), template filled, task linked, how it was tested, screenshots for UI.
-  CI green + at least one human approval. Task branches: squash or merge commit (team choice, keep it consistent); release/hotfix into
+  CI green + at least one human approval. Task branches: **merge commit** — the next `kit-task start` then sees the task as merged and archives it (a squash merge hides the branch tip, so the task stays `review` and must be closed by hand); release/hotfix into
   main: merge commit (`--no-ff`) so the release is one visible point, then the tag.
 
 ## Release (develop → UAT → staging → production)
