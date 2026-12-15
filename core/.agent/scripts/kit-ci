@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# kit-ci <prepare|guard|task-gates|api> — the CI gates in ONE place. GitHub Actions (.github/workflows/ci.yml) and GitLab CI
+# kit-ci <prepare|guard|scope|task-gates|api> — the CI gates in ONE place. GitHub Actions (.github/workflows/ci.yml) and GitLab CI
 # (.gitlab-ci.yml / .gitlab-ci.kit.yml) only call this script, so every Git host enforces exactly the same rules.
 #   prepare      make sure the CI container has git, bash, jq, perl, curl (apt/apk when root) and try to fetch gitleaks
 #   guard        secrets + forbidden files (whole repo) · secrets in the PR/MR history · branch name · Conventional Commits · kit-trace
+#   scope        does this PR/MR change code? prints code=true|false (also to $GITHUB_OUTPUT) — false when every changed file
+#                matches ci_docs_only_regex and none matches ci_docs_code_regex: CI then skips install, lint, tests and build
+#                (guard, task gates, specs, diagrams and the security job still run). Pushes to develop/main always say true.
 #   task-gates   `kit-task verify` for the task of this branch and every task this PR/MR marks as finished (agents cannot skip the gates)
 #   api          Spectral lint · generated API client up to date (cmd_apigen) · breaking changes vs the target branch (oasdiff, needs docker)
 # Where it runs is detected: GitHub Actions and GitLab CI are read from their own variables; by hand, set
@@ -74,6 +77,26 @@ cmd_guard() {
   return 0
 }
 
+# cmd_scope → code=true|false. Only a PR/MR can be docs-only: pushes to develop/main always run everything (the merge result is tested).
+# Unknown base, an empty diff or a failing git diff say true — never skip on doubt. --no-renames: a move out of src/ into docs/
+# lists the deleted src/ path too, so it counts as code. ci_docs_only_regex empty = feature off.
+cmd_scope() {
+  local code=true files re ex f
+  re="$(cfg ci_docs_only_regex '')"; ex="$(cfg ci_docs_code_regex '^docs/api/')"
+  if [ "$EVENT" = pr ] && [ -n "$BASE_REF" ] && [ -n "$re" ]; then
+    fetch_base
+    if files="$(git diff --name-only --no-renames "origin/$BASE_REF...HEAD" 2>/dev/null)" && [ -n "$files" ]; then
+      code=false
+      while IFS= read -r f; do
+        if ! [[ $f =~ $re ]] || { [ -n "$ex" ] && [[ $f =~ $ex ]]; }; then code=true; info "scope: code change ($f)"; break; fi
+      done <<< "$files"
+    fi
+  fi
+  [ "$code" = true ] || info "scope: docs-only PR — install, lint, tests and build are skipped (ci_docs_only_regex)"
+  [ -n "${GITHUB_OUTPUT:-}" ] && echo "code=$code" >> "$GITHUB_OUTPUT"
+  echo "code=$code"
+}
+
 cmd_task_gates() {
   [ "$EVENT" = pr ] || { info "task gates run on pull / merge requests only"; return 0; }
   [ -n "$BASE_REF" ] || die "kit-ci: a pull / merge request needs its target branch (KIT_CI_BASE)"
@@ -84,9 +107,20 @@ cmd_task_gates() {
       [ -n "$id" ] || { ci_error "code branch '$HEAD_REF' has no TASK-NNN — every code change needs a task (kit-task new / start)"; return 1; } ;;
   esac
   fetch_base
+  ids="$id"
+  # a docs/chore/… branch that only names a task already review/done on the base (e.g. "docs/TASK-012-close") does not
+  # re-verify it: its Docs impact table names files of the task's own PR, not of this branch
+  if [ -n "$id" ]; then case "$HEAD_REF" in
+    feature/*|feat/*|bugfix/*|fix/*|hotfix/*|refactor/*) ;;
+    *) f="$(git ls-tree -r --name-only "origin/$BASE_REF" -- .agent/tasks 2>/dev/null | grep -E "(^|/)$id-[^/]*\.md$" | head -n1 || true)"
+       if [ -n "$f" ]; then
+         case "$(git show "origin/$BASE_REF:$f" 2>/dev/null | sed -n 's/^status:[[:space:]]*//p' | head -n1)" in
+           review|done) info "$id is already finished on $BASE_REF — not re-verified for branch '$HEAD_REF'"; ids="" ;;
+         esac
+       fi ;;
+  esac; fi
   # also every task file this PR marks as finished (review/done) — a chore/docs branch cannot close a task unverified
   # (release/revert PRs only carry tasks already verified in their own PRs)
-  ids="$id"
   case "$HEAD_REF" in
     release/*|revert/*) changed_tasks="" ;;
     *) changed_tasks="$(git diff --name-only "origin/$BASE_REF...HEAD" -- '.agent/tasks/TASK-*.md' '.agent/tasks/archive/*/TASK-*.md')" ;;
@@ -109,8 +143,9 @@ sub="${1:-}"; [ -n "$sub" ] && shift || true
 case "$sub" in
   prepare) cmd_prepare ;;
   guard) cmd_guard ;;
+  scope) cmd_scope ;;
   task-gates) cmd_task_gates ;;
-  "") sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  "") sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
   *)
     ran=0
     for p in "$KIT_DIR"/plugins/*/ci-"$sub".sh; do

@@ -33,23 +33,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
+      - name: Scope — a docs-only PR skips install, lint, tests and build (ci_docs_only_regex in .agent/project.yaml)
+        id: scope
+        run: .agent/scripts/kit-ci scope
 # @@SETUP@@
-      - run: .agent/scripts/kit-run install
-      - run: .agent/scripts/kit-run format_check lint typecheck
-      - run: .agent/scripts/kit-run arch
+      - if: steps.scope.outputs.code != 'false'
+        run: .agent/scripts/kit-run install
+      - if: steps.scope.outputs.code != 'false'
+        run: .agent/scripts/kit-run format_check lint typecheck
+      - if: steps.scope.outputs.code != 'false'
+        run: .agent/scripts/kit-run arch
       - name: OpenSpec specs and changes valid
         run: .agent/scripts/kit-run specs
       - name: Task workflow gates (kit-task verify) — agents cannot skip them by opening the PR by hand
         run: .agent/scripts/kit-ci task-gates
       - name: API contract — Spectral lint, generated client up to date, no breaking change vs the target branch
+        if: steps.scope.outputs.code != 'false'
         run: .agent/scripts/kit-ci api
       - name: Ops lint (Dockerfile, workflows, shell, compose, terraform, k8s)
+        if: steps.scope.outputs.code != 'false'
         run: .agent/scripts/kit-run ops
       - name: Tests (+ coverage gate when cmd_coverage is set)
+        if: steps.scope.outputs.code != 'false'
         run: .agent/scripts/kit-run testcov
       - name: Duplicated code
+        if: steps.scope.outputs.code != 'false'
         run: .agent/scripts/kit-run dup
-      - run: .agent/scripts/kit-run build
+      - if: steps.scope.outputs.code != 'false'
+        run: .agent/scripts/kit-run build
       - name: Diagrams render (docs)
         run: .agent/scripts/kit-run docs
 

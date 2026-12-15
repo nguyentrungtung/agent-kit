@@ -53,7 +53,8 @@ require_clean_code() { # planning docs (BA, specs, changes, tasks, ADRs) may tra
   local dirty
   dirty="$(git status --porcelain | cut -c4- | sed 's/.* -> //' | grep -vE "$PLANNING_RE" || true)"
   [ -z "$dirty" ] || die "uncommitted code changes — checkpoint or stash them first:
-$(printf '%s\n' "$dirty" | head -n 10 | sed 's/^/   /')"
+$(printf '%s\n' "$dirty" | head -n 10 | sed 's/^/   /')
+   files that are not the project's (exports, spreadsheets…): list them in .git/info/exclude, or start with --worktree"
 }
 require_task_branch() {
   local id; id="$(task_from_branch)"
@@ -217,7 +218,8 @@ start_worktree() { # start_worktree <id> <task-file> <type> <base>
   if git show-ref --verify -q "refs/heads/$br"; then git worktree add -q "$path" "$br"
   else git worktree add -q -b "$br" "$path" "$from"; git -C "$path" tag -f "kit/$id/base" >/dev/null; fi
   rel="${f#"$KIT_ROOT"/}"
-  [ -f "$path/$rel" ] || { mkdir -p "$(dirname "$path/$rel")"; cp "$f" "$path/$rel"; }
+  local copied=0
+  [ -f "$path/$rel" ] || { mkdir -p "$(dirname "$path/$rel")"; cp "$f" "$path/$rel"; copied=1; }
   # require_project_context ran against THIS checkout; the worktree was created from the base branch, where a charter
   # that was filled in but not committed yet does not exist. Carry it over in that direction only (complete here,
   # still TODO there), so the task does not start in a worktree without the context its gate just approved.
@@ -232,6 +234,12 @@ start_worktree() { # start_worktree <id> <task-file> <type> <base>
   log_progress "$path/$rel" "started in worktree ../$(basename "$path") on $br (base: $from)"
   audit_event task action=start task="$id" branch="$br" worktree="$(basename "$path")"
   ( cd "$path" && git add -A .agent/tasks .agent/context && git commit -q -m "chore($id): start task (worktree)" ) || true
+  # a task made by `kit-task new` here and never committed now lives on the task branch: drop this checkout's untracked
+  # copy, or the merge of that branch later collides with it ("untracked working tree files would be overwritten")
+  # only the copy made just now: a branch that already had the file may lack edits made here since (keep both then)
+  if [ $copied -eq 1 ] && ! git ls-files --error-unmatch -- "$rel" >/dev/null 2>&1 && git -C "$path" cat-file -e "HEAD:$rel" 2>/dev/null; then
+    rm -f "$f"; info "the task file now lives on $br — removed its uncommitted copy from this checkout"
+  fi
   info "worktree ready: $path  (branch $br, restore point kit/$id/base)"
   info "next: cd $path && .agent/scripts/kit-run install   — then open a NEW agent session in that folder"
   echo "$path"
@@ -929,7 +937,9 @@ cmd_finish() {
         || warn "glab mr create failed — open the merge request manually"
     else warn "glab not available/authenticated — open a merge request: $br → $base"; fi
   elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-    gh pr create --base "$base" --head "$br" --title "${type:-feature}($id): $title" --body-file "$body" || warn "gh pr create failed — open the PR manually"
+    local open_pr; open_pr="$(gh pr view "$br" --json url,state -q 'select(.state == "OPEN") | .url' 2>/dev/null || true)"
+    if [ -n "$open_pr" ]; then info "PR already open — this push updated its commits (description unchanged): $open_pr"
+    else gh pr create --base "$base" --head "$br" --title "${type:-feature}($id): $title" --body-file "$body" || warn "gh pr create failed — open the PR manually"; fi
   else
     warn "gh not available/authenticated — open a PR: $br → $base"
   fi
@@ -954,6 +964,16 @@ cmd_merged() {
   git tag -f "kit/$id/merged" "$c" >/dev/null
   audit_event task action=merged task="$id" commit="$(git rev-parse --short "$c")"
   info "tagged kit/$id/merged → $(git log -1 --format='%h %s' "$c")"
+  local f; f="$(task_file "$id")"
+  local br rtip; br="$(fm_get "$f" branch 2>/dev/null || true)"
+  rtip="$( [ -n "$br" ] && git rev-parse -q --verify "refs/remotes/$(remote)/$br" 2>/dev/null || true)"
+  # the pushed tip decides too: a local checkpoint made after the merge must not read as a squash merge
+  if [ -n "$f" ] && { is_merged "$f" || { [ -n "$rtip" ] && git merge-base --is-ancestor "$rtip" "$c" 2>/dev/null; }; }; then
+    info "nothing else to open: the next 'kit-task start' marks $id done and archives it in its first commit — no separate PR"
+  elif [ -n "$f" ]; then
+    warn "$id's branch tip is not in $(develop_branch)/$(main_branch) (squash merge?): 'kit-task start' cannot see it as merged —"
+    warn "  set 'status: done' in its task file on your next task branch (no separate PR needed); merge with a merge commit next time"
+  fi
 }
 
 cmd_revert() {

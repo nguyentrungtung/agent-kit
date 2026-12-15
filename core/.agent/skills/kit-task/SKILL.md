@@ -86,7 +86,9 @@ created (keep PR summary concise with before/after evidence).
 ```bash
 .agent/scripts/kit-task finish   # verify gates → kit-run check → plugin archive (if any) → push → PR
 ```
-`finish` writes today's daily report (and any missing day, `kit-daily --missing`) into the PR — fill its Summary. Update `STATE.md`. After merge: `kit-task merged TASK-NNN`; worktree: `kit-task cleanup TASK-NNN`.
+`finish` writes today's daily report (and any missing day, `kit-daily --missing`) into the PR — fill its Summary. Update `STATE.md`. After merge (merge commit): `kit-task merged TASK-NNN`; worktree: `kit-task cleanup TASK-NNN`. That closes the task: the next
+`kit-task start` marks it done and archives it in its first commit — do **not** open a separate PR just to close or archive it
+(it re-runs the whole CI for a status change).
 
 ## Fast checks, plan gate & Stop gate
 Run `.agent/scripts/kit-run format_check lint test_fast` (or `.agent/scripts/kit-run check`) before every checkpoint across all harnesses.
