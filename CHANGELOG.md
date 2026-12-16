@@ -15,6 +15,7 @@ task sau khi merge từng phải mở thêm một PR.
     `docs/api/` (OpenAPI → client sinh ra) tính là code. File `.md` trong thư mục component (ví dụ `frontend/README.md`)
     tính là code vì formatter của component có thể kiểm nó.
   - Template GitHub (`ci.yml`) và GitLab (`.gitlab-ci.kit.yml`) đã gọi `kit-ci scope`.
+  - Đổi tên/di chuyển file được tính cả đường dẫn cũ (`--no-renames`): chuyển `src/x` vào `docs/x` vẫn là đổi code.
 - **Đóng task:** merge task bằng **merge commit**; `kit-task merged` giờ nói rõ không cần PR đóng task (lần `kit-task start`
   sau tự đánh dấu done và archive). Nếu merge bằng squash, nó cảnh báo và hướng dẫn đóng tay trên nhánh task kế tiếp.
   Quy tắc git-workflow và playbook kit-task ghi theo.
@@ -25,11 +26,12 @@ task sau khi merge từng phải mở thêm một PR.
 - **`kit-task start`:** khi từ chối vì có file chưa commit (ví dụ file xlsx của người dùng), thông báo gợi ý
   `.git/info/exclude` hoặc `--worktree`.
 - **`kit-task finish`:** chạy lại khi PR đã mở thì in đường dẫn PR đó, không còn báo "gh pr create failed".
-
-  Đổi tên/di chuyển file được tính cả đường dẫn cũ (`--no-renames`): chuyển `src/x` vào `docs/x` vẫn là đổi code.
 - **`kit-task merged`** đọc cả tip nhánh trên remote, nên một checkpoint local làm sau khi merge không bị báo nhầm là squash.
+- **Local `docs-only` (`kit-run check` & `pre-push`):** cùng dùng `ci_docs_only_regex` / `ci_docs_code_regex` để bỏ qua `format_check`, `lint`, `typecheck`, `arch`, `test` (và các bước code ở `pre-push`) khi nhánh hiện tại chỉ sửa tài liệu, chỉ giữ `specs`, `trace`, `secrets`. Đẩy thủ công một SHA không phải `HEAD` hoặc đẩy lên nhánh bảo vệ vẫn kiểm đủ.
+- **Không chạy lặp test ở `checkpoint` / `finish`:** `kit-task finish` đã chạy `kit-run check` trước đó và `kit-task checkpoint` chỉ backup WIP, nên không kích hoạt lại `prepush_checks` khi push `HEAD` vừa kiểm. `git push` bằng tay vẫn chạy `prepush_checks` như cũ.
+- **Xếp hàng bước nặng giữa các `git worktree` (`parallel_test_jobs`):** mặc định `1` trong `project.yaml` (bỏ qua trong CI, `0` để tắt) — khi nhiều worktree chạy `kit-run` cùng lúc, `test`/`coverage`/`build`/`audit`/`dup`/`e2e` chạy lần lượt qua slot lock dùng chung (tự thu hồi slot nếu PID chủ đã chết) và đặt mặc định `VITEST_MAX_WORKERS=2` ở local.
 
-**Nâng cấp:** `kit upgrade <dir>` thêm `ci_docs_only_regex:` **để trống** (CI vẫn chạy đủ như cũ) và `ci_docs_code_regex`.
+**Nâng cấp:** `kit upgrade <dir>` thêm `ci_docs_only_regex:` **để trống** (CI vẫn chạy đủ như cũ), `ci_docs_code_regex` và `parallel_test_jobs: 1`.
 Muốn bật: điền `ci_docs_only_regex` theo mặc định trong `core/.agent/project.yaml.tpl` — bỏ `docs/` ra nếu build hay test của
 bạn đọc nó (mkdocs, doctest). Nếu `ci.yml` của bạn đã sửa tay, kit ghi bản mới thành `ci.yml.kit-new`: chép bước `scope` và
 các dòng `if: steps.scope.outputs.code != 'false'` sang. Không có thay đổi phá vỡ.

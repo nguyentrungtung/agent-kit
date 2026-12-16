@@ -8,6 +8,7 @@
 - Accessibility: semantic HTML, labels for inputs, keyboard reachable, `alt` text (`eslint-plugin-jsx-a11y`).
 - No `dangerouslySetInnerHTML` without sanitising (DOMPurify). No secrets in client bundles (only `VITE_*`/`NEXT_PUBLIC_*` public values).
 - Tests: Testing Library — query by role/label, test behaviour not implementation.
+- Vitest + jsdom với thư viện UI lớn (Ant Design, MUI…): cấu hình `testTimeout: 15_000` (`hookTimeout: 15_000`) và giới hạn `maxWorkers` cục bộ trong `vite.config.ts` / `vitest.config.ts` để không bị timeout giả khi nhiều worktree chạy song song.
 
 ## UI / UX & accessibility (WCAG 2.2 AA)
 - Every screen handles **loading, empty, error and success** states; no blank screens, no raw error dumps.

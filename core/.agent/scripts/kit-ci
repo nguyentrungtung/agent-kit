@@ -85,7 +85,7 @@ cmd_scope() {
   re="$(cfg ci_docs_only_regex '')"; ex="$(cfg ci_docs_code_regex '^docs/api/')"
   if [ "$EVENT" = pr ] && [ -n "$BASE_REF" ] && [ -n "$re" ]; then
     fetch_base
-    if files="$(git diff --name-only --no-renames "origin/$BASE_REF...HEAD" 2>/dev/null)" && [ -n "$files" ]; then
+    if files="$(git -c core.quotePath=false diff --name-only --no-renames "origin/$BASE_REF...HEAD" 2>/dev/null)" && [ -n "$files" ]; then
       code=false
       while IFS= read -r f; do
         if ! [[ $f =~ $re ]] || { [ -n "$ex" ] && [[ $f =~ $ex ]]; }; then code=true; info "scope: code change ($f)"; break; fi

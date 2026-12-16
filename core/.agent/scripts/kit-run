@@ -17,7 +17,13 @@ expand() {
   local s out=()
   for s in "$@"; do
     case "$s" in
-      check) out+=(format_check lint typecheck arch test specs trace secrets) ;;
+      check)
+        if local_branch_is_docs_only; then
+          info "docs-only branch — skipping code checks (ci_docs_only_regex)" >&2
+          out+=(specs trace secrets)
+        else
+          out+=(format_check lint typecheck arch test specs trace secrets)
+        fi ;;
       ci)    out+=(install format_check lint typecheck arch "$(tc)" specs trace dup secrets build audit) ;;
       testcov) out+=("$(tc)") ;;
       format-check) out+=(format_check) ;;
@@ -25,6 +31,98 @@ expand() {
     esac
   done
   printf '%s\n' "${out[@]}"
+}
+
+# Limit Vitest workers locally so concurrent worktrees do not saturate CPU / time out jsdom tests
+if [ -z "${CI:-}" ]; then
+  export VITEST_MAX_WORKERS="${VITEST_MAX_WORKERS:-2}"
+fi
+
+_KIT_HEAVY_SLOT=""
+_KIT_RECLAIM_LOCK=""
+release_heavy_slot() {
+  if [ -n "${_KIT_RECLAIM_LOCK:-}" ]; then
+    rm -rf "$_KIT_RECLAIM_LOCK" 2>/dev/null || true
+    _KIT_RECLAIM_LOCK=""
+  fi
+  if [ -n "${_KIT_HEAVY_SLOT:-}" ]; then
+    rm -rf "$_KIT_HEAVY_SLOT" 2>/dev/null || true
+    _KIT_HEAVY_SLOT=""
+  fi
+}
+trap 'release_heavy_slot' EXIT
+trap 'release_heavy_slot; exit 130' INT
+trap 'release_heavy_slot; exit 143' TERM
+
+is_heavy_step() {
+  case "$1" in test|coverage|build|audit|dup|e2e) return 0 ;; *) return 1 ;; esac
+}
+
+acquire_heavy_slot() {
+  local step="$1" max gdir slot_root i slot opid opid2 oinfo first_info waited=0 stale
+  [ -z "${CI:-}" ] || return 0
+  [ -z "${KIT_HEAVY_SLOT_HELD:-}" ] || return 0
+  max="$(cfg parallel_test_jobs 1)"
+  case "$max" in ''|0|*[!0-9]*) return 0 ;; esac
+  [ "$max" -gt 0 ] || return 0
+  gdir="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+  if [ -z "$gdir" ]; then
+    gdir="$KIT_DIR/local"
+  elif [ "${gdir#/}" = "$gdir" ]; then
+    gdir="$(cd "$gdir" 2>/dev/null && pwd || echo "$KIT_ROOT/$gdir")"
+  fi
+  slot_root="$gdir/kit-run-slots"
+  mkdir -p "$slot_root" 2>/dev/null || return 0
+  while :; do
+    first_info=""
+    i=1
+    while [ "$i" -le "$max" ]; do
+      slot="$slot_root/slot-$i"
+      if mkdir "$slot" 2>/dev/null; then
+        printf '%s\t%s:%s\n' "$$" "$(basename "$KIT_ROOT")" "$step" > "$slot/owner.$$" 2>/dev/null || true
+        mv -f "$slot/owner.$$" "$slot/owner" 2>/dev/null || true
+        _KIT_HEAVY_SLOT="$slot"
+        return 0
+      fi
+      stale=0; opid=""; oinfo=""
+      if [ -f "$slot/owner" ]; then
+        { IFS=$'\t' read -r opid oinfo < "$slot/owner"; } 2>/dev/null || { opid=""; oinfo=""; }
+        case "${opid:-}" in
+          ''|*[!0-9]*) [ -n "$(find "$slot" -maxdepth 0 -mmin +1 2>/dev/null || true)" ] && stale=1 ;;
+          *) kill -0 "$opid" 2>/dev/null || stale=1 ;;
+        esac
+        [ -z "$first_info" ] && first_info="${oinfo:-pid ${opid:-?}}"
+      elif [ -n "$(find "$slot" -maxdepth 0 -mmin +1 2>/dev/null || true)" ]; then
+        stale=1
+      fi
+      if [ "$stale" -eq 1 ]; then
+        [ -n "$(find "$slot.reclaim" -maxdepth 0 -mmin +1 2>/dev/null || true)" ] && rm -rf "$slot.reclaim" 2>/dev/null || true
+        if mkdir "$slot.reclaim" 2>/dev/null; then
+          _KIT_RECLAIM_LOCK="$slot.reclaim"
+          if [ -d "$slot" ]; then
+            if [ -f "$slot/owner" ]; then
+              { IFS=$'\t' read -r opid2 _ < "$slot/owner"; } 2>/dev/null || opid2=""
+              case "${opid2:-}" in
+                ''|*[!0-9]*) [ -n "$(find "$slot" -maxdepth 0 -mmin +1 2>/dev/null || true)" ] && rm -rf "$slot" 2>/dev/null || true ;;
+                *) kill -0 "$opid2" 2>/dev/null || rm -rf "$slot" 2>/dev/null || true ;;
+              esac
+            elif [ -n "$(find "$slot" -maxdepth 0 -mmin +1 2>/dev/null || true)" ]; then
+              rm -rf "$slot" 2>/dev/null || true
+            fi
+          fi
+          rm -rf "$slot.reclaim" 2>/dev/null || true
+          _KIT_RECLAIM_LOCK=""
+          continue
+        fi
+      fi
+      i=$((i + 1))
+    done
+    if [ "$waited" -eq 0 ]; then
+      info "waiting for parallel worktree slot (${first_info:-busy}, parallel_test_jobs=$max)..." >&2
+      waited=1
+    fi
+    sleep 1
+  done
 }
 
 export KIT_COVERAGE_MIN="$(cfg coverage_min 70)"
@@ -41,11 +139,22 @@ for step in $(expand "$@"); do
     printf '%s[skip]%s %-12s (cmd_%s empty in .agent/project.yaml)\n' "$c_dim" "$c_off" "$step" "$step"
     continue
   fi
-  printf '%s[run ]%s %-12s %s\n' "$c_grn" "$c_off" "$step" "$cmd"
-  ran=$((ran+1))
-  if ! bash -c "$cmd"; then
-    printf '%s[FAIL]%s %s\n' "$c_red" "$c_off" "$step"
-    failed+=("$step")
+  if is_heavy_step "$step"; then
+    acquire_heavy_slot "$step"
+    printf '%s[run ]%s %-12s %s\n' "$c_grn" "$c_off" "$step" "$cmd"
+    ran=$((ran+1))
+    if ! KIT_HEAVY_SLOT_HELD=1 bash -c "$cmd"; then
+      printf '%s[FAIL]%s %s\n' "$c_red" "$c_off" "$step"
+      failed+=("$step")
+    fi
+    release_heavy_slot
+  else
+    printf '%s[run ]%s %-12s %s\n' "$c_grn" "$c_off" "$step" "$cmd"
+    ran=$((ran+1))
+    if ! bash -c "$cmd"; then
+      printf '%s[FAIL]%s %s\n' "$c_red" "$c_off" "$step"
+      failed+=("$step")
+    fi
   fi
 done
 

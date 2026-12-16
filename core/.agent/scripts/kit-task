@@ -301,7 +301,7 @@ cmd_checkpoint() {
   audit_event task action=checkpoint task="$id" cp="cp-$n" msg="$msg"
   if local_only; then :   # --local install: a restore point stays on this machine whatever push_checkpoints says
   elif [ "$(cfg push_checkpoints true)" = true ] && has_remote; then
-    if git push -q -u "$(remote)" "$(current_branch)" 2>/dev/null; then info "pushed backup to $(remote)"; else warn "push failed (offline?) — checkpoint is local only"; fi
+    if KIT_SKIP_PREPUSH_CHECKS="$(git rev-parse HEAD)" git push -q -u "$(remote)" "$(current_branch)" 2>/dev/null; then info "pushed backup to $(remote)"; else warn "push failed (offline?) — checkpoint is local only"; fi
   fi
   info "restore point kit/$id/cp-$n"
 }
@@ -923,7 +923,7 @@ cmd_finish() {
     return
   fi
   if ! has_remote; then warn "no remote: merge manually → git checkout $base && git merge --no-ff $br"; return; fi
-  git push -q -u "$(remote)" "$br"
+  KIT_SKIP_PREPUSH_CHECKS="$(git rev-parse HEAD)" git push -q -u "$(remote)" "$br"
   local body prov; prov="$(git_provider)"; body="$(mktemp)"
   { echo "Task: \`$id\` — $title"; echo; local issue; issue="$(issue_of "$id" "$(cat "$f")")"; [ -n "$issue" ] && { echo "Closes #$issue"; echo; }
     echo "Task file: \`${f#"$KIT_ROOT"/}\`"; echo

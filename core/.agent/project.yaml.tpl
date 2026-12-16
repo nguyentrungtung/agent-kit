@@ -66,6 +66,7 @@ max_file_kb: 2048
 commit_types: feat|fix|chore|docs|style|refactor|perf|test|build|ci|revert|sec
 commit_subject_max: 100
 coverage_min: 70             # target used by the QA playbook / CI (enforce in your test tool config)
+parallel_test_jobs: 1        # max concurrent heavy steps (test/coverage/build/audit/dup/e2e) across local git worktrees of this repo (0 = unlimited; ignored in CI)
 ci_docs_only_regex: ^(docs/|openspec/|\.agent/(tasks|memory|context|rules|skills|checklists)/|[^/]+\.md$)   # a PR changing only these skips install/lint/tests/build in CI (kit-ci scope); empty = always run everything — keep docs/ out if your build or tests read it (mkdocs, doctests)
 ci_docs_code_regex: ^docs/api/   # … except these: they feed generated code (OpenAPI → client), so they count as code (empty = ^docs/api/; ^$ = no exception)
 

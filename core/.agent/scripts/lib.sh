@@ -212,3 +212,48 @@ ascii_slug() {
 norm_tags_re() {
   printf '%s' "${1:-}" | tr -d '\r\t[]"'\'' ' | tr ',' '|' | sed -E 's/\|+/|/g; s/^\|//; s/\|$//; s/[.^$*+?()\\{}]/\\&/g'
 }
+
+# docs_only_paths — read repo-relative paths on stdin; return 0 iff non-empty and every path matches
+# ci_docs_only_regex without matching ci_docs_code_regex. Empty ci_docs_only_regex = feature off (returns 1).
+docs_only_paths() {
+  local re ex f saw=0
+  re="$(cfg ci_docs_only_regex '')"; ex="$(cfg ci_docs_code_regex '^docs/api/')"
+  [ -n "$re" ] || return 1
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    saw=1
+    if ! [[ $f =~ $re ]] || { [ -n "$ex" ] && [[ $f =~ $ex ]]; }; then
+      return 1
+    fi
+  done
+  [ $saw -eq 1 ]
+}
+
+# local_branch_is_docs_only — return 0 iff current non-protected branch has ≥ 1 changed/untracked path
+# relative to its target branch and every one of them passes docs_only_paths (renames keep old path too).
+local_branch_is_docs_only() {
+  local re br base rem bref d1 d2 d3 d4 files
+  re="$(cfg ci_docs_only_regex '')"; [ -n "$re" ] || return 1
+  br="$(current_branch)"
+  [ -n "$br" ] && [ "$br" != HEAD ] || return 1
+  is_protected "$br" && return 1
+  case "$br" in hotfix/*) base="$(main_branch)" ;; *) base="$(develop_branch)" ;; esac
+  rem="${KIT_REMOTE:-origin}"
+  bref=""
+  if git rev-parse -q --verify "refs/remotes/$rem/$base" >/dev/null 2>&1 \
+     && git merge-base "refs/remotes/$rem/$base" HEAD >/dev/null 2>&1; then
+    bref="refs/remotes/$rem/$base"
+  elif git rev-parse -q --verify "refs/heads/$base" >/dev/null 2>&1 \
+     && git merge-base "refs/heads/$base" HEAD >/dev/null 2>&1; then
+    bref="refs/heads/$base"
+  else
+    return 1
+  fi
+  d1="$(git -c core.quotePath=false diff --name-only --no-renames "$bref...HEAD" 2>/dev/null)" || return 1
+  d2="$(git -c core.quotePath=false diff --name-only --no-renames HEAD 2>/dev/null)" || return 1
+  d3="$(git -c core.quotePath=false diff --cached --name-only --no-renames 2>/dev/null)" || return 1
+  d4="$(git -c core.quotePath=false ls-files --others --exclude-standard 2>/dev/null)" || return 1
+  files="$(printf '%s\n%s\n%s\n%s\n' "$d1" "$d2" "$d3" "$d4" | awk 'NF' | sort -u)"
+  [ -n "$files" ] || return 1
+  printf '%s\n' "$files" | docs_only_paths
+}
