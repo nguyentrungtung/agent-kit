@@ -5,6 +5,9 @@ audit_gate pre-push   # refusals land in .agent/local/audit.jsonl (kit-audit)
 cd "$KIT_ROOT"
 zero=0000000000000000000000000000000000000000
 run_checks=0
+all_checked=1
+all_head=1
+head_sha="$(git rev-parse HEAD 2>/dev/null || true)"
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ -z "${remote_ref:-}" ] && continue
   case "$remote_ref" in refs/tags/*) continue ;; esac
@@ -14,10 +17,30 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   fi
   [ "$local_sha" = "$zero" ] && continue   # deletion
   bp="$(branch_name_problem "$rb")"; [ -z "$bp" ] || warn "branch '$rb': $bp — CI will reject it (rename: git branch -m <new-name>)"
+  [ -n "${KIT_SKIP_PREPUSH_CHECKS:-}" ] && [ "$local_sha" = "${KIT_SKIP_PREPUSH_CHECKS:-}" ] || all_checked=0
+  [ -n "$head_sha" ] && [ "$local_sha" = "$head_sha" ] || all_head=0
   run_checks=1
 done
 if [ $run_checks -eq 1 ]; then
   steps="$(cfg prepush_checks 'lint test')"
-  [ -n "$steps" ] && { info "pre-push checks: $steps"; "$KIT_DIR/scripts/kit-run" $steps; }
+  if [ -n "$steps" ] && [ $all_checked -ne 1 ]; then
+    if [ $all_head -eq 1 ] && local_branch_is_docs_only; then
+      kept=""
+      for s in $steps; do
+        case "$s" in
+          install|format_check|format-check|lint|typecheck|arch|test|test_fast|testcov|coverage|dup|build|audit|api|ops|e2e) ;;
+          *) kept="${kept:+$kept }$s" ;;
+        esac
+      done
+      if [ -n "$kept" ]; then
+        info "docs-only branch — skipping code pre-push checks ($steps), running: $kept"
+        "$KIT_DIR/scripts/kit-run" $kept
+      else
+        info "docs-only branch — skipping code pre-push checks ($steps)"
+      fi
+    else
+      info "pre-push checks: $steps"; "$KIT_DIR/scripts/kit-run" $steps
+    fi
+  fi
 fi
 exit 0

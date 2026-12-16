@@ -63,7 +63,7 @@ in_shard() { local n="$1"; [ "$SHARD_TOTAL" -le 1 ] && return 0; [ $(( (n - 1) %
 export GIT_AUTHOR_NAME=kit GIT_AUTHOR_EMAIL=kit@example.invalid GIT_COMMITTER_NAME=kit GIT_COMMITTER_EMAIL=kit@example.invalid
 export KIT_HARNESS_DETECT=repo   # --harness auto must not depend on which agent CLIs this machine has
 export GIT_CONFIG_GLOBAL=/dev/null   # the developer's global git config (excludesFile, hooks…) must not hide or cause failures
-unset GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_HEAD_REF GITHUB_BASE_REF GITHUB_REF_NAME GITLAB_CI CI_MERGE_REQUEST_IID CI_MERGE_REQUEST_SOURCE_BRANCH_NAME CI_MERGE_REQUEST_TARGET_BRANCH_NAME CI_COMMIT_BRANCH 2>/dev/null || true
+unset CI GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_HEAD_REF GITHUB_BASE_REF GITHUB_REF_NAME GITLAB_CI CI_MERGE_REQUEST_IID CI_MERGE_REQUEST_SOURCE_BRANCH_NAME CI_MERGE_REQUEST_TARGET_BRANCH_NAME CI_COMMIT_BRANCH 2>/dev/null || true
 fail=0
 # A check asserts what the output IS, not that every stage of its pipeline exited 0. With pipefail on, the very common
 # `printf … | grep -q x` fails intermittently: grep -q exits at the first match and printf is killed by SIGPIPE (141),
@@ -2455,10 +2455,10 @@ check "plan-ok TASK-NNN run from the main checkout approves the task in its work
 
 # upgrade: the new keys reach an existing project.yaml
 U="$WORK/wg-up"; wg_project "$U"
-perl -ni -e 'print unless /^(plan_gate|require_plan_approval|checkpoint_max_loc|size_loc_s|size_loc_m|size_exclude_regex|size_test_pct|size_test_regex|ci_docs_only_regex|ci_docs_code_regex):/' "$U/.agent/project.yaml"
+perl -ni -e 'print unless /^(plan_gate|require_plan_approval|checkpoint_max_loc|size_loc_s|size_loc_m|size_exclude_regex|size_test_pct|size_test_regex|ci_docs_only_regex|ci_docs_code_regex|parallel_test_jobs):/' "$U/.agent/project.yaml"
 commit_all "$U"; "$KIT" upgrade "$U" >"$U.up.log" 2>&1 || true
 check "kit upgrade adds the plan / size gate keys to an existing project.yaml" "grep -q '^plan_gate: ask' \"\$U/.agent/project.yaml\" && grep -q '^checkpoint_max_loc: 500' \"\$U/.agent/project.yaml\" && grep -q '^size_loc_m: 2000' \"\$U/.agent/project.yaml\" && grep -q '^size_test_pct: 50' \"\$U/.agent/project.yaml\""
-check "kit upgrade adds ci_docs_only_regex empty: an upgraded project keeps running the whole CI (review finding)" "grep -q '^ci_docs_only_regex:' \"\$U/.agent/project.yaml\" && [ -z \"\$(yv \"\$U\" ci_docs_only_regex)\" ] && grep -q 'ci_docs_only_regex added empty' \"\$U.up.log\""
+check "kit upgrade adds ci_docs_only_regex empty, ci_docs_code_regex, and parallel_test_jobs: 1 (review finding)" "grep -q '^ci_docs_only_regex:' \"\$U/.agent/project.yaml\" && [ -z \"\$(yv \"\$U\" ci_docs_only_regex)\" ] && grep -q 'ci_docs_only_regex added empty' \"\$U.up.log\" && grep -q '^ci_docs_code_regex:' \"\$U/.agent/project.yaml\" && grep -q '^parallel_test_jobs: 1' \"\$U/.agent/project.yaml\""
 fi
 
 if in_shard 13; then
@@ -2678,6 +2678,73 @@ WX="$WORK/wt-xlsx"; wg_project "$WX"
 (cd "$WX" && git checkout -q develop 2>/dev/null; .agent/scripts/kit-task new "Report" >/dev/null 2>&1; : > T1.xlsx)
 out="$(cd "$WX" && .agent/scripts/kit-task start TASK-001 2>&1 || true)"
 check "the refusal names .git/info/exclude and --worktree" "printf '%s' \"\$out\" | grep -q 'T1.xlsx' && printf '%s' \"\$out\" | grep -q '.git/info/exclude, or start with --worktree'"
+
+printf '\n== 0.28 performance: local docs-only skip, no double prepush on checkpoint/finish, parallel_test_jobs across worktrees\n'
+DOR="$WORK/local-do-remote.git"; rm -rf "$DOR"; git init -q --bare "$DOR"
+DO="$WORK/local-do"; wg_project "$DO"
+perl -pi -e 's/^develop_branch:.*/develop_branch: develop/; s/^cmd_lint:.*/cmd_lint: echo L >> .run-log/; s/^cmd_test:.*/cmd_test: echo T >> .run-log/' "$DO/.agent/project.yaml"
+commit_all "$DO" >/dev/null 2>&1 || true
+(cd "$DO" && git remote add origin "$DOR" && git -c core.hooksPath=/dev/null push -q origin main develop 2>/dev/null \
+  && git checkout -q -b docs/plan-x && mkdir -p docs && echo "plan" > docs/plan.md && git add -A docs/plan.md && git commit -qm "docs: plan")
+do_out="$(cd "$DO" && rm -f .run-log && .agent/scripts/kit-run check 2>&1)"
+check "local docs-only: kit-run check skips lint/test and runs specs/trace/secrets" "printf '%s' \"\$do_out\" | grep -q 'docs-only branch' && [ ! -f \"\$DO/.run-log\" ]"
+(cd "$DO" && mkdir -p src && echo x > src/a.js)
+(cd "$DO" && rm -f .run-log && .agent/scripts/kit-run check >/dev/null 2>&1) || true
+check "local docs-only: an untracked code file triggers full check" "grep -qx 'T' \"\$DO/.run-log\""
+rm -rf "$DO/src" "$DO/.run-log"
+do_push="$(cd "$DO" && git push origin docs/plan-x 2>&1)"
+check "local docs-only: manual git push skips code pre-push checks" "printf '%s' \"\$do_push\" | grep -q 'skipping code pre-push checks' && [ ! -f \"\$DO/.run-log\" ]"
+(cd "$DO" && git checkout -q develop && git checkout -q -b feature/TASK-009-code && mkdir -p src && echo x > src/b.js && git add -A src && git commit -qm "feat(TASK-009): code")
+code_sha="$(git -C "$DO" rev-parse HEAD)"
+(cd "$DO" && git checkout -q docs/plan-x && rm -f .run-log && git push origin "$code_sha:refs/heads/feature/TASK-009-code" >/dev/null 2>&1)
+check "pre-push: pushing a non-HEAD code SHA while on a docs branch still runs prepush_checks" "grep -qx 'T' \"\$DO/.run-log\""
+prot_rc=0; (cd "$DO" && git push origin docs/plan-x:develop >/dev/null 2>&1) || prot_rc=$?
+check "pre-push: protected branch push is still blocked on docs-only branch" "[ $prot_rc -ne 0 ]"
+
+# checkpoint & finish do not re-run prepush_checks on a commit just checked
+DFR="$WORK/dup-finish-remote.git"; rm -rf "$DFR"; git init -q --bare "$DFR"
+DFW="$WORK/dup-finish"; wg_project "$DFW"
+perl -pi -e 's/^develop_branch:.*/develop_branch: develop/; s/^cmd_lint:.*/cmd_lint: echo L >> .run-log/; s/^cmd_test:.*/cmd_test: echo T >> .run-log/; s/^push_checkpoints:.*/push_checkpoints: true/' "$DFW/.agent/project.yaml"
+commit_all "$DFW" >/dev/null 2>&1 || true
+(cd "$DFW" && git remote add origin "$DFR" && git -c core.hooksPath=/dev/null push -q origin main develop 2>/dev/null \
+  && .agent/scripts/kit-task new "Dup check" --type fix --size S >/dev/null \
+  && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1 && mkdir -p src tests && echo x > src/a.js && echo t > tests/a.test.js \
+  && .agent/scripts/kit-task checkpoint "wip" >/dev/null 2>&1)
+check "checkpoint: remote backup push does not run prepush_checks" "[ ! -f \"\$DFW/.run-log\" ]"
+(cd "$DFW" && f="$(ls .agent/tasks/TASK-001-*.md)" && wg_fill "$f" S && perl -0pi -e 's/- \[ \] AC1/- [x] AC1/; s/(## 7\. Result\n(?:<!--.*?-->\n)?)/$1Fixed.\n/s' "$f" \
+  && .agent/scripts/kit-new testplan TASK-001 >/dev/null 2>&1 && perl -pi -e 's/\| \| todo \|\s*$/| tests\/a.test.js | automated |/' docs/qa/TASK-001.md \
+  && .agent/scripts/kit-task review "BLOCKER 0 · MAJOR 0 · MINOR 0 — by code-reviewer" >/dev/null \
+  && .agent/scripts/kit-task checkpoint "ready" >/dev/null 2>&1 \
+  && rm -f .run-log && .agent/scripts/kit-task finish >/dev/null 2>&1)
+check "finish: runs kit-run check once and does not re-run prepush_checks on push" "[ \"\$(grep -cx 'T' \"\$DFW/.run-log\" 2>/dev/null || echo 0)\" = 1 ]"
+tg_out="$(cd "$DFW" && KIT_CI_EVENT=pr KIT_CI_HEAD="$(git rev-parse --abbrev-ref HEAD)" KIT_CI_BASE=develop .agent/scripts/kit-ci task-gates 2>&1)"
+check "kit-ci task-gates: PR introducing a new task file not on base branch does not exit 128 under pipefail" "printf '%s' \"\$tg_out\" | grep -q 'gates OK'"
+
+# parallel_test_jobs: 1 serializes heavy steps across worktrees and reclaims dead PID slots
+PW="$WORK/pw-repo"; wg_project "$PW"; PW_WT="$WORK/pw-repo-wt"; rm -rf "$PW_WT"
+PW_LOG="$WORK/pw-order.log"; : > "$PW_LOG"
+perl -pi -e "s|^cmd_test:.*|cmd_test: sh -c 'echo START >> \"$PW_LOG\"; sleep 2; echo END >> \"$PW_LOG\"'|" "$PW/.agent/project.yaml"
+printf 'parallel_test_jobs: 1\n' >> "$PW/.agent/project.yaml"
+commit_all "$PW" >/dev/null 2>&1 || true
+(cd "$PW" && git worktree add -q -b feature/TASK-001-wt "$PW_WT" develop)
+(cd "$PW" && .agent/scripts/kit-run test >"$WORK/pw1.out" 2>&1) &
+p1=$!
+for _ in $(seq 1 50); do [ -f "$PW/.git/kit-run-slots/slot-1/owner" ] && break; sleep 0.2; done
+(cd "$PW_WT" && .agent/scripts/kit-run test >"$WORK/pw2.out" 2>&1) &
+p2=$!
+wait "$p1"; rc1=$?; wait "$p2"; rc2=$?
+pw_seq="$(tr '\n' ',' < "$PW_LOG")"
+check "parallel_test_jobs=1 serializes heavy steps across worktrees" "[ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ \"\$pw_seq\" = 'START,END,START,END,' ] && grep -q 'waiting for parallel worktree slot' \"\$WORK/pw2.out\""
+(: ) & dead_pid=$!; wait "$dead_pid" || true
+mkdir -p "$PW/.git/kit-run-slots/slot-1" && printf '%s\tdead:test\n' "$dead_pid" > "$PW/.git/kit-run-slots/slot-1/owner"
+(cd "$PW" && .agent/scripts/kit-run test >"$WORK/pw3.out" 2>&1)
+check "parallel_test_jobs reclaims stale dead-PID slot and cleans up" "! grep -q 'waiting for parallel worktree slot' \"\$WORK/pw3.out\" && [ ! -d \"\$PW/.git/kit-run-slots/slot-1\" ]"
+: > "$PW_LOG"
+(cd "$PW" && CI=true .agent/scripts/kit-run test >"$WORK/pw4a.out" 2>&1) & c1=$!
+(cd "$PW_WT" && CI=true .agent/scripts/kit-run test >"$WORK/pw4b.out" 2>&1) & c2=$!
+wait "$c1"; wait "$c2"
+pw_ci="$(tr '\n' ',' < "$PW_LOG")"
+check "CI=true bypasses parallel_test_jobs slot lock" "[ \"\$pw_ci\" = 'START,START,END,END,' ]"
 fi
 
 if [ "$SHARD_TOTAL" -gt 0 ]; then
