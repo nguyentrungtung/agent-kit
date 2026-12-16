@@ -2745,6 +2745,38 @@ check "parallel_test_jobs reclaims stale dead-PID slot and cleans up" "! grep -q
 wait "$c1"; wait "$c2"
 pw_ci="$(tr '\n' ',' < "$PW_LOG")"
 check "CI=true bypasses parallel_test_jobs slot lock" "[ \"\$pw_ci\" = 'START,START,END,END,' ]"
+
+# sync_done in worktree start & finish: archives review tasks merged into origin/develop even when local develop is behind
+SDR="$WORK/sd-remote.git"; rm -rf "$SDR"; git init -q --bare "$SDR"
+SDW="$WORK/sd-repo"; wg_project "$SDW"; rm -rf "$WORK/sd-repo-TASK-002" "$WORK/sd-repo-TASK-003" "$WORK/sd-merger"
+perl -pi -e 's/^develop_branch:.*/develop_branch: develop/' "$SDW/.agent/project.yaml"
+commit_all "$SDW" >/dev/null 2>&1 || true
+(cd "$SDW" && git remote add origin "$SDR" && git -c core.hooksPath=/dev/null push -q origin main develop 2>/dev/null \
+  && .agent/scripts/kit-task new "Merged upstream" --type fix --size S >/dev/null \
+  && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1 && mkdir -p src tests && echo a > src/a.js && echo ta > tests/a.test.js \
+  && .agent/scripts/kit-task checkpoint "t1 wip" >/dev/null 2>&1 \
+  && f="$(ls .agent/tasks/TASK-001-*.md)" && wg_fill "$f" S && perl -0pi -e 's/- \[ \] AC1/- [x] AC1/; s/(## 7\. Result\n(?:<!--.*?-->\n)?)/$1Done.\n/s' "$f" \
+  && .agent/scripts/kit-new testplan TASK-001 >/dev/null 2>&1 && perl -pi -e 's/\| \| todo \|\s*$/| tests\/a.test.js | automated |/' docs/qa/TASK-001.md \
+  && .agent/scripts/kit-task review "BLOCKER 0 · MAJOR 0 · MINOR 0 — by code-reviewer" >/dev/null \
+  && .agent/scripts/kit-task checkpoint "t1 ready" >/dev/null 2>&1 && .agent/scripts/kit-task finish >/dev/null 2>&1 \
+  && git checkout -q develop && .agent/scripts/kit-task new "Parallel work" --type fix --size S >/dev/null \
+  && .agent/scripts/kit-task start TASK-002 --worktree >/dev/null 2>&1)
+git clone -q "$SDR" "$WORK/sd-merger"
+(cd "$WORK/sd-merger" && git checkout -q develop && git merge -q --no-ff origin/fix/TASK-001-merged-upstream -m "Merge PR #1: TASK-001" && git push -q origin develop)
+(cd "$WORK/sd-repo-TASK-002" && git fetch -q origin develop && GIT_EDITOR=true git merge -q origin/develop --no-edit \
+  && mkdir -p src tests && echo b > src/b.js && echo tb > tests/b.test.js \
+  && .agent/scripts/kit-task checkpoint "t2 wip" >/dev/null 2>&1 \
+  && f="$(ls .agent/tasks/TASK-002-*.md)" && wg_fill "$f" S && perl -0pi -e 's/- \[ \] AC1/- [x] AC1/; s/(## 7\. Result\n(?:<!--.*?-->\n)?)/$1Done.\n/s' "$f" \
+  && .agent/scripts/kit-new testplan TASK-002 >/dev/null 2>&1 && perl -pi -e 's/\| \| todo \|\s*$/| tests\/b.test.js | automated |/' docs/qa/TASK-002.md \
+  && .agent/scripts/kit-task review "BLOCKER 0 · MAJOR 0 · MINOR 0 — by code-reviewer" >/dev/null \
+  && .agent/scripts/kit-task checkpoint "t2 ready" >/dev/null 2>&1 && .agent/scripts/kit-task finish >/dev/null 2>&1)
+sd_m="$(date +%Y-%m)"
+sd_arch="$(ls "$WORK/sd-repo-TASK-002/.agent/tasks/archive/$sd_m"/TASK-001-*.md 2>/dev/null | head -n1 || true)"
+sd_gates="$(cd "$WORK/sd-repo-TASK-002" && KIT_CI_EVENT=pr KIT_CI_HEAD="$(git rev-parse --abbrev-ref HEAD)" KIT_CI_BASE=develop .agent/scripts/kit-ci task-gates 2>&1)"
+check "finish: archives review task merged in origin/develop when local develop is behind" "[ -f \"\$sd_arch\" ] && grep -q '^status: done' \"\$sd_arch\" && [ ! -e \"\$WORK/sd-repo-TASK-002/.agent/tasks/TASK-001-merged-upstream.md\" ] && printf '%s' \"\$sd_gates\" | grep -q 'gates OK'"
+(cd "$SDW" && .agent/scripts/kit-task new "Fresh wt" --type fix --size S >/dev/null && .agent/scripts/kit-task start TASK-003 --worktree >/dev/null 2>&1)
+sd_wt_arch="$(ls "$WORK/sd-repo-TASK-003/.agent/tasks/archive/$sd_m"/TASK-001-*.md 2>/dev/null | head -n1 || true)"
+check "start --worktree: archives review task merged in origin/develop inside worktree initial commit" "[ -f \"\$sd_wt_arch\" ] && grep -q '^status: done' \"\$sd_wt_arch\" && [ ! -e \"\$WORK/sd-repo-TASK-003/.agent/tasks/TASK-001-merged-upstream.md\" ]"
 fi
 
 if [ "$SHARD_TOTAL" -gt 0 ]; then

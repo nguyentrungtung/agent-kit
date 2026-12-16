@@ -30,3 +30,28 @@ description: Orchestrate multiple agents in parallel (read-only sharded explore/
    - **Claude Code:** parallel sub-agents (`explorer`, `code-reviewer`, `security-reviewer`) for read-only shards; separate sessions in each `--worktree` for writers.
    - **Codex / Gemini CLI / others:** separate sessions per worktree (`../<repo>-TASK-NNN`), monitoring progress from `.agent/scripts/kit-board`.
 5. Verify & close: each task runs `kit-task verify` and `kit-task finish` on its own task branch; once PRs merge into `develop`, run `kit-task merged TASK-NNN` and `kit-task cleanup TASK-NNN` from the main checkout.
+
+## 4. Merge-order evaluation & state-transition protocol
+
+When multiple parallel worktree tasks finish around the same time, integrate them sequentially into `develop` — **one PR per task**, never bundled into a mega-PR (so per-task `kit-ci task-gates`, revert tags, and OpenSpec archives remain intact).
+
+1. **Order pending PRs / finished worktrees** before merging:
+   1. **Kit / CI / build / test-infra (`chore`, `ci`, `build`)** first (e.g. `kit` updates, CI gate fixes, test runners) so every subsequent task inherits green gates.
+   2. **Planning & living docs (`docs`)** next (`ROADMAP`, `RTM`, user stories) so follow-on feature tasks sync updated traceability cleanly.
+   3. **Independent infrastructure (`infra`, `deploy`)** with zero application-code overlap.
+   4. **Feature / bugfix vertical slices**, ordered by: (a) `depends_on` graph first, (b) smallest shared-file blast radius first (leave tasks touching shared hubs like `modules.md`, `openapi.yaml`, facades, `router.tsx`, or `i18n` for last so they absorb upstream additions cleanly).
+2. **Sync & re-verify before each merge:**
+   - Merge `origin/develop` into the next task branch (`git -C ../<repo>-TASK-NNN fetch origin develop && git -C ../<repo>-TASK-NNN merge origin/develop --no-edit`).
+   - Reconcile shared files keeping **both** upstream and current task changes (`modules.md`, `docs/daily/YYYY-MM/YYYY-MM-DD.md` via `.agent/scripts/kit-daily`, `docs/ba/RTM.md`, `docs/api/openapi.yaml`).
+   - If `docs/api/openapi.yaml` changed, run `.agent/scripts/kit-run api && .agent/scripts/kit-run apigen`.
+   - For code tasks, re-run `.agent/scripts/kit-run testcov` (and `.agent/scripts/kit-run check` / `ops` as applicable), refresh `.agent/scripts/kit-task review "<summary>"` if code changed vs base, then run `.agent/scripts/kit-task finish` (which archives previously merged `status: review` tasks via `sync_done` before marking the current task `review`).
+3. **Merge commit & cleanup (never squash task PRs):**
+   - Wait for required CI checks (`gh run watch <id> --exit-status`), then merge with a merge commit (never `--squash`, so `kit-task merged` tags the merge commit and per-task branch ancestry stays intact for `is_merged()` and `kit-task revert`).
+   - Avoid interactive `gh pr merge` TTY prompts (`Delete the branch locally?`) in automated agents; prefer non-interactive REST API merge or `--delete-branch=false` after checking state.
+   - From the main checkout on `develop`:
+     ```bash
+     git fetch origin && git merge --ff-only origin/develop
+     .agent/scripts/kit-task merged TASK-NNN
+     .agent/scripts/kit-task cleanup TASK-NNN
+     ```
+   - Note: a single task becomes `status: done` and moves to `.agent/tasks/archive/YYYY-MM/` automatically via `sync_done` on the next `kit-task start`, `kit-task start --worktree`, or `kit-task finish`.

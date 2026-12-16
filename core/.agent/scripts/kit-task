@@ -72,19 +72,23 @@ log_progress() { # log_progress <file> <text>
 base_for_type() { [ "$1" = hotfix ] && main_branch || develop_branch; }
 next_cp() { local n; n="$(git tag -l "kit/$1/cp-*" | sed 's/.*cp-//' | sort -n | tail -n1 || true)"; echo $(( ${n:-0} + 1 )); }
 
-# is_merged <task-file> — true if the task's branch tip is contained in develop or main
+# is_merged <task-file> — true if the task's branch tip is contained in develop or main (local or remote tracking)
 is_merged() {
-  local br tip; br="$(fm_get "$1" branch)"; [ -n "$br" ] || return 1
+  local br tip rem dev mn; br="$(fm_get "$1" branch)"; [ -n "$br" ] || return 1
   tip="$(git rev-parse -q --verify "refs/heads/$br" || git rev-parse -q --verify "refs/remotes/$(remote)/$br" || true)"
   [ -n "$tip" ] || return 1
-  git merge-base --is-ancestor "$tip" "$(develop_branch)" 2>/dev/null || git merge-base --is-ancestor "$tip" "$(main_branch)" 2>/dev/null
+  dev="$(develop_branch)"; mn="$(main_branch)"; rem="$(remote)"
+  git merge-base --is-ancestor "$tip" "$dev" 2>/dev/null \
+    || git merge-base --is-ancestor "$tip" "$mn" 2>/dev/null \
+    || { has_remote && { git merge-base --is-ancestor "$tip" "refs/remotes/$rem/$dev" 2>/dev/null \
+      || git merge-base --is-ancestor "$tip" "refs/remotes/$rem/$mn" 2>/dev/null; }; }
 }
 
 # Mark review tasks that are merged as done, then move done/abandoned tasks to .agent/tasks/archive/YYYY-MM/
-# (so agents don't read finished work as current truth). Writes files → only called right before a commit (kit-task start).
+# (so agents don't read finished work as current truth). Writes files → only called right before a commit (start / worktree start / finish).
 sync_done() {
-  local f st month
-  for f in "$KIT_TASKS"/TASK-*.md; do
+  local tasks_dir="${1:-$KIT_TASKS}" f st month
+  for f in "$tasks_dir"/TASK-*.md; do
     [ -f "$f" ] || continue
     st="$(fm_get "$f" status)"
     if [ "$st" = review ] && is_merged "$f"; then
@@ -92,8 +96,8 @@ sync_done() {
     fi
     case "$st" in done|abandoned) ;; *) continue ;; esac
     month="$(fm_get "$f" "done" | cut -c1-7)"; [ -n "$month" ] || month="$(date +%Y-%m)"
-    mkdir -p "$KIT_TASKS/archive/$month"
-    git mv -k "$f" "$KIT_TASKS/archive/$month/" 2>/dev/null || mv "$f" "$KIT_TASKS/archive/$month/"
+    mkdir -p "$tasks_dir/archive/$month"
+    git mv -k "$f" "$tasks_dir/archive/$month/" 2>/dev/null || mv "$f" "$tasks_dir/archive/$month/"
     info "$(basename "$f" .md) → archive/$month"
   done
 }
@@ -233,7 +237,7 @@ start_worktree() { # start_worktree <id> <task-file> <type> <base>
   fm_set "$path/$rel" worktree "../$(basename "$path")"; fm_set "$path/$rel" started "$(today)"
   log_progress "$path/$rel" "started in worktree ../$(basename "$path") on $br (base: $from)"
   audit_event task action=start task="$id" branch="$br" worktree="$(basename "$path")"
-  ( cd "$path" && git add -A .agent/tasks .agent/context && git commit -q -m "chore($id): start task (worktree)" ) || true
+  ( cd "$path" && sync_done "$path/.agent/tasks" && git add -A .agent/tasks .agent/context && git commit -q -m "chore($id): start task (worktree)" ) || true
   # a task made by `kit-task new` here and never committed now lives on the task branch: drop this checkout's untracked
   # copy, or the merge of that branch later collides with it ("untracked working tree files would be overwritten")
   # only the copy made just now: a branch that already had the file may lack edits made here since (keep both then)
@@ -898,6 +902,8 @@ cmd_finish() {
   f="$(task_file "$id")"; type="$(task_type "$f")"; base="$(base_for_type "${type:-feature}")"
   run_task_plugins archive "$id" "$f" "$(fm_get "$f" change)"
   br="$(current_branch)"; title="$(fm_get "$f" title)"
+  has_remote && git fetch -q "$(remote)" "$base" 2>/dev/null || true
+  sync_done
   fm_set "$f" status review
   log_progress "$f" "finished, PR to $base"
   audit_event task action=finish task="$id" target="$base"
