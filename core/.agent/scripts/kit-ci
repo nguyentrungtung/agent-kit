@@ -114,7 +114,7 @@ cmd_task_gates() {
     feature/*|feat/*|bugfix/*|fix/*|hotfix/*|refactor/*) ;;
     *) f="$(git ls-tree -r --name-only "origin/$BASE_REF" -- .agent/tasks 2>/dev/null | grep -E "(^|/)$id-[^/]*\.md$" | head -n1 || true)"
        if [ -n "$f" ]; then
-         case "$(git show "origin/$BASE_REF:$f" 2>/dev/null | sed -n 's/^status:[[:space:]]*//p' | head -n1)" in
+         case "$(git show "origin/$BASE_REF:$f" 2>/dev/null | sed -n 's/^status:[[:space:]]*//p' | head -n1 || true)" in
            review|done) info "$id is already finished on $BASE_REF — not re-verified for branch '$HEAD_REF'"; ids="" ;;
          esac
        fi ;;
@@ -129,7 +129,7 @@ cmd_task_gates() {
     [ -f "$f" ] || continue
     case "$(sed -n 's/^status:[[:space:]]*//p' "$f" | head -n1)" in review|done) ;; *) continue ;; esac
     # already review/done on the base branch (e.g. kit-task start archiving merged tasks) = verified in its own PR → skip
-    base_st="$( { git show "origin/$BASE_REF:$f" 2>/dev/null || git show "origin/$BASE_REF:.agent/tasks/$(basename "$f")" 2>/dev/null; } | sed -n 's/^status:[[:space:]]*//p' | head -n1)"
+    base_st="$( { git show "origin/$BASE_REF:$f" 2>/dev/null || git show "origin/$BASE_REF:.agent/tasks/$(basename "$f")" 2>/dev/null || true; } | sed -n 's/^status:[[:space:]]*//p' | head -n1 || true)"
     case "$base_st" in review|done) continue ;; esac
     ids="$ids $(basename "$f" | grep -oE '^TASK-[0-9]+')"
   done

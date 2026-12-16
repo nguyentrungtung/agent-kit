@@ -2717,6 +2717,8 @@ check "checkpoint: remote backup push does not run prepush_checks" "[ ! -f \"\$D
   && .agent/scripts/kit-task checkpoint "ready" >/dev/null 2>&1 \
   && rm -f .run-log && .agent/scripts/kit-task finish >/dev/null 2>&1)
 check "finish: runs kit-run check once and does not re-run prepush_checks on push" "[ \"\$(grep -cx 'T' \"\$DFW/.run-log\" 2>/dev/null || echo 0)\" = 1 ]"
+tg_out="$(cd "$DFW" && KIT_CI_EVENT=pr KIT_CI_HEAD="$(git rev-parse --abbrev-ref HEAD)" KIT_CI_BASE=develop .agent/scripts/kit-ci task-gates 2>&1)"
+check "kit-ci task-gates: PR introducing a new task file not on base branch does not exit 128 under pipefail" "printf '%s' \"\$tg_out\" | grep -q 'gates OK'"
 
 # parallel_test_jobs: 1 serializes heavy steps across worktrees and reclaims dead PID slots
 PW="$WORK/pw-repo"; wg_project "$PW"; PW_WT="$WORK/pw-repo-wt"; rm -rf "$PW_WT"
