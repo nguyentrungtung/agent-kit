@@ -2,6 +2,37 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.29.0 — Bảo mật & multi-harness runtime hooks, tăng tốc 20×, MCP profiles & GitLab Free CI/CD đầy đủ
+
+Bản nâng cấp lớn tổng hợp từ thực chiến trên dự án monorepo (Spring Boot + React, đa worktree song song, nhiều AI harness và GitLab Free/CE):
+
+- **Bảo mật, Guardrails & Native Runtime Hooks cho cả 4 harness:**
+  - `guard-files.sh` & `guard-bash.sh`: khoá sửa `.agent/scripts/**`, các file hook đa harness (`.agents/hooks.json`, `.codex/hooks.json`, `.gemini/settings.json`), hỏi người khi sửa MCP config, GitLab CI (`.gitlab-ci*.yml`, `.gitlab/ci/*`) hoặc quality config (`pom.xml`, `tsconfig*.json`, `package.json`, `vite/vitest.config.*`, `pmd/spotbugs`); giới hạn kiểm tra `CONFIRMED:` đúng file `.md`; chặn tạo file mới giả mạo `plan_approved:` / `template < 4` / ADR `accepted`; phân tích heredoc và theo dõi `cd <dir> &&` (kể cả subshell) tránh chặn nhầm worktree nhưng vẫn bắt `cd <main> && git commit`; giảm false-positive trong commit message / prose; đưa `glab release create` và `kit-kb promote` vào danh sách hỏi người.
+  - **`guard-mcp.sh` (mới):** chặn tool MCP ghi/shell (`write|edit|delete|execute_shell|drop|insert|update`, trừ allowlist `KIT_MCP_ALLOW_WRITE`), chặn đường dẫn secret lồng trong tham số JSON, và chặn SQL DDL/DML hoặc kết nối DB ngoài `localhost`/`127.0.0.1` (`staging`/`prod`).
+  - **`harness-adapter.sh` + native hook templates (mới):** mở rộng runtime hooks (`PreToolUse`, `PostToolUse`, `Stop`, `SessionStart`) sang **Antigravity** (`.agents/hooks.json`), **Gemini CLI** (`.gemini/settings.json` — merge không ghi đè `context`/`mcpServers`), và **Codex CLI** (`.codex/hooks.json`), song song với Claude Code (`.claude/settings.json`). `kit-doctor` in ma trận trạng thái hook của cả 4 harness.
+  - Sửa cắt chuỗi UTF-8 an toàn theo ký tự trong `lib-audit.sh` và bổ sung phát hiện/che mọi prefix GitLab token (`glpat-`, `glrt-`, `gldt-`, …) trong `kit-secrets-scan` và `lib-audit.sh`.
+- **Workflow Quality Gates, tăng tốc 20× & Docs-as-Proof:**
+  - `kit_tasks_meta_tsv` (1-pass Perl trong `lib.sh`): giảm thời gian `kit-board --json` (85 task) xuống `<1s` và `kit-context --brief` xuống `~2s`; sửa lỗi BSD `sed` trên tiếng Việt UTF-8 trong `kit-questions`.
+  - `kit-task`: `code_fingerprint` theo feature-diff không bị lệch khi clean back-merge (và được kiểm trên CI qua `KIT_BASE_REF`); siết review độc lập (`require_independent_review`) + sharded lens cho diff lớn; kiểm `test-ref` bỏ qua comment/`@Disabled`/`.skip`; bổ sung `max_manual_test_pct`, `size_files_m`, semantic Docs impact checks (migration / OpenAPI / auth-RLS); thêm `kit-task sync-base` (thứ tự Flyway + tự chạy `apigen`), nâng cấp `kit-task cleanup` (cảnh báo Docker `working_dir`, dọn `.claude/settings.local.json`), revert squash 1-parent, và không tự commit `docs/daily` trong `finish`.
+  - `kit-run --component <name>` chạy riêng từng component trong monorepo và tự export `TZ=UTC` (hoặc `test_tz`) cho bước test/coverage.
+  - `kit-trace`: kiểm tra drift `CREATE TABLE` trong Flyway với `data-model.md`, đường dẫn được trích trong §3 Touches / `docs/modules/`, và `RTM.md`. Thêm `kit-adr supersede <OLD> --by <NEW>`.
+  - `core/gitattributes.kit`: bỏ `docs/daily merge=union`; `kit` tự thêm `linguist-generated=true` vào `.gitattributes` cho file client sinh từ `cmd_apigen` khi bật module `api`.
+  - `kit-kb`: che GitLab token, harvest từ `origin/develop` kèm content hash ADR + trích dòng Decision, tìm kiếm hỗ trợ dấu tiếng Việt NFD & alias stack, nhắc khi inbox `>= 10`.
+- **MCP Profiles, đồng bộ đa harness & bộ module mới:**
+  - `kit-mcp`: hỗ trợ đủ `stdio` và `http` (`url`/`httpUrl`), metadata `mcp.meta.json` và profile (`core`, `lsp`, `ui-debug`, `db`) qua `kit-mcp profile list|use|reset`; đồng bộ tự động tới cả **Claude** (`.mcp.json` — sửa lỗi cũ bị bỏ qua khi `init`), **Gemini** (`.gemini/settings.json`), **Codex** (`.codex/config.toml` trong khối `# kit:mcp:start..end`), và **Antigravity** (`.agents/plugins/agent-kit-mcp/`); từ chối sync nếu phát hiện secret dạng literal thay vì `${ENV_VAR}`.
+  - `serena` chạy mặc định `--mode read-only`.
+  - Thêm 3 module tuỳ chọn read-only: **`context7`** (tra cứu docs thư viện qua Streamable HTTP), **`browser-qa`** (Chrome DevTools MCP headless slim cho `localhost`), và **`postgres-mcp`** (chế độ `restricted` chỉ đọc trên DB dev local).
+  - **`kit-db` (mới):** CLI đọc schema/EXPLAIN cho Postgres local với `default_transaction_read_only=on`, `statement_timeout=5s`, chặn mọi DDL/DML/host ngoài localhost.
+- **GitLab Free CI/CD Parity, Forge Abstraction & Guardrail Integrity Gates:**
+  - **`lib-forge.sh` & `kit-forge` (mới):** lớp trừu tượng chung cho GitHub (`gh`) và GitLab (`glab` hỗ trợ `GITLAB_HOST` & `--description-file`, tự động fallback sang GitLab REST API v4 qua `GITLAB_TOKEN`), MR idempotent, `ci-watch`, `ci-lint`. `kit init` nhận thêm alias **`--forge`** cho `--provider`.
+  - **GitLab CI/CD đa component cho GitLab Free/CE:** `kit init --forge gitlab --ci auto` sinh job riêng `kit-quality-<comp>` gọi `kit-run --component <comp>` với image/cache riêng từng stack (kèm `docker:27-dind` cho stack dùng Testcontainers như `java-maven`/`java-gradle` và JUnit/JaCoCo/Cobertura MR widgets), bộ template mô-đun `.gitlab/ci/{base,guard,quality,security}.yml`, CD `.gitlab/ci/cd.yml` (buildx + Trivy scan từ registry không mount docker socket + rollback web pipeline + hỗ trợ `DEPLOY_SSH_KEY` dạng File/base64/multiline), và `renovate.json`.
+  - **Guardrail Integrity Gates:** kiểm tra inline trong cả GitHub `ci.yml` và GitLab CI trước khi chạy script trên nhánh PR/MR, cộng thêm `kit-ci guard-integrity` (chặn hạ cấp `size`/`template`/`type` task hoặc sửa guardrail/linter config) và kiểm thứ tự Flyway `V*.sql`.
+  - Sửa bẫy `docker run -v` trong GitLab DinD ở `ci-api.sh`, `kit-sec-scan`, `kit-ops-lint`, `kit-diagrams` bằng cách ưu tiên binary native.
+- **Quản lý vòng đời module (`kit remove`):**
+  - Thêm lệnh **`kit remove <module…> [--dir <project>] [--force]`** gỡ sạch file module chưa chỉnh sửa theo `.agent/kit.manifest` (cảnh báo và giữ nguyên file người dùng đã sửa trừ khi truyền `--force`), dọn symlink skill treo, cập nhật `kit.lock`/`project.yaml`/`AGENTS.md`/`.claude/settings.json` và tự chạy `kit-mcp sync --target auto --prune`.
+
+**Nâng cấp:** chạy `kit upgrade <dir>`. Dự án đang có task `template: 4` và pipeline single-stack GitLab giữ nguyên tương thích ngược; `kit upgrade` tự nối native hooks cho các harness đã bật trong `kit.lock` và giữ mọi tuỳ biến của bạn.
+
 ## 0.28.0 — PR chỉ đổi tài liệu chạy CI nhanh, đóng task không cần PR riêng
 
 Rút ra từ dự án thật (Spring Boot + React): một PR chỉ đổi file task/STATE vẫn chạy toàn bộ CI khoảng 10 phút, và việc đóng
