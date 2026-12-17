@@ -24,7 +24,9 @@ clip() { head -n "${2:-40}" "$1" 2>/dev/null; }
 echo "## agent-kit context — $(cfg name "$(basename "$KIT_ROOT")") · $(now)"
 echo "stack: $(cfg stack) · docs language: $(cfg docs_language vi) · branch: $(current_branch)"
 # the budgets are the project's own: playbooks name the keys, this line gives the numbers (plan against these, not remembered ones)
-echo "task size (changed lines, .agent/project.yaml): S ≤ $(cfg size_loc_s 300) · M ≤ $(cfg size_loc_m 2000) · checkpoint every $(cfg checkpoint_max_loc 500) · tests count $(cfg size_test_pct 50)%"
+_sfm="$(cfg size_files_m 0)"
+_sfm_note=""; [ "${_sfm:-0}" -gt 0 ] 2>/dev/null && _sfm_note=" (≤ $_sfm files)"
+echo "task size (changed lines, .agent/project.yaml): S ≤ $(cfg size_loc_s 300) · M ≤ $(cfg size_loc_m 2000)${_sfm_note} · checkpoint every $(cfg checkpoint_max_loc 500) · tests count $(cfg size_test_pct 50)%"
 is_protected "$(current_branch)" && echo "⚠ You are on a PROTECTED branch. Start a task first: .agent/scripts/kit-task start TASK-NNN"
 
 section "STATE (.agent/memory/STATE.md)"
@@ -44,7 +46,61 @@ if [ -n "$id" ]; then
       perl -0pe 's/<!--.*?-->//gs' "$f" | sed -n '/^## 1\. Understand/,/^## 3\. Solution/p' | grep -v '^[[:space:]]*$' | head -n 25
       echo "… (read the full task file before working)"
     else
-      cat "$f"
+      max_task_lines="${KIT_CONTEXT_TASK_MAX_LINES:-150}"
+      total_task_lines="$(wc -l < "$f" | tr -d ' ')"
+      if [ "${total_task_lines:-0}" -le "$max_task_lines" ]; then
+        cat "$f"
+      else
+        KIT_CTX_MAX="$max_task_lines" KIT_CTX_REL="${f#"$KIT_ROOT"/}" perl -CSD -e '
+          use strict; use warnings;
+          use Encode qw(decode_utf8);
+          my $max = $ENV{KIT_CTX_MAX} || 150;
+          my $rel = decode_utf8($ENV{KIT_CTX_REL} // "");
+          open my $fh, "<:raw", $ARGV[0] or exit 0;
+          local $/; my $raw = <$fh>; close $fh;
+          my $s = decode_utf8($raw // "");
+          $s =~ s/\r\n?/\n/g;
+          my $total = ($s =~ tr/\n//) + ($s =~ /\n\z/ ? 0 : 1);
+          $s =~ s/<!--.*?-->//gs;
+          my @lines = split /\n/, $s;
+          my (@main, @handoff);
+          my ($in_fm, $fm_done, $sec) = (0, 0, "head");
+          for (my $i = 0; $i < @lines; $i++) {
+            my $l = $lines[$i];
+            if ($i == 0 && $l =~ /^---\s*$/) { $in_fm = 1; push @main, $l; next; }
+            if ($in_fm && !$fm_done) {
+              push @main, $l;
+              if ($l =~ /^---\s*$/) { $fm_done = 1; $in_fm = 0; }
+              next;
+            }
+            if ($l =~ /^## /) {
+              if ($l =~ /^## Handoff notes\b/) { $sec = "handoff"; }
+              elsif ($l =~ /^## (?:1\. Understand|2\. Clarifications|Acceptance criteria|3\. Solution|4\. Test plan)\b/) { $sec = "main"; }
+              else { $sec = "skip"; }
+            }
+            next if $sec eq "skip";
+            my $dst = ($sec eq "handoff") ? \@handoff : \@main;
+            next if $l =~ /^\s*$/ && @$dst && $dst->[-1] =~ /^\s*$/;
+            push @$dst, $l;
+          }
+          # Keep Handoff notes only if it has real lines beyond the heading
+          @handoff = () unless grep { $_ !~ /^## / && $_ =~ /\S/ } @handoff;
+          splice @handoff, 25 if @handoff > 25;
+          my $budget = $max - 1;
+          my $main_budget = $budget - scalar(@handoff);
+          $main_budget = 10 if $main_budget < 10;
+          my $truncated = 0;
+          if (@main > $main_budget) {
+            splice @main, $main_budget;
+            $truncated = 1;
+          }
+          my @out = (@main, @handoff);
+          print "$_\n" for @out;
+          if ($truncated || $total > $max) {
+            print "… (truncated from $total lines to " . scalar(@out) . " lines — read full file on demand: $rel)\n";
+          }
+        ' "$f"
+      fi
     fi
   fi
 fi
@@ -79,8 +135,11 @@ if [ "${n_lessons:-0}" -gt 60 ]; then
   echo ".agent/rules/project/ (enforced by a tool where possible) and rely on 'kit-context --topic <tag>' to load only the relevant ones."
 fi
 
+_ctx_meta="$(mktemp)"; trap 'rm -f "$_ctx_meta"' EXIT
+kit_tasks_meta_tsv --active-only --no-dirty > "$_ctx_meta"
+
 if [ -x "$KIT_DIR/scripts/kit-questions" ]; then
-  q_out="$("$KIT_DIR/scripts/kit-questions" 2>/dev/null || true)"
+  q_out="$(KIT_TASKS_META_FILE="$_ctx_meta" "$KIT_DIR/scripts/kit-questions" 2>/dev/null || true)"
   n_wait="$(printf '%s\n' "$q_out" | sed -n '1p' | grep -oE '[0-9]+' | head -n1 || true)"   # line 1 is the count
   waiting="$(printf '%s\n' "$q_out" | sed -n '2,9p' || true)"
   if [ -n "$waiting" ]; then
@@ -93,12 +152,21 @@ if [ -x "$KIT_DIR/scripts/kit-questions" ]; then
 fi
 
 section "OPEN TASKS"
-for t in "$KIT_TASKS"/TASK-*.md; do
-  [ -f "$t" ] || continue
-  st="$(fm_get "$t" status)"
-  case "$st" in done|abandoned) continue ;; esac
-  echo "- $(fm_get "$t" id) [$st] $(fm_get "$t" title)"
-done | head -n 15 || true
+awk -F'\t' '$2 != "done" && $2 != "abandoned" { if (c++ < 15) printf "- %s [%s] %s\n", $1, $2, $5 }' "$_ctx_meta" || true
+
+if [ -x "$KIT_DIR/scripts/kit-kb" ]; then
+  _kb_vault="$("$KIT_DIR/scripts/kit-kb" vault 2>/dev/null || true)"
+  if [ -n "$_kb_vault" ] && [ -d "$_kb_vault" ]; then
+    _kb_conf="${KIT_KB_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-kit}/kb.conf"
+    _kb_inbox="$( [ -f "$_kb_conf" ] && sed -n 's/^inbox=//p' "$_kb_conf" | tail -n1 || true )"
+    _kb_inbox="${_kb_inbox:-00-inbox}"
+    _kb_open="$(grep -h -c '^- \[ \]' "$_kb_vault/$_kb_inbox"/harvest-*.md 2>/dev/null | awk '{s+=$1} END{print s+0}' || echo 0)"
+    if [ "${_kb_open:-0}" -ge 10 ]; then
+      section "KNOWLEDGE INBOX"
+      echo "⚠ Vault inbox ($_kb_inbox/) has $_kb_open unprocessed item(s) (≥ 10) — distill with the kit-kb playbook (/kit-kb)"
+    fi
+  fi
+fi
 
 if [ $brief -eq 0 ]; then
   if [ -n "$query_tags" ] && [ -d "$KIT_ROOT/docs/adr" ]; then

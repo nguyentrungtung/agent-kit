@@ -23,46 +23,128 @@ while [ $# -gt 0 ]; do
 done
 
 rows="$(mktemp)"; blk=""; trap 'rm -f "$rows" "$blk"' EXIT   # kind \t where \t text
-blank_md() {   # blank HTML comments + CommonMark fenced code blocks, preserving line count (same rules as kit-trace)
-  perl -0777 -pe '
-    s/\r\n?/\n/g;
-    s{<!--(.*?)-->}{"\n" x ($1 =~ tr/\n//)}gse;
-    s{^ {0,3}((`{3,})(?=[^`\n]*(?:\n|\z))|(~{3,}))[^\n]*(?:\n|\z)(.*?)(?:^ {0,3}(?(2)\2`*|\3~*)[ \t]*$|\z)}{"\n" x ((($4 // "") =~ tr/\n//) + 1)}gmse;
-  '
-}
 cur="$(task_from_branch)"
-seen=" "
-for name in $(task_names_all); do
-  case "$name" in */archive/*) continue ;; esac
-  c="$(task_view "$name")"; [ -n "$c" ] || continue
-  id="$(fmv "$c" id)"; [ -n "$id" ] || continue
-  # the task being worked on: its uncommitted text counts (here, or in its own worktree)
-  wt="$(fmv "$c" worktree)"
-  if [ "$id" = "$cur" ] && [ -f "$KIT_ROOT/$name" ]; then c="$(cat "$KIT_ROOT/$name")"
-  elif [ -n "$wt" ] && [ -f "$KIT_ROOT/$wt/$name" ]; then c="$(cat "$KIT_ROOT/$wt/$name")"; fi
-  case "$seen" in *" $id "*) continue ;; esac; seen="$seen$id "
-  case "$(task_effective_status "$c")" in done|abandoned) continue ;; esac
-  clean="$(printf '%s\n' "$c" | blank_md)"
-  # unanswered rows of the §2 table: | n | question | (empty answer) | …
-  printf '%s\n' "$clean" | awk '/^## 2\. Clarifications/ {p=1; next} /^## / {p=0} p' | sed 's/\\|/¦/g' |
-    awk -F'|' -v id="$id" '/^\|[[:space:]]*[0-9]+[[:space:]]*\|/ { n=$2; q=$3; a=$4; gsub(/^[[:space:]]+|[[:space:]]+$/, "", n); gsub(/^[[:space:]]+|[[:space:]]+$/, "", q); gsub(/[[:space:]]/, "", a)
-      if (q != "" && a == "") printf "question\t%s §2 #%s\t%s\n", id, n, q }' >> "$rows"
-  printf '%s\n' "$clean" | ID="$id" perl -ne 'if (/(?:^|[^`A-Za-z])ASSUMPTION:\s*(.*)$/) { my $t = $1; $t =~ s/\s*\|.*$//; print "assumption\t$ENV{ID}\t" . substr($t, 0, 160) . "\n" }' >> "$rows"
-done
+# 1-pass scan over open tasks using the fast metadata collector (reuses KIT_TASKS_META_FILE when passed by kit-context)
+{ if [ -n "${KIT_TASKS_META_FILE:-}" ] && [ -f "$KIT_TASKS_META_FILE" ]; then cat "$KIT_TASKS_META_FILE"; else kit_tasks_meta_tsv --active-only --no-dirty; fi; } | \
+  KQ_ROOT="$KIT_ROOT" KQ_CUR="$cur" KQ_DEV="$(develop_branch)" KQ_MAIN="$(main_branch)" KQ_REM="${KIT_REMOTE:-origin}" \
+  perl -CSD -e '
+    use strict; use warnings;
+    use Encode qw(decode_utf8 encode_utf8);
+    sub B { my $s = shift; return utf8::is_utf8($s) ? encode_utf8($s) : $s; }
+    my $root = decode_utf8($ENV{KQ_ROOT} // "");
+    my $cur  = decode_utf8($ENV{KQ_CUR} // "");
+    my $dev  = decode_utf8($ENV{KQ_DEV} // "develop");
+    my $mn   = decode_utf8($ENV{KQ_MAIN} // "main");
+    my $rem  = decode_utf8($ENV{KQ_REM} // "origin");
+
+    sub read_file_utf8 {
+      my ($p) = @_;
+      open my $fh, "<:raw", B($p) or return undef;
+      local $/; my $raw = <$fh>; close $fh;
+      return defined $raw ? decode_utf8($raw) : undef;
+    }
+    sub git_show_utf8 {
+      my ($spec) = @_;
+      my $pid = open my $fh, "-|";
+      return undef unless defined $pid;
+      if ($pid == 0) {
+        open STDERR, ">", "/dev/null";
+        exec("git", "-C", B($root), "show", B($spec)) or exit 127;
+      }
+      binmode($fh, ":raw");
+      local $/; my $raw = <$fh>;
+      close $fh;
+      return ($? == 0 && defined $raw) ? decode_utf8($raw) : undef;
+    }
+    sub blank_md {
+      my ($s) = @_;
+      $s =~ s/\r\n?/\n/g;
+      $s =~ s{<!--(.*?)-->}{"\n" x ($1 =~ tr/\n//)}gse;
+      $s =~ s{^ {0,3}((`{3,})(?=[^`\n]*(?:\n|\z))|(~{3,}))[^\n]*(?:\n|\z)(.*?)(?:^ {0,3}(?(2)\2`*|\3~*)[ \t]*$|\z)}{"\n" x ((($4 // "") =~ tr/\n//) + 1)}gmse;
+      return $s;
+    }
+
+    my %seen;
+    while (my $line = <STDIN>) {
+      chomp $line;
+      next unless length $line;
+      my @c = split /\t/, $line, -1;
+      my ($id, $st, $br, $wt, $rel) = @c[0, 1, 5, 6, 14];
+      next unless defined $id && length $id;
+      next if defined $rel && $rel =~ m{/archive/};
+      next if $seen{$id}++;
+      next if defined $st && ($st eq "done" || $st eq "abandoned");
+
+      my $txt;
+      if ($id eq $cur && -f B("$root/$rel")) {
+        $txt = read_file_utf8("$root/$rel");
+      } elsif (defined $wt && length $wt && -f B("$root/$wt/$rel")) {
+        $txt = read_file_utf8("$root/$wt/$rel");
+      }
+      if (!defined $txt && defined $br && length $br) {
+        $txt = git_show_utf8("$br:$rel") // git_show_utf8("$rem/$br:$rel");
+      }
+      if (!defined $txt && -f B("$root/$rel")) {
+        $txt = read_file_utf8("$root/$rel");
+      }
+      if (!defined $txt) {
+        $txt = git_show_utf8("$dev:$rel") // git_show_utf8("$mn:$rel");
+      }
+      next unless defined $txt && length $txt;
+
+      my $clean = blank_md($txt);
+      my $in_s2 = 0;
+      for my $l (split /\n/, $clean) {
+        if ($l =~ /^## 2\. Clarifications/) { $in_s2 = 1; next; }
+        if ($l =~ /^## /) { $in_s2 = 0; }
+        if ($in_s2 && $l =~ /^\|\s*[0-9]+\s*\|/) {
+          my $t = $l; $t =~ s/\\\|/\x{A6}/g;
+          my @cols = split /\|/, $t, -1;
+          my ($n, $q, $a) = @cols[1, 2, 3];
+          for ($n, $q, $a) { $_ //= ""; s/\x{A6}/|/g; s/^\s+|\s+$//g; }
+          (my $a_ns = $a) =~ s/\s+//g;
+          if ($q ne "" && $a_ns eq "") {
+            print "question\t$id \x{00a7}2 #$n\t" . substr($q, 0, 160) . "\n";
+          }
+        }
+        if ($l =~ /(?:^|[^`A-Za-z])ASSUMPTION:\s*(.*)$/) {
+          my $t = $1; $t =~ s/\s*\|.*$//;
+          print "assumption\t$id\t" . substr($t, 0, 160) . "\n";
+        }
+      }
+    }
+  ' >> "$rows"
 # where the long-lived documents live; the same roots feed the ASSUMPTION scan and the Q&A table scan
 qa_roots=""
 [ -d docs ] && qa_roots="docs"
 [ -d openspec/changes ] && qa_roots="${qa_roots:+$qa_roots }openspec/changes"
-# assumptions in those documents on the current branch — archives and templates are history
+# assumptions in those documents on the current branch — archives and templates are history (1-pass UTF-8 safe)
 if [ -n "$qa_roots" ]; then
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    blank_md < "$f" | F="$f" perl -ne '
-      if (/(?:^|[^`A-Za-z])ASSUMPTION:\s*(.*)$/) {
-        my $t = $1; $t =~ s/\s*\|.*$//;
-        print "assumption\t$ENV{F}:$.\t" . substr($t, 0, 160) . "\n";
-      }' >> "$rows"
-  done < <(grep -rlE --include='*.md' '(^|[^`A-Za-z])ASSUMPTION:' $qa_roots 2>/dev/null | grep -vE '(^|/)(archive|_templates?)/|/_TEMPLATE\.md$' || true)
+  { grep -rlE --include='*.md' '(^|[^`A-Za-z])ASSUMPTION:' $qa_roots 2>/dev/null || true; } \
+    | { grep -vE '(^|/)(archive|_templates?)/|/_TEMPLATE\.md$' || true; } \
+    | perl -CSD -e '
+      use strict; use warnings;
+      use Encode qw(decode_utf8 encode_utf8);
+      while (my $path = <STDIN>) {
+        chomp $path; next unless length $path;
+        open my $fh, "<:raw", encode_utf8($path) or next;
+        my $raw = do { local $/; <$fh> };
+        close $fh;
+        next unless defined $raw;
+        my $s = decode_utf8($raw);
+        $s =~ s/\r\n?/\n/g;
+        $s =~ s{<!--(.*?)-->}{"\n" x ($1 =~ tr/\n//)}gse;
+        $s =~ s{^ {0,3}((`{3,})(?=[^`\n]*(?:\n|\z))|(~{3,}))[^\n]*(?:\n|\z)(.*?)(?:^ {0,3}(?(2)\2`*|\3~*)[ \t]*$|\z)}{"\n" x ((($4 // "") =~ tr/\n//) + 1)}gmse;
+        my $ln = 0;
+        for my $l (split /\n/, $s, -1) {
+          $ln++;
+          if ($l =~ /(?:^|[^`A-Za-z])ASSUMPTION:\s*(.*)$/) {
+            my $t = $1; $t =~ s/\s*\|.*$//;
+            print "assumption\t$path:$ln\t" . substr($t, 0, 160) . "\n";
+          }
+        }
+      }
+    ' >> "$rows"
 fi
 # Q&A tables of the interview documents (docs/ba/BRIEF.md, docs/architecture/SOLUTION.md §0, an OpenSpec proposal …):
 # a row that has a question and no answer yet is owed by a human. Column order differs per template, so the header
@@ -140,11 +222,14 @@ done
 
 n="$(grep -c . "$rows" || true)"
 if [ $json -eq 1 ]; then
-  perl -MJSON::PP -ne 'chomp; my ($k, $w, $t) = split /\t/, $_, 3; push @r, { kind => $k, where => $w, text => $t };
+  perl -CSD -MJSON::PP -ne 'chomp; my ($k, $w, $t) = split /\t/, $_, 3; push @r, { kind => $k, where => $w, text => $t };
     END { print JSON::PP->new->canonical->encode(\@r // []), "\n" }' "$rows"
 fi
 list_md() { # markdown bullets, grouped
   awk -F'\t' '{ k = ($1 == "question") ? "Question" : ($1 == "assumption") ? "Confirm assumption" : "Decide"; printf "- **%s** · %s — %s\n", k, $2, $3 }' "$rows"
+}
+list_plain() {
+  awk -F'\t' '{ k = ($1 == "question") ? "Question" : ($1 == "assumption") ? "Confirm assumption" : "Decide"; printf "  - %s · %s — %s\n", k, $2, $3 }' "$rows"
 }
 if [ $state -eq 1 ]; then
   st_file="$KIT_DIR/memory/STATE.md"; [ -f "$st_file" ] || die "no .agent/memory/STATE.md"
@@ -165,6 +250,6 @@ if [ $state -eq 1 ]; then
   [ $json -eq 1 ] || info "STATE.md: $n open item(s) for the human"
 elif [ $json -eq 0 ]; then
   if [ "$n" -eq 0 ]; then info "nothing is waiting for a human answer"
-  else printf '%s%s item(s) waiting for a human%s\n' "$c_yel" "$n" "$c_off"; list_md | sed 's/\*\*//g; s/^- /  - /'; fi
+  else printf '%s%s item(s) waiting for a human%s\n' "$c_yel" "$n" "$c_off"; list_plain; fi
 fi
 [ $check -eq 0 ] || [ "$n" -eq 0 ]

@@ -16,7 +16,7 @@ staging_branch:              # optional long-lived pre-production branch (e.g. s
 branch_types: feature feat bugfix fix hotfix release support refactor chore docs test ci perf build style revert
 branch_max_len: 60           # <type>/<TASK-NNN>-<kebab-case-description>, checked by CI (kit-ci guard) and pre-push
 gitflow_enforce: block       # block = CI fails on a bad branch name / merge direction · warn = CI only warns
-branch_exempt_regex: ^(dependabot/|renovate/|snyk-|revert-[0-9]+-|gh-readonly-queue/)   # tool-made branches, never checked
+branch_exempt_regex: ^(dependabot/|renovate/|snyk-|revert-[0-9a-f]+(-|$)|gh-readonly-queue/)   # tool-made branches, never checked
 protected_extra: master release/* hotfix/*
 protected_regex: ^(main|master|develop|release/.*|hotfix/.*)$
 push_checkpoints: true       # push task branch to origin on every checkpoint (remote backup)
@@ -48,7 +48,9 @@ compose_override_prod:
 
 # --- Gates ---
 prepush_checks: lint test    # kit-run steps executed by the pre-push hook
+finish_checks:               # kit-run steps executed by kit-task finish (empty = check with testcov when cmd_coverage is set, else check)
 stop_checks: format_check lint test_fast   # Claude Code Stop hook: fast gates on uncommitted code before the agent ends a turn (none = off; empty cmd_test_fast = skipped)
+test_tz: UTC                 # timezone exported as TZ when kit-run executes test, coverage, testcov, or test_fast
 require_project_context: true   # kit-task start refuses feature/fix/… tasks while .agent/context/PROJECT.md has TODO (kit-inception / kit-onboard); docs & chore tasks always start
 questions_per_round: 6          # questions a playbook asks the human in ONE round (.agent/rules/core/questions.md); it always may open further rounds
 require_human_decisions: true   # kit-task verify fails when an ADR the task set to accepted/rejected has no decided_by: (only a human runs kit-adr accept|reject)
@@ -58,7 +60,11 @@ plan_gate: ask                  # Claude Code hook: editing code off a task bran
 require_plan_approval: true     # template-3 feature/fix tasks of size M: the human approves the plan (kit-task plan-ok) before code; kit-task verify fails without it
 checkpoint_max_loc: 500         # Stop hook: more changed code lines than this since the last restore point → checkpoint now (0 = off)
 size_loc_s: 300                 # changed-line budget of a size-S task (template 3); past it the Stop hook stops the agent once per multiple (0 = off)
-size_loc_m: 2000                # … of a size-M task (one vertical slice: DB + logic + API/UI + tests); size L tasks do not start — kit-plan splits them
+size_loc_m: 2000                # … of a size-M task (one vertical slice: DB + logic + API/UI + tests; raise to 3500-4000 for full-stack monorepos); size L tasks do not start — kit-plan splits them
+size_files_m: 60                # max changed code files for a size-M task (0 = no limit)
+require_independent_review: true   # size-M feature/fix tasks reject self-review / 'by agent'-only review entries
+review_shard_loc: 2500          # diffs larger than this LOC (or > 30 files) note/require a sharded fresh-context review lens (0 = off)
+max_manual_test_pct: 20         # max percentage of manual test rows in docs/qa/TASK-NNN.md unless waived by human CONFIRMED: (0 = off)
 size_exclude_regex: (^|/)(vendor|node_modules|dist|build|target)/|\.(lock|csv|tsv|snap|svg|min\.js|min\.css)$|-lock\.json$|(^|/)go\.sum$   # not counted by the size gate (generated / data files)
 size_test_pct: 50               # test files count at this percent of their changed lines (100 = like code, 0 = not counted)
 size_test_regex: (^|/)(tests?|__tests__|specs?|e2e|testdata)/|(^|/)test_[^/]*\.py$|[._-](test|spec)\.[A-Za-z0-9]+$|_test\.go$|(Test|Tests|IT|Spec)\.[A-Za-z]+$   # what a test file is (ERE); files marked linguist-generated in .gitattributes are never counted

@@ -24,11 +24,28 @@ done
 total=$(wc -l < "$idx" | tr -d ' ')
 [ "$total" -gt 0 ] || { info "no diagrams found in ${paths[*]}"; exit 0; }
 
+in_dind=0
+if [ "${GITLAB_CI:-}" = true ] && [[ "${DOCKER_HOST:-}" == tcp://* ]]; then
+  in_dind=1
+fi
+
 mmdc_cmd=""; puml_cmd=""
 if command -v mmdc >/dev/null 2>&1; then mmdc_cmd="mmdc"
-elif command -v docker >/dev/null 2>&1; then mmdc_cmd="docker"; fi
+elif command -v docker >/dev/null 2>&1; then
+  if [ "$in_dind" -eq 1 ]; then
+    warn "GITLAB_CI with DOCKER_HOST=${DOCKER_HOST} (DinD) cannot bind-mount local temp dirs via 'docker run -v' — install native 'mmdc' in the CI image"
+  else
+    mmdc_cmd="docker"
+  fi
+fi
 if command -v plantuml >/dev/null 2>&1; then puml_cmd="plantuml"
-elif command -v docker >/dev/null 2>&1; then puml_cmd="docker"; fi
+elif command -v docker >/dev/null 2>&1; then
+  if [ "$in_dind" -eq 1 ]; then
+    warn "GITLAB_CI with DOCKER_HOST=${DOCKER_HOST} (DinD) cannot bind-mount local temp dirs via 'docker run -v' — install native 'plantuml' in the CI image"
+  else
+    puml_cmd="docker"
+  fi
+fi
 
 render() { # render <src> <svg> → exit status of the renderer (never aborts the script)
   local src="$1" svg="$2" b; b="$(basename "$src")"
@@ -39,7 +56,7 @@ render() { # render <src> <svg> → exit status of the renderer (never aborts th
     *.puml)
       grep -q '@start' "$src" || { { echo '@startuml'; cat "$src"; echo '@enduml'; } > "$src.t" && mv "$src.t" "$src"; }
       if [ "$puml_cmd" = plantuml ]; then plantuml -tsvg -failfast2 "$src"
-      else docker run --rm -v "$work:/data" plantuml/plantuml -tsvg -failfast2 "/data/$b"; fi ;;
+      else docker run --rm -u "$(id -u):$(id -g)" -v "$work:/data" plantuml/plantuml -tsvg -failfast2 "/data/$b"; fi ;;
   esac
 }
 
