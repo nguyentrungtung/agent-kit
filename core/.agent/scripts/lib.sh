@@ -178,8 +178,37 @@ task_view() { # task_view <repo-relative task path> → freshest content: its br
   for b in "$(develop_branch)" "$(main_branch)"; do git cat-file -e "$b:$rel" 2>/dev/null && { git show "$b:$rel"; return; }; done
   return 0
 }
-branch_merged() { # branch_merged <branch> [task-id] → merged into develop/main (local or remote), tagged kit/<id>/merged, or squash-merged commit matching TASK-NNN
-  local br="${1:-}" id="${2:-}" rem dev mn tip="" t targets=() tref since subj
+commit_merges_task() { # commit_merges_task <sha> <id> [branch] [tip] [since] — verify a candidate squash commit actually contains the task's merge evidence
+  local sha="$1" id="$2" br="${3:-}" tip="${4:-}" since="${5:-}"
+  local changed tf="" blob st bbr tip_files f has_non_task=0 overlap=0
+  changed="$(git -c core.quotePath=false diff-tree --no-commit-id --name-only -r -m --first-parent --root "$sha" 2>/dev/null || true)"
+  [ -n "$changed" ] || return 1
+  tf="$(printf '%s\n' "$changed" | grep -E "^\.agent/tasks/(archive/[^/]+/)?${id}(-[^/]+)?\.md$" | head -n1 || true)"
+  [ -n "$tf" ] || return 1
+  blob="$(git show "$sha:$tf" 2>/dev/null || true)"
+  [ -n "$blob" ] || return 1
+  st="$(fmv "$blob" status | tr -d '\r' | sed -E 's/[[:space:]]+$//')"
+  case "$st" in review|done) ;; *) return 1 ;; esac
+  if [ -n "$br" ]; then
+    bbr="$(fmv "$blob" branch | tr -d '\r' | sed -E 's/[[:space:]]+$//')"
+    [ -z "$bbr" ] || [ "$bbr" = "$br" ] || return 1
+  fi
+  if [ -n "$tip" ] && [ -n "$since" ]; then
+    tip_files="$(git -c core.quotePath=false diff --name-only "$since" "$tip" 2>/dev/null || true)"
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      case "$f" in .agent/tasks/*) continue ;; esac
+      has_non_task=1
+      if printf '%s\n' "$changed" | grep -qxF -- "$f"; then
+        overlap=1; break
+      fi
+    done <<< "$tip_files"
+    [ "$has_non_task" -eq 0 ] || [ "$overlap" -eq 1 ] || return 1
+  fi
+  return 0
+}
+branch_merged() { # branch_merged <branch> [task-id] → merged into develop/main (local or remote), tagged kit/<id>/merged, or verified squash-merge commit for TASK-NNN
+  local br="${1:-}" id="${2:-}" rem dev mn tip="" t targets=() tref since sha subj
   [ -n "$id" ] || id="$(printf '%s' "$br" | grep -oE 'TASK-[0-9]+' | head -n1 || true)"
   rem="${KIT_REMOTE:-origin}"; dev="$(develop_branch)"; mn="$(main_branch)"
   if [ -n "$id" ] && git rev-parse -q --verify "refs/tags/kit/$id/merged^{commit}" >/dev/null 2>&1; then
@@ -209,13 +238,13 @@ branch_merged() { # branch_merged <branch> [task-id] → merged into develop/mai
       elif [ -n "$base_tag" ] && git merge-base --is-ancestor "$base_tag" "$tref" 2>/dev/null; then
         since="$base_tag"
       fi
-      while IFS= read -r subj; do
-        [ -n "$subj" ] || continue
+      while IFS="$(printf '\t')" read -r sha subj; do
+        [ -n "$sha" ] && [ -n "$subj" ] || continue
         case "$subj" in Revert\ *|revert\ *) continue ;; esac
         if printf '%s' "$subj" | grep -Eq "(^|[^A-Za-z0-9])${id}([^0-9]|$)"; then
-          return 0
+          commit_merges_task "$sha" "$id" "$br" "$tip" "$since" && return 0
         fi
-      done < <(git log --first-parent --fixed-strings --grep="$id" --format=%s "${since:+$since..}$tref" 2>/dev/null || true)
+      done < <(git log --first-parent --fixed-strings --grep="$id" --format='%H	%s' "${since:+$since..}$tref" 2>/dev/null || true)
     done
   fi
   return 1
@@ -350,7 +379,7 @@ kit_tasks_meta_tsv() {
     }
 
     # Discover task files in task_names_all order: active disk, archive disk, local branches
-    my (%seen_base, @rels);
+    my (%seen_base, @rels, %found_br);
     if (opendir my $dh, B($tasks_dir)) {
       for my $raw_e (sort readdir $dh) {
         my $e = decode_utf8($raw_e);
@@ -375,12 +404,17 @@ kit_tasks_meta_tsv() {
       }
     }
     for my $br (sort keys %local_sha) {
+      my $oid_bytes = 20;
+      if (defined $local_sha{$br} && length($local_sha{$br}) >= 40 && length($local_sha{$br}) % 2 == 0) {
+        $oid_bytes = int(length($local_sha{$br}) / 2);
+      }
       my ($t, $b) = cat_batch("refs/heads/$br:.agent/tasks");
       next unless defined $t && $t eq "tree";
-      while ($b =~ /\G[0-7]+ ([^\0]+)\0(.{20})/sg) {
+      while ($b =~ /\G[0-7]+ ([^\0]+)\0(.{$oid_bytes})/sg) {
         my $entry = decode_utf8($1);
         next unless $entry =~ /^TASK-[0-9]+[^\/]*\.md$/;
         next if $seen_base{$entry}++;
+        $found_br{".agent/tasks/$entry"} = "refs/heads/$br";
         push @rels, ".agent/tasks/$entry";
       }
     }
@@ -417,6 +451,39 @@ kit_tasks_meta_tsv() {
       $squash_cache{$tref} = \@rows;
       return $squash_cache{$tref};
     }
+    sub commit_merges_task {
+      my ($sha, $id, $br, $tip, $since) = @_;
+      my @changed = run_git_lines($root, "-c", "core.quotePath=false", "diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", "--root", $sha);
+      return 0 unless @changed;
+      my ($tf) = grep { m{^\.agent/tasks/(?:archive/[^/]+/)?\Q$id\E(?:-[^/]+)?\.md$} } @changed;
+      return 0 unless defined $tf;
+      my ($ct, $cb) = cat_batch("$sha:$tf");
+      return 0 unless defined $ct && $ct eq "blob";
+      my $txt = decode_utf8($cb);
+      my ($st, $bbr) = ("", "");
+      my ($in_fm, $nl) = (0, 0);
+      for my $l (split /\r?\n/, $txt) {
+        $nl++;
+        if ($nl == 1 && $l =~ /^---\s*$/) { $in_fm = 1; next; }
+        last if $in_fm && $l =~ /^---\s*$/;
+        last if !$in_fm && $nl > 35;
+        if ($l =~ /^status:[ \t]*(.*)$/) { $st = clean_val($1); }
+        elsif ($l =~ /^branch:[ \t]*(.*)$/) { $bbr = clean_val($1); }
+      }
+      return 0 unless $st eq "review" || $st eq "done";
+      return 0 if $br ne "" && $bbr ne "" && $bbr ne $br;
+      if ($tip ne "" && $since ne "") {
+        my %ch = map { $_ => 1 } @changed;
+        my ($has_non_task, $overlap) = (0, 0);
+        for my $f (run_git_lines($root, "-c", "core.quotePath=false", "diff", "--name-only", $since, $tip)) {
+          next if $f eq "" || $f =~ m{^\.agent/tasks/};
+          $has_non_task = 1;
+          if ($ch{$f}) { $overlap = 1; last; }
+        }
+        return 0 if $has_non_task && !$overlap;
+      }
+      return 1;
+    }
     sub is_merged_fast {
       my ($br, $id) = @_;
       return 1 if $id ne "" && exists $merged_tag{$id};
@@ -446,7 +513,8 @@ kit_tasks_meta_tsv() {
             $since = $btag;
           }
           for my $h (@hits) {
-            return 1 if $since eq "" || !is_ancestor($h->[0], $since);
+            next if $since ne "" && is_ancestor($h->[0], $since);
+            return 1 if commit_merges_task($h->[0], $id, $br, $tip, $since);
           }
         }
       }
@@ -482,6 +550,10 @@ kit_tasks_meta_tsv() {
             my ($t, $b) = cat_batch("refs/heads/$tb:$rel");
             if (defined $t && $t eq "blob") { $raw = $b; last; }
           }
+        }
+        if (!defined $raw && exists $found_br{$rel}) {
+          my ($t, $b) = cat_batch("$found_br{$rel}:$rel");
+          $raw = $b if defined $t && $t eq "blob";
         }
       }
       next unless defined $raw && length $raw;

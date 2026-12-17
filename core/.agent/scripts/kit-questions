@@ -64,6 +64,43 @@ cur="$(task_from_branch)"
       return $s;
     }
 
+    sub split_md_cells {
+      my ($line) = @_;
+      my @cells = ("");
+      my $i = 0;
+      my $len = length($line);
+      while ($i < $len) {
+        my $ch = substr($line, $i, 1);
+        if ($ch eq "\\" && $i + 1 < $len && substr($line, $i + 1, 1) eq "|") {
+          $cells[-1] .= "|";
+          $i += 2;
+        } elsif ($ch eq "|") {
+          push @cells, "";
+          $i++;
+        } else {
+          $cells[-1] .= $ch;
+          $i++;
+        }
+      }
+      return @cells;
+    }
+    sub fm_status {
+      my ($txt) = @_;
+      my ($in_fm, $nl) = (0, 0);
+      for my $fl (split /\r?\n/, $txt) {
+        $nl++;
+        if ($nl == 1 && $fl =~ /^---\s*$/) { $in_fm = 1; next; }
+        last if $in_fm && $fl =~ /^---\s*$/;
+        last if !$in_fm && $nl > 35;
+        if ($fl =~ /^status:[ \t]*(.*)$/) {
+          (my $v = $1) =~ s/[\r\t\n]+/ /g;
+          $v =~ s/\s+$//;
+          return $v if length $v;
+        }
+      }
+      return "todo";
+    }
+
     my %seen;
     while (my $line = <STDIN>) {
       chomp $line;
@@ -73,13 +110,17 @@ cur="$(task_from_branch)"
       next unless defined $id && length $id;
       next if defined $rel && $rel =~ m{/archive/};
       next if $seen{$id}++;
-      next if defined $st && ($st eq "done" || $st eq "abandoned");
 
-      my $txt;
+      my ($txt, $from_local) = (undef, 0);
       if ($id eq $cur && -f B("$root/$rel")) {
         $txt = read_file_utf8("$root/$rel");
+        $from_local = 1 if defined $txt;
       } elsif (defined $wt && length $wt && -f B("$root/$wt/$rel")) {
         $txt = read_file_utf8("$root/$wt/$rel");
+        $from_local = 1 if defined $txt;
+      }
+      if (!$from_local) {
+        next if defined $st && ($st eq "done" || $st eq "abandoned");
       }
       if (!defined $txt && defined $br && length $br) {
         $txt = git_show_utf8("$br:$rel") // git_show_utf8("$rem/$br:$rel");
@@ -92,16 +133,19 @@ cur="$(task_from_branch)"
       }
       next unless defined $txt && length $txt;
 
+      my $eff_st = fm_status($txt);
+      $eff_st = "done" if $eff_st eq "review" && defined $st && $st eq "done";
+      next if $eff_st eq "done" || $eff_st eq "abandoned";
+
       my $clean = blank_md($txt);
       my $in_s2 = 0;
       for my $l (split /\n/, $clean) {
         if ($l =~ /^## 2\. Clarifications/) { $in_s2 = 1; next; }
         if ($l =~ /^## /) { $in_s2 = 0; }
         if ($in_s2 && $l =~ /^\|\s*[0-9]+\s*\|/) {
-          my $t = $l; $t =~ s/\\\|/\x{A6}/g;
-          my @cols = split /\|/, $t, -1;
+          my @cols = split_md_cells($l);
           my ($n, $q, $a) = @cols[1, 2, 3];
-          for ($n, $q, $a) { $_ //= ""; s/\x{A6}/|/g; s/^\s+|\s+$//g; }
+          for ($n, $q, $a) { $_ //= ""; s/^\s+|\s+$//g; }
           (my $a_ns = $a) =~ s/\s+//g;
           if ($q ne "" && $a_ns eq "") {
             print "question\t$id \x{00a7}2 #$n\t" . substr($q, 0, 160) . "\n";
@@ -188,9 +232,14 @@ if [ -n "$qa_roots" ]; then
           }
           if ($line !~ /^\s*\|/) { ($qi, $ai, $ni) = (undef) x 3; $state = "out"; $ri = 0; next }
           next if $is_sep->($line);
-          my $t = $line; $t =~ s/\\\|/\x{1f}/g;        # an escaped pipe is data, not a column boundary
-          my @c = split /\|/, $t, -1;
-          for (@c) { s/\x{1f}/|/g; s/^\s+|\s+$//g }
+          my @c = ("");
+          for (my $ci = 0; $ci < length($line); $ci++) {
+            my $ch = substr($line, $ci, 1);
+            if ($ch eq "\\" && $ci + 1 < length($line) && substr($line, $ci + 1, 1) eq "|") { $c[-1] .= "|"; $ci++; }
+            elsif ($ch eq "|") { push @c, ""; }
+            else { $c[-1] .= $ch; }
+          }
+          for (@c) { s/^\s+|\s+$//g }
           if ($state eq "out") {           # ONLY the first row of a table is its header: a later data row that
             $state = "skip";               # happens to read "Question | Answer" must not become one
             for my $i (1 .. $#c) {

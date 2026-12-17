@@ -75,7 +75,12 @@ while IFS="$(printf '\t')" read -r file where; do
   fi
 done < "$idx"
 
-[ $skipped -gt 0 ] && warn "$skipped diagram(s) not checked — install mermaid-cli (npm i -g @mermaid-js/mermaid-cli) / plantuml, or Docker"
 [ $fail -eq 0 ] || die "$fail of $total diagram(s) failed to render"
+if [ $skipped -gt 0 ]; then
+  if [ "$mode" = export ]; then
+    die "$skipped of $total diagram(s) could not be exported — required renderer unavailable (install mermaid-cli / plantuml, or Docker outside DinD)"
+  fi
+  warn "$skipped diagram(s) not checked — install mermaid-cli (npm i -g @mermaid-js/mermaid-cli) / plantuml, or Docker"
+fi
 info "$ok of $total diagram(s) render OK"
 [ "$mode" = export ] && info "SVGs written to $out" || true

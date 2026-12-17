@@ -16,8 +16,12 @@ if [ "$EVENT" = pr ] && { [ -n "$BASE_REF" ] || [ -n "${CI_MERGE_REQUEST_DIFF_BA
     if command -v oasdiff >/dev/null 2>&1; then
       oasdiff breaking "$base" docs/api/openapi.yaml --fail-on ERR
     elif [ "${GITLAB_CI:-}" = true ] && [[ "${DOCKER_HOST:-}" == tcp://* ]]; then
-      ci_warn "oasdiff binary not installed and docker run -v mounts empty dirs under GitLab DinD — install oasdiff or use .kit-quality-api"
-      if [ "${KIT_CI_STRICT_OASDIFF:-0}" = 1 ]; then rm -f "$base"; return 1; fi
+      if [ "${KIT_CI_STRICT_OASDIFF:-1}" = 0 ]; then
+        ci_warn "oasdiff binary not installed and docker run -v mounts empty dirs under GitLab DinD — install oasdiff or use .kit-quality-api"
+      else
+        ci_error "oasdiff binary not installed and docker run -v mounts empty dirs under GitLab DinD — install native oasdiff or use .kit-quality-api (set KIT_CI_STRICT_OASDIFF=0 only to temporarily waive)"
+        rm -f "$base"; return 1
+      fi
     elif command -v docker >/dev/null 2>&1; then
       docker run --rm -v "$(dirname "$base"):/base" -v "$PWD/docs/api:/head" tufin/oasdiff:v1.11.1 breaking "/base/$(basename "$base")" /head/openapi.yaml --fail-on ERR
     else

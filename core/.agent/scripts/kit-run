@@ -14,7 +14,7 @@ usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 component=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --component|-c) [ $# -ge 2 ] || die "--component requires a component name"; component="$2"; shift 2 ;;
+    --component|-c) [ $# -ge 2 ] && [ -n "$2" ] || die "--component requires a component name"; component="$2"; shift 2 ;;
     --component=*) component="${1#--component=}"; [ -n "$component" ] || die "--component requires a component name"; shift ;;
     -h|--help) usage ;;
     --) shift; break ;;
@@ -24,33 +24,65 @@ while [ $# -gt 0 ]; do
 done
 [ $# -ge 1 ] || usage
 
+norm_comp_path() {
+  local p="${1#./}"
+  p="${p%/}"
+  [ -n "$p" ] || p="."
+  printf '%s' "$p"
+}
+
 comp_path="$component"
+comp_resolved=0
 comp_slug="$(printf '%s' "$component" | tr '/.-' '___')"
+comp_path_slug="$comp_slug"
 if [ -n "$component" ]; then
+  _norm_comp="$(norm_comp_path "$component")"
   _comps="$(cfg components '')"
   if [ -n "$_comps" ]; then
-    _matched=""
+    _exact=""
+    _bmatches=()
     for _tok in $_comps; do
-      _cp="${_tok%%=*}"
-      if [ "$_cp" = "$component" ] || [ "$(basename "$_cp")" = "$component" ]; then
-        _matched="$_cp"; break
+      _cp="$(norm_comp_path "${_tok%%=*}")"
+      if [ "$_cp" = "$_norm_comp" ]; then
+        _exact="$_cp"; break
+      fi
+      if [ "$(basename "$_cp")" = "$_norm_comp" ]; then
+        _bmatches+=("$_cp")
       fi
     done
-    if [ -n "$_matched" ]; then
-      comp_path="$_matched"
+    if [ -n "$_exact" ]; then
+      comp_path="$_exact"
+      comp_resolved=1
+    elif [ ${#_bmatches[@]} -eq 1 ]; then
+      comp_path="${_bmatches[0]}"
+      comp_resolved=1
+    elif [ ${#_bmatches[@]} -gt 1 ]; then
+      die "ambiguous component '$component' matches: ${_bmatches[*]} — pass the full component path"
     elif ! grep -Eq "^cmd_[a-z0-9_]+_(${component}|${comp_slug}):" "$KIT_CFG" 2>/dev/null; then
       die "unknown component '$component' (declared in .agent/project.yaml: $_comps)"
     fi
+  else
+    comp_path="$_norm_comp"
   fi
+  comp_path_slug="$(printf '%s' "$comp_path" | tr '/.-' '___')"
 fi
 
-extract_component_cmd() { # extract_component_cmd <cmd> <comp_path> <comp_alias>
-  RAW_CMD="$1" COMP_PATH="$2" COMP_ALIAS="$3" perl -e '
+extract_component_cmd() { # extract_component_cmd <cmd> <comp_path> <comp_resolved>
+  local out rc=0
+  out="$(RAW_CMD="$1" COMP_PATH="$2" COMP_RESOLVED="${3:-0}" perl -e '
     use strict; use warnings;
     my $s = $ENV{RAW_CMD} // "";
     my $cp = $ENV{COMP_PATH} // "";
-    my $ca = $ENV{COMP_ALIAS} // "";
-    my (@segs, $buf, $depth, $sq, $dq, $esc) = ((), "", 0, 0, 0, 0);
+    my $resolved = $ENV{COMP_RESOLVED} ? 1 : 0;
+    sub norm_dir {
+      my ($d) = @_;
+      $d =~ s{^\./}{};
+      $d =~ s{/$}{};
+      return length($d) ? $d : ".";
+    }
+    my $ncp = norm_dir($cp);
+    my @segs;
+    my ($buf, $depth, $sq, $dq, $esc) = ("", 0, 0, 0, 0);
     my $len = length($s);
     for (my $i = 0; $i < $len; $i++) {
       my $ch = substr($s, $i, 1);
@@ -73,26 +105,35 @@ extract_component_cmd() { # extract_component_cmd <cmd> <comp_path> <comp_alias>
     }
     $buf =~ s/^\s+|\s+$//g;
     push @segs, $buf if length $buf;
-    my ($any_cd, @kept) = (0);
+    my (@exact, @base_kept, %base_dirs);
     for my $seg (@segs) {
+      my $dir = ".";
       if ($seg =~ /^\(\s*(?:(?:if\b[^;]+;\s*then\s+)|(?:(?:\[[^\]]+\]|test\s+[^&;]+)\s*&&\s*))*cd\s+(?:"([^"]+)"|\x27([^\x27]+)\x27|([^\s;&|)]+))\s*&&/) {
-        $any_cd = 1;
-        my $dir = $1 // $2 // $3;
-        $dir =~ s{/$}{};
-        (my $ncp = $cp) =~ s{/$}{};
-        (my $nca = $ca) =~ s{/$}{};
+        $dir = norm_dir($1 // $2 // $3);
+      }
+      if ($dir eq $ncp) {
+        push @exact, $seg;
+      } elsif (!$resolved && $ncp ne ".") {
         (my $base = $dir) =~ s{.*/}{};
-        if ($dir eq $ncp || $dir eq $nca || ($nca ne "" && $base eq $nca)) {
-          push @kept, $seg;
+        if ($base eq $ncp) {
+          $base_dirs{$dir} = 1;
+          push @base_kept, $seg;
         }
       }
     }
-    if ($any_cd) {
-      print join(" && ", @kept);
-    } elsif ($cp eq ".") {
-      print $s;
+    if (@exact) {
+      print join(" && ", @exact);
+    } elsif (!$resolved && @base_kept) {
+      my @dirs = sort keys %base_dirs;
+      if (@dirs > 1) {
+        print STDERR "ambiguous component \x27$cp\x27 matches: " . join(", ", @dirs) . " — pass the full component path\n";
+        exit 2;
+      }
+      print join(" && ", @base_kept);
     }
-  '
+  ')" || rc=$?
+  [ $rc -eq 0 ] || die "cannot select component '$component'"
+  printf '%s' "$out"
 }
 
 resolve_cmd() { # resolve_cmd <step>
@@ -100,6 +141,8 @@ resolve_cmd() { # resolve_cmd <step>
   if [ -n "$component" ]; then
     c="$(cfg "cmd_${step}_${component}")"
     [ -n "$c" ] || [ "$comp_slug" = "$component" ] || c="$(cfg "cmd_${step}_${comp_slug}")"
+    [ -n "$c" ] || [ "$comp_path" = "$component" ] || c="$(cfg "cmd_${step}_${comp_path}")"
+    [ -n "$c" ] || [ "$comp_path_slug" = "$comp_slug" ] || c="$(cfg "cmd_${step}_${comp_path_slug}")"
     if [ -n "$c" ]; then printf '%s' "$c"; return 0; fi
   fi
   if [ "$step" = secrets ]; then
@@ -109,7 +152,7 @@ resolve_cmd() { # resolve_cmd <step>
   else
     raw="$(cfg "cmd_$step")"
     if [ -n "$component" ] && [ -n "$raw" ]; then
-      extract_component_cmd "$raw" "$comp_path" "$component"
+      extract_component_cmd "$raw" "$comp_path" "$comp_resolved"
     else
       printf '%s' "$raw"
     fi

@@ -13,43 +13,169 @@ usage() {
   sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
 }
 
-# Validate that a Postgres connection URI / conninfo targets localhost ONLY.
+# Validate that a Postgres connection URI / conninfo (and any libpq env defaults it relies on) targets localhost ONLY.
 validate_local_url() {
-  local url="$1" hosts=() h
-  if printf '%s' "$url" | grep -qE '^[a-zA-Z][a-zA-Z0-9+.-]*://'; then
-    # Extract authority after scheme:// and before / or ?
-    local rest auth hostport
-    rest="${url#*://}"
-    auth="${rest%%[/?]*}"
-    # Strip optional userinfo@
-    hostport="${auth##*@}"
-    if [[ "$hostport" == \[*\]:* ]]; then
-      hosts+=("${hostport%%]:*}]")
-    elif [[ "$hostport" == \[*\] ]]; then
-      hosts+=("$hostport")
-    else
-      hosts+=("${hostport%%:*}")
-    fi
-    # Check ALL ?host=... and ?hostaddr=... query params (libpq overrides authority with either)
-    if [[ "$url" == *\?* ]]; then
-      while IFS= read -r h; do
-        [ -n "$h" ] && hosts+=("$h")
-      done < <(printf '%s\n' "${url#*\?}" | tr '&' '\n' | sed -nE 's/^(host|hostaddr)=//p')
-    fi
-  else
-    # Key=value libpq conninfo string — check all host= and hostaddr= occurrences
-    while IFS= read -r h; do
-      [ -n "$h" ] && hosts+=("$h")
-    done < <(printf '%s' "$url" | perl -ne 'while (/\b(?:host|hostaddr)\s*=\s*(?:\x27([^\x27]*)\x27|"([^"]*)"|(\S+))/g) { print(($1 // $2 // $3) . "\n") }' 2>/dev/null || true)
-  fi
-  [ ${#hosts[@]} -gt 0 ] || return 0
-  for h in "${hosts[@]}"; do
-    h="$(printf '%s' "$h" | tr '[:upper:]' '[:lower:]')"
-    case "$h" in
-      ""|localhost|127.0.0.1|"::1"|"[::1]"|/var/run/*|/tmp/*) ;;
-      *) die "refusing non-local database host '$h' — kit-db is restricted to local dev databases (localhost/127.0.0.1/::1)" ;;
-    esac
-  done
+  local url="$1" err
+  err="$(URL="$url" perl -e '
+    use strict;
+    use warnings;
+    my $url = $ENV{URL} // "";
+    my $dec = sub {
+      my $s = shift // "";
+      $s =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge;
+      return $s;
+    };
+    my (@hosts, $uses_default_host, $has_explicit_host, $has_explicit_hostaddr);
+    $uses_default_host = 0;
+    $has_explicit_host = 0;
+    $has_explicit_hostaddr = 0;
+
+    if ($url =~ /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//) {
+      my $rest = $url;
+      $rest =~ s/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\///;
+      $rest =~ s/#.*$//;
+      my ($before_q, $qs) = split(/\?/, $rest, 2);
+      $before_q //= "";
+      $qs //= "";
+      my ($auth) = split(/\//, $before_q, 2);
+      $auth //= "";
+      # Strip optional userinfo@
+      $auth =~ s/^.*@//;
+
+      if ($auth eq "") {
+        $uses_default_host = 1;
+      } else {
+        # Validate every comma-separated libpq host in the URI authority, not only the first
+        for my $entry (split(/,/, $auth, -1)) {
+          my $e = $dec->($entry);
+          my $h;
+          if ($e =~ /^(\[[^\]]*\])(?::\d*)?$/) {
+            $h = $1;
+          } elsif ($e =~ /^([^:]*)(?::\d*)?$/) {
+            $h = $1;
+          } else {
+            $h = $e;
+          }
+          if ($h eq "") {
+            $uses_default_host = 1;
+          } else {
+            $has_explicit_host = 1;
+            push @hosts, $h;
+          }
+        }
+      }
+
+      # Check ALL ?host=, ?hostaddr=, ?service=, and ?servicefile= query params
+      if ($qs ne "") {
+        for my $pair (split(/&/, $qs)) {
+          next if $pair eq "";
+          my ($k, $v) = split(/=/, $pair, 2);
+          $k = lc($dec->($k // ""));
+          $v = $dec->($v // "");
+          if ($k eq "service" || $k eq "servicefile") {
+            print "refusing pg_service parameter \x27$k\x27 — specify an explicit local host instead";
+            exit 0;
+          } elsif ($k eq "host") {
+            $has_explicit_host = 1;
+            if ($v eq "") {
+              $uses_default_host = 1;
+            } else {
+              for my $part (split(/,/, $v, -1)) {
+                if ($part eq "") { $uses_default_host = 1 } else { push @hosts, $part }
+              }
+            }
+          } elsif ($k eq "hostaddr") {
+            $has_explicit_hostaddr = 1;
+            for my $part (split(/,/, $v, -1)) {
+              push @hosts, $part if $part ne "";
+            }
+          }
+        }
+      }
+    } else {
+      # Key=value libpq conninfo string — check all host=, hostaddr=, service=, servicefile= occurrences
+      my ($i, $n) = (0, length($url));
+      while ($i < $n) {
+        $i++ while $i < $n && substr($url, $i, 1) =~ /\s/;
+        last if $i >= $n;
+        my $rest = substr($url, $i);
+        if ($rest !~ /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*/) {
+          $i++;
+          next;
+        }
+        my $k = lc($1);
+        $i += $+[0];
+        my $v = "";
+        if ($i < $n && substr($url, $i, 1) eq "\x27") {
+          $i++;
+          while ($i < $n) {
+            my $ch = substr($url, $i, 1);
+            if ($ch eq "\\" && $i + 1 < $n) { $v .= substr($url, $i + 1, 1); $i += 2; next }
+            if ($ch eq "\x27") { $i++; last }
+            $v .= $ch; $i++;
+          }
+        } elsif ($i < $n && substr($url, $i, 1) eq "\"") {
+          $i++;
+          while ($i < $n) {
+            my $ch = substr($url, $i, 1);
+            if ($ch eq "\\" && $i + 1 < $n) { $v .= substr($url, $i + 1, 1); $i += 2; next }
+            if ($ch eq "\"") { $i++; last }
+            $v .= $ch; $i++;
+          }
+        } else {
+          while ($i < $n && substr($url, $i, 1) !~ /\s/) {
+            $v .= substr($url, $i, 1); $i++;
+          }
+        }
+        if ($k eq "service" || $k eq "servicefile") {
+          print "refusing pg_service parameter \x27$k\x27 — specify an explicit local host instead";
+          exit 0;
+        } elsif ($k eq "host") {
+          $has_explicit_host = 1;
+          if ($v eq "") {
+            $uses_default_host = 1;
+          } else {
+            for my $part (split(/,/, $v, -1)) {
+              if ($part eq "") { $uses_default_host = 1 } else { push @hosts, $part }
+            }
+          }
+        } elsif ($k eq "hostaddr") {
+          $has_explicit_hostaddr = 1;
+          for my $part (split(/,/, $v, -1)) {
+            push @hosts, $part if $part ne "";
+          }
+        }
+      }
+      $uses_default_host = 1 if !$has_explicit_host && !$has_explicit_hostaddr;
+    }
+
+    # Check libpq environment defaults that could redirect connections off localhost
+    if ((defined $ENV{PGSERVICE} && $ENV{PGSERVICE} ne "") || (defined $ENV{PGSERVICEFILE} && $ENV{PGSERVICEFILE} ne "")) {
+      print "refusing PGSERVICE/PGSERVICEFILE environment setting — kit-db requires an explicit local host";
+      exit 0;
+    }
+    if (!$has_explicit_hostaddr && defined $ENV{PGHOSTADDR} && $ENV{PGHOSTADDR} ne "") {
+      for my $part (split(/,/, $ENV{PGHOSTADDR}, -1)) {
+        push @hosts, $part if $part ne "";
+      }
+    }
+    if ($uses_default_host && defined $ENV{PGHOST} && $ENV{PGHOST} ne "") {
+      for my $part (split(/,/, $ENV{PGHOST}, -1)) {
+        push @hosts, $part if $part ne "";
+      }
+    }
+
+    for my $h (@hosts) {
+      my $lh = lc($h);
+      if ($lh eq "localhost" || $lh eq "127.0.0.1" || $lh eq "::1" || $lh eq "[::1]"
+          || ($lh =~ m{^/(?:var/run|tmp)/} && $lh !~ m{(?:^|/)\.\.(?:/|$)})) {
+        next;
+      }
+      print "refusing non-local database host \x27$lh\x27 — kit-db is restricted to local dev databases (localhost/127.0.0.1/::1)";
+      exit 0;
+    }
+  ')"
+  [ -z "$err" ] || die "$err"
 }
 
 # Validate a strict read-only single SELECT/WITH/VALUES/TABLE query (rejects DDL/DML/multi-statement/locking).
@@ -58,7 +184,11 @@ validate_readonly_sql() {
   [ -n "$(printf '%s' "$sql" | tr -d '[:space:]')" ] || die "SQL query cannot be empty"
   reason="$(SQL="$sql" perl -e '
     my $s = $ENV{SQL};
-    # Strip /* ... */ block comments and -- ... line comments (outside single-quoted strings) and replace string literals
+    my $admin_fn_re = qr/^(?:pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|lo_import|lo_export|dblink[a-z0-9_]*|set_config)$/i;
+    # PostgreSQL-aware lexical scanner: recognize -- line comments, nested /* ... */ block comments, and ;
+    # only outside single-quoted strings, E'\''...'\'' escape strings, dollar-quoted strings, and double-quoted identifiers.
+    # Replace quoted identifiers with a neutral token so aliases like "update"/"comment" are not treated as SQL commands
+    # (while preserving quoted admin/IO function names so calls like "pg_read_file"(...) stay blocked).
     my ($clean, $i, $n) = ("", 0, length($s));
     while ($i < $n) {
       my $c = substr($s, $i, 1);
@@ -76,16 +206,55 @@ validate_readonly_sql() {
           elsif ($p eq "*/") { $depth--; $i += 2 }
           else { $i++ }
         }
+        if ($depth > 0) { print "unterminated block comment"; exit 0 }
         $clean .= " ";
-      } elsif ($c eq "\x27") {
-        $i++;
+      } elsif (($c eq "E" || $c eq "e") && $i + 1 < $n && substr($s, $i + 1, 1) eq "\x27"
+               && ($i == 0 || substr($s, $i - 1, 1) !~ /[A-Za-z0-9_\$]/)) {
+        $i += 2;
+        my $closed = 0;
         while ($i < $n) {
-          if (substr($s, $i, 2) eq "\x27\x27") { $i += 2; next }
-          if (substr($s, $i, 1) eq "\x27") { $i++; last }
+          my $ch = substr($s, $i, 1);
+          if ($ch eq "\\") {
+            last if $i + 1 >= $n;
+            $i += 2;
+            next;
+          }
+          if ($ch eq "\x27") {
+            if ($i + 1 < $n && substr($s, $i + 1, 1) eq "\x27") { $i += 2; next }
+            $i++;
+            $closed = 1;
+            last;
+          }
           $i++;
         }
+        if (!$closed) { print "unterminated escape string literal"; exit 0 }
         $clean .= " \x27\x27 ";
-      } elsif ($c eq "\$" && substr($s, $i) =~ /^(\$[A-Za-z_0-9]*\$)/) {
+      } elsif ($c eq "\x27") {
+        $i++;
+        my $closed = 0;
+        while ($i < $n) {
+          if (substr($s, $i, 2) eq "\x27\x27") { $i += 2; next }
+          if (substr($s, $i, 1) eq "\x27") { $i++; $closed = 1; last }
+          $i++;
+        }
+        if (!$closed) { print "unterminated string literal"; exit 0 }
+        $clean .= " \x27\x27 ";
+      } elsif ($c eq "\"") {
+        $i++;
+        my ($ident, $closed) = ("", 0);
+        while ($i < $n) {
+          if (substr($s, $i, 2) eq "\"\"") { $ident .= "\""; $i += 2; next }
+          if (substr($s, $i, 1) eq "\"") { $i++; $closed = 1; last }
+          $ident .= substr($s, $i, 1);
+          $i++;
+        }
+        if (!$closed) { print "unterminated quoted identifier"; exit 0 }
+        if ($ident =~ $admin_fn_re) {
+          $clean .= " $ident ";
+        } else {
+          $clean .= " _ident_ ";
+        }
+      } elsif ($c eq "\$" && substr($s, $i) =~ /^(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)/) {
         my $tag = $1;
         $i += length($tag);
         my $end = index($s, $tag, $i);

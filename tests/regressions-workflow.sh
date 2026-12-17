@@ -117,6 +117,26 @@ check "kit-questions --json outputs valid UTF-8 JSON with all 4 items" \
   "printf '%s' \"\$q_json\" | jq -e 'length == 4' >/dev/null && printf '%s' \"\$q_json\" | grep -q 'Câu hỏi một'"
 check "kit-questions --state writes valid UTF-8 into STATE.md" \
   "[ $q_st -eq 0 ] && grep -q 'Câu hỏi hai' \"\$Q/.agent/memory/STATE.md\""
+# CodeRabbit kit-questions L101-104 (literal ¦ + escaped \| in same cell) and L76 (local status before emitting)
+python3 - "$QF" <<'PYQ2'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+s = s.replace("|---|---|---|---|\n", "|---|---|---|---|\n| 1 | A ¦ B and C \\| D |  |  |\n", 1)
+p.write_text(s)
+PYQ2
+(cd "$Q" && git add -A && git -c core.hooksPath=/dev/null commit -qm "chore: add pipe question" --no-verify)
+q_pipe="$(cd "$Q" && .agent/scripts/kit-questions 2>&1)"
+check "kit-questions preserves literal ¦ while unescaping \\| in §2 table cells" \
+  "printf '%s' \"\$q_pipe\" | grep -qF 'A ¦ B and C | D'"
+# Edit locally from in-progress to done without committing: kit-questions & kit-context must both omit it
+perl -pi -e 's/^status:.*/status: done/' "$QF"
+q_done="$(cd "$Q" && .agent/scripts/kit-questions 2>&1)"
+ctx_done="$(cd "$Q" && .agent/scripts/kit-context --brief 2>&1)"
+ctx_done_wait="$(printf '%s\n' "$ctx_done" | awk '/^### WAITING FOR THE HUMAN/{p=1; next} /^### /{p=0} p')"
+ctx_done_open="$(printf '%s\n' "$ctx_done" | awk '/^### OPEN TASKS/{p=1; next} /^### /{p=0} p')"
+check "kit-questions and kit-context honor working-tree status: done for local task edits" \
+  "! printf '%s' \"\$q_done\" | grep -q 'TASK-001' && ! printf '%s' \"\$ctx_done_wait\" | grep -q 'TASK-001' && ! printf '%s' \"\$ctx_done_open\" | grep -q 'TASK-001'"
 
 # ==============================================================================
 printf '\n== 2. 1-pass Perl perf (85 tasks: kit-board, kit-questions, kit-context --brief)\n'
@@ -145,6 +165,22 @@ check "kit-board --json scans 85 tasks accurately in <5s (actual: ${dt_b}s)" \
   "[ $dt_b -lt 5 ] && printf '%s' \"\$b_json\" | jq -e '(.tasks | length) == 85' >/dev/null"
 check "kit-context --brief runs on 85 tasks in <5s (actual: ${dt_c}s)" \
   "[ $dt_c -lt 5 ] && printf '%s' \"\$ctx_out\" | grep -q 'TASK-076'"
+# CodeRabbit lib.sh L380: SHA-256 repository tree discovery reads 32-byte OIDs and finds all branch tasks
+S256="$WORK/sha256-repo"; fresh "$S256"
+if (cd "$S256" && git init -q --object-format=sha256 -b main 2>/dev/null); then
+  mkdir -p "$S256/.agent/scripts" "$S256/.agent/tasks"
+  cp "$ROOT"/core/.agent/scripts/{lib.sh,lib-audit.sh,kit-board} "$S256/.agent/scripts/"
+  printf 'name: s256\nmain_branch: main\ndevelop_branch: develop\n' > "$S256/.agent/project.yaml"
+  (cd "$S256" && git add -A && git -c core.hooksPath=/dev/null commit -qm "init" --no-verify \
+    && git checkout -q -b develop \
+    && printf -- '---\nid: TASK-001\ntitle: First SHA256\nstatus: in-progress\ntype: feature\npriority: P2\nbranch:\n---\n' > .agent/tasks/TASK-001-first.md \
+    && printf -- '---\nid: TASK-002\ntitle: Second SHA256\nstatus: todo\ntype: feature\npriority: P2\nbranch:\n---\n' > .agent/tasks/TASK-002-second.md \
+    && git add -A && git -c core.hooksPath=/dev/null commit -qm "add two tasks" --no-verify \
+    && git checkout -q main)
+  s256_json="$(cd "$S256" && .agent/scripts/kit-board --json)"
+  check "kit_tasks_meta_tsv discovers multiple branch-only tasks in a SHA-256 git repository" \
+    "printf '%s' \"\$s256_json\" | jq -e '(.tasks | length) == 2 and ([.tasks[].id] | sort == [\"TASK-001\", \"TASK-002\"])' >/dev/null"
+fi
 
 # ==============================================================================
 printf '\n== 3. kit-board --html issue links for GitLab & generic Git hosts\n'
@@ -157,8 +193,24 @@ glb_json="$(cd "$GLB" && .agent/scripts/kit-board --json)"
 (cd "$GLB" && .agent/scripts/kit-board --html "$GLB/.agent/local/board.html" >/dev/null)
 check "kit-board normalizes self-hosted GitLab SSH remote and records provider=gitlab" \
   "printf '%s' \"\$glb_json\" | jq -e '.provider == \"gitlab\" and .repo == \"https://gitlab.corp.vn/platform/hrm/backend\"' >/dev/null"
-check "kit-board --html uses /-/issues/ for GitLab" \
-  "grep -qF \"D.provider==='gitlab'?'/-/issues/':'/issues/'\" \"\$GLB/.agent/local/board.html\""
+glb_rendered="$(node -e '
+  const fs = require("fs");
+  const html = fs.readFileSync(process.argv[1], "utf8");
+  const data = html.match(/<script id="data"[^>]*>([\s\S]*?)<\/script>/)[1];
+  const js = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const els = { data: { textContent: data }, p: {}, g: {}, b: {}, q: { addEventListener() {} } };
+  new Function("document", js)({ getElementById: (id) => els[id] });
+  process.stdout.write(els.b.innerHTML || "");
+' "$GLB/.agent/local/board.html")"
+check "kit-board --html renders exact GitLab issue anchor URL (/-/issues/42)" \
+  "printf '%s' \"\$glb_rendered\" | grep -qF '<a href=\"https://gitlab.corp.vn/platform/hrm/backend/-/issues/42\">#42</a>'"
+# CodeRabbit kit-board L56: strip credentials from authority only, preserving '@' in repo path
+(cd "$GLB" && git remote set-url origin "https://git.example.com/team@ops/repo.git")
+glb_at1="$(cd "$GLB" && .agent/scripts/kit-board --json | jq -r '.repo')"
+(cd "$GLB" && git remote set-url origin "https://oauth2:tok@git.example.com/team@ops/repo.git")
+glb_at2="$(cd "$GLB" && .agent/scripts/kit-board --json | jq -r '.repo')"
+check "kit-board strips credentials from authority only and preserves '@' in repository path" \
+  "[ \"\$glb_at1\" = 'https://git.example.com/team@ops/repo' ] && [ \"\$glb_at2\" = 'https://git.example.com/team@ops/repo' ]"
 
 # ==============================================================================
 printf '\n== 4. kit-context task cap + Handoff preservation + obsidian inbox >= 10 reminder\n'
@@ -175,9 +227,48 @@ s = s.replace("## Handoff notes\n", "## Handoff notes\nNEXT_STEP_MARKER: resume 
 p.write_text(s)
 PYCTX
 ctx_full="$(cd "$CTX" && .agent/scripts/kit-context TASK-001)"
-task_sec_lines="$(printf '%s\n' "$ctx_full" | awk '/^### ACTIVE TASK/{p=1; next} /^### /{p=0} p' | wc -l | tr -d ' ')"
-check "kit-context caps huge task file output (<=155 lines), keeps Handoff notes, and prints pointer" \
-  "[ \"\$task_sec_lines\" -le 155 ] && printf '%s' \"\$ctx_full\" | grep -q 'NEXT_STEP_MARKER' && printf '%s' \"\$ctx_full\" | grep -q 'truncated from' && ! printf '%s' \"\$ctx_full\" | grep -q 'verbose log line 200'"
+extract_active_task_section() {
+  awk '
+    /^### ACTIVE TASK / { p=1; found=1; next }
+    p && /^### (TOPIC LESSONS|MAINTENANCE|WAITING FOR THE HUMAN|OPEN TASKS|KNOWLEDGE INBOX|TOPIC DECISIONS|RECENT LESSONS|DECISIONS|READ ON DEMAND)([[:space:]]|\(|$)/ { p=0 }
+    p { lines[++n] = $0 }
+    END {
+      if (!found) exit 2
+      while (n > 0 && lines[n] == "") n--
+      for (i = 1; i <= n; i++) print lines[i]
+    }
+  '
+}
+task_sec_rc=0
+task_sec_out="$(printf '%s\n' "$ctx_full" | extract_active_task_section)" || task_sec_rc=$?
+task_sec_lines="$(printf '%s\n' "$task_sec_out" | wc -l | tr -d ' ')"
+check "kit-context caps entire task preview (<=150 lines, past ### Approach), keeps Handoff notes, and prints pointer" \
+  "[ $task_sec_rc -eq 0 ] && [ \"\$task_sec_lines\" -gt 0 ] && [ \"\$task_sec_lines\" -le 150 ] && printf '%s' \"\$task_sec_out\" | grep -q 'NEXT_STEP_MARKER' && printf '%s' \"\$task_sec_out\" | grep -q 'truncated from' && ! printf '%s' \"\$task_sec_out\" | grep -q 'verbose log line 200'"
+# CodeRabbit kit-context L91: KIT_CONTEXT_TASK_MAX_LINES=20 with 25 handoff lines + >10 main lines stays <=20 total lines
+python3 - "$CF" <<'PYCTX20'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+extra_ho = "\n".join(f"- handoff detail {i}" for i in range(1, 28))
+s = s.replace("NEXT_STEP_MARKER: resume database migration check\n", f"NEXT_STEP_MARKER: resume database migration check\n{extra_ho}\n", 1)
+p.write_text(s)
+PYCTX20
+ctx_20="$(cd "$CTX" && KIT_CONTEXT_TASK_MAX_LINES=20 .agent/scripts/kit-context TASK-001)"
+task_sec20_rc=0
+task_sec20_out="$(printf '%s\n' "$ctx_20" | extract_active_task_section)" || task_sec20_rc=$?
+task_sec20_lines="$(printf '%s\n' "$task_sec20_out" | wc -l | tr -d ' ')"
+check "kit-context enforces KIT_CONTEXT_TASK_MAX_LINES=20 across main + handoff + notice" \
+  "[ $task_sec20_rc -eq 0 ] && [ \"\$task_sec20_lines\" -gt 0 ] && [ \"\$task_sec20_lines\" -le 20 ] && printf '%s' \"\$task_sec20_out\" | grep -q 'NEXT_STEP_MARKER' && printf '%s' \"\$task_sec20_out\" | grep -q 'truncated from'"
+# CodeRabbit kit-context L155: branch-only task stays listed from branch metadata while locally edited checkout task uses working-tree status
+(cd "$CTX" && git add -A && git -c core.hooksPath=/dev/null commit -qm "save task1" --no-verify \
+  && git checkout -q develop && .agent/scripts/kit-task new "Branch only task" --size S >/dev/null \
+  && .agent/scripts/kit-task start TASK-002 >/dev/null 2>&1 \
+  && git checkout -q feature/TASK-001-huge-task)
+perl -pi -e 's/^status:.*/status: done/' "$CF"
+ctx_open="$(cd "$CTX" && .agent/scripts/kit-context --brief | awk '/^### OPEN TASKS/{p=1; next} /^### /{p=0} p')"
+check "kit-context OPEN TASKS uses working-tree status for checkout tasks and branch metadata for absent tasks" \
+  "! printf '%s' \"\$ctx_open\" | grep -q 'TASK-001' && printf '%s' \"\$ctx_open\" | grep -q 'TASK-002 \[in-progress\]'"
+git -C "$CTX" checkout -q -- .agent/tasks/TASK-001-*.md
 
 KB_TMP="$WORK/ctx-kb"; fresh "$KB_TMP"
 export KIT_KB_CONFIG_DIR="$KB_TMP/conf" KIT_KB_STATE_DIR="$KB_TMP/state" KIT_KB_DATA_DIR="$KB_TMP/data"
@@ -219,6 +310,27 @@ check "next kit-task start archives squash-merged TASK-001 automatically" "[ -f 
 rev_rc=0; rev_out="$(cd "$SQ" && git checkout -q develop && .agent/scripts/kit-task revert TASK-001 2>&1)" || rev_rc=$?
 check "kit-task revert reverts single-parent squash commit without -m 1 error" \
   "[ $rev_rc -eq 0 ] && printf '%s' \"\$rev_out\" | grep -q 'revert commit created' && [ ! -e \"\$SQ/src/sq.js\" ]"
+# CodeRabbit lib.sh L215 / L449: unrelated develop commit mentioning TASK ID must NOT mark unmerged review task done or archive it
+(cd "$SQ" && git checkout -q develop \
+  && .agent/scripts/kit-task new "Unmerged review task" --type fix --size S >/dev/null \
+  && .agent/scripts/kit-task start TASK-003 >/dev/null 2>&1 \
+  && mkdir -p src tests && echo 'export const t3 = 1;' > src/t3.js && echo 't' > tests/t3.test.js \
+  && f="$(ls .agent/tasks/TASK-003-*.md)" && wf_fill "$f" S \
+  && .agent/scripts/kit-new testplan TASK-003 >/dev/null 2>&1 \
+  && perl -pi -e 's/\| \| todo \|\s*$/| tests\/t3.test.js | automated |/' docs/qa/TASK-003.md \
+  && .agent/scripts/kit-task checkpoint "impl t3" >/dev/null 2>&1 \
+  && .agent/scripts/kit-task review "BLOCKER 0 · MAJOR 0 — by code-reviewer" >/dev/null \
+  && .agent/scripts/kit-task checkpoint "rev t3" >/dev/null 2>&1 \
+  && .agent/scripts/kit-task finish >/dev/null 2>&1 \
+  && git checkout -q develop \
+  && echo 'Docs note referencing TASK-003 without merging it' >> README.md \
+  && git add README.md && git -c core.hooksPath=/dev/null commit -qm "docs: mention TASK-003 in README" --no-verify)
+sq_unm_st="$(cd "$SQ" && .agent/scripts/kit-board --json | jq -r '.tasks[] | select(.id=="TASK-003") | .status')"
+sq_unm_bm=0; (cd "$SQ" && bash -c 'source .agent/scripts/lib.sh; branch_merged "fix/TASK-003-unmerged-review-task" "TASK-003"') && sq_unm_bm=1 || true
+(cd "$SQ" && .agent/scripts/kit-task new "Another task" --size S >/dev/null && .agent/scripts/kit-task start TASK-004 >/dev/null 2>&1)
+sq_unm_arch="$(ls "$SQ"/.agent/tasks/archive/*/TASK-003-*.md 2>/dev/null | head -n1 || true)"
+check "unrelated develop commit mentioning TASK-003 does NOT mark review task done or archive it" \
+  "[ \"\$sq_unm_st\" = review ] && [ \"\$sq_unm_bm\" = 0 ] && [ -z \"\$sq_unm_arch\" ]"
 
 # ==============================================================================
 printf '\n== 6. kit-task start --worktree runs kit-kb start_info & LESSONS.md recall\n'
@@ -260,14 +372,21 @@ SB_UP="$WORK/sb-upstream"; rm -rf "$SB_UP"; git clone -q "$SBR" "$SB_UP"
 sb_rc1=0; sb_out1="$(cd "$SB" && .agent/scripts/kit-task sync-base 2>&1)" || sb_rc1=$?
 check "sync-base fails when branch Flyway migration version <= highest on origin/develop" \
   "[ $sb_rc1 -ne 0 ] && printf '%s' \"\$sb_out1\" | grep -q 'migration out of order' && printf '%s' \"\$sb_out1\" | grep -q 'V20261215_02__payroll.sql'"
-# Rename to higher version V20261215_04 and push another openapi change on origin/develop
+# Rename to higher version V20261215_04 and retry sync-base WITHOUT pushing another openapi commit (CodeRabbit kit-task L391)
 (cd "$SB" && git mv backend/src/main/resources/db/migration/V20261215_02__payroll.sql backend/src/main/resources/db/migration/V20261215_04__payroll.sql \
   && .agent/scripts/kit-task checkpoint "bump migration to V04" >/dev/null 2>&1)
-(cd "$SB_UP" && printf 'openapi: 3.1.0\ninfo:\n  version: "1.2"\n' > docs/api/openapi.yaml \
-  && git add -A && git commit -qm "feat: openapi 1.2" && git push -q origin develop)
 sb_rc2=0; sb_out2="$(cd "$SB" && rm -f .apigen.ran && .agent/scripts/kit-task sync-base 2>&1)" || sb_rc2=$?
-check "sync-base succeeds with ordered migration and runs apigen when openapi.yaml changed" \
+check "sync-base retry after failed migration still runs apigen for the earlier merged openapi change" \
   "[ $sb_rc2 -eq 0 ] && [ -f \"\$SB/.apigen.ran\" ] && printf '%s' \"\$sb_out2\" | grep -q 'running kit-run apigen'"
+# Conflict-resolution retry: push conflicting file + openapi update on origin/develop, resolve conflict, retry sync-base
+(cd "$SB" && rm -f .apigen.ran && echo 'branch-line' > conflict.txt && .agent/scripts/kit-task checkpoint "add conflict.txt" >/dev/null 2>&1)
+(cd "$SB_UP" && echo 'upstream-line' > conflict.txt && printf 'openapi: 3.1.0\ninfo:\n  version: "1.2"\n' > docs/api/openapi.yaml \
+  && git add -A && git commit -qm "feat: conflict + openapi 1.2" && git push -q origin develop)
+sb_rc3=0; (cd "$SB" && .agent/scripts/kit-task sync-base >/dev/null 2>&1) || sb_rc3=$?
+(cd "$SB" && echo 'resolved-line' > conflict.txt && git add conflict.txt && git -c core.hooksPath=/dev/null commit -qm "chore: resolve conflict" --no-verify)
+sb_rc4=0; sb_out4="$(cd "$SB" && .agent/scripts/kit-task sync-base 2>&1)" || sb_rc4=$?
+check "sync-base retry after merge conflict resolution still runs apigen for the imported openapi change" \
+  "[ $sb_rc3 -ne 0 ] && [ $sb_rc4 -eq 0 ] && [ -f \"\$SB/.apigen.ran\" ] && printf '%s' \"\$sb_out4\" | grep -q 'running kit-run apigen'"
 
 # ==============================================================================
 printf '\n== 8. kit-task cleanup (Docker working_dir warning + .claude/settings.local.json pruning)\n'
@@ -292,6 +411,12 @@ if [ "\$1" = ps ]; then
 fi
 SH
 chmod +x "$WORK/fakebin-docker/docker"
+# CodeRabbit kit-task L279: locked worktree removal fails and preserves Read(...) settings entry
+(cd "$CL" && git worktree lock "$CL_WT" --reason "in use")
+cl_lock_rc=0; (cd "$CL" && PATH="$WORK/fakebin-docker:$PATH" .agent/scripts/kit-task cleanup TASK-001 >/dev/null 2>&1) || cl_lock_rc=$?
+check "cleanup fails and keeps Read(...) entry when git worktree remove fails (locked worktree)" \
+  "[ $cl_lock_rc -ne 0 ] && [ -d \"\$CL_WT\" ] && grep -q \"\$CL_WT\" \"\$CL/.claude/settings.local.json\""
+(cd "$CL" && git worktree unlock "$CL_WT")
 cl_out="$(cd "$CL" && PATH="$WORK/fakebin-docker:$PATH" .agent/scripts/kit-task cleanup TASK-001 2>&1)"
 check "cleanup warns about running Docker container with working_dir inside worktree" \
   "printf '%s' \"\$cl_out\" | grep -q \"Docker container 'hrm-wt-db' is running\""
@@ -332,6 +457,15 @@ check "clean back-merge of origin/develop does NOT invalidate review fingerprint
 fp_ci_bad_rc=0; fp_ci_bad_out="$(cd "$FP" && KIT_BASE_REF=origin/develop .agent/scripts/kit-task verify TASK-001 2>&1)" || fp_ci_bad_rc=$?
 check "CI verify (KIT_BASE_REF) catches post-review code edits via [code <fp>]" \
   "[ $fp_ci_bad_rc -ne 0 ] && printf '%s' \"\$fp_ci_bad_out\" | grep -q 'code changed after the last review'"
+# CodeRabbit kit-task L671: regular symlinks and dangling symlinks hash link text identically locally and in CI
+(cd "$FP" && ln -s feat.js src/feat-link.js && ln -s nonexistent-target.js src/dangling-link.js \
+  && git add -A && git -c core.hooksPath=/dev/null commit -qm "feat: add regular and dangling symlinks" --no-verify \
+  && .agent/scripts/kit-task review "BLOCKER 0 · MAJOR 0 — by code-reviewer" >/dev/null \
+  && .agent/scripts/kit-task checkpoint "reviewed symlinks" >/dev/null 2>&1)
+fp_sym_loc=0; fp_sym_loc_out="$(cd "$FP" && .agent/scripts/kit-task verify 2>&1)" || fp_sym_loc=$?
+fp_sym_ci=0; fp_sym_ci_out="$(cd "$FP" && KIT_BASE_REF=origin/develop .agent/scripts/kit-task verify TASK-001 2>&1)" || fp_sym_ci=$?
+check "code_fingerprint hashes regular and dangling symlinks identically locally and in CI" \
+  "[ $fp_sym_loc -eq 0 ] && [ $fp_sym_ci -eq 0 ] && printf '%s' \"\$fp_sym_ci_out\" | grep -q '6 code review recorded'"
 
 # ==============================================================================
 printf '\n== 10. Independent review gate & sharded lens\n'
@@ -386,6 +520,12 @@ test.skip('skippedJsTest', () => {});
 describe.skip('suite', () => {
   it('nestedSkippedTest', () => {});
 });
+describe.skip("has {", () => {
+  it("disabledBraceCase", () => {});
+  it("has }", () => {});
+  it("stillDisabledAfterCloseBrace", () => {});
+});
+it("activeAfterQuotedBraces", () => {});
 it('realActiveJsTest', () => {});
 JS
 cat > "$TR/docs/qa/TASK-001.md" <<'QA'
@@ -399,19 +539,22 @@ cat > "$TR/docs/qa/TASK-001.md" <<'QA'
 | TC-05 | AC1 | positive | unit | | c5 | ok | tests/fake.test.js::skippedJsTest | pass |
 | TC-06 | AC1 | positive | unit | | c6 | ok | tests/fake.test.js::nestedSkippedTest | pass |
 | TC-07 | AC1 | positive | unit | | c7 | ok | tests/fake.test.js::fakeHashTest | pass |
+| TC-08 | AC1 | positive | unit | | c8 | ok | tests/fake.test.js::disabledBraceCase | pass |
+| TC-09 | AC1 | positive | unit | | c9 | ok | tests/fake.test.js::stillDisabledAfterCloseBrace | pass |
 QA
 tr_bad="$(cd "$TR" && { .agent/scripts/kit-task verify 2>&1 || true; })"
-check "unresolved_test_refs rejects commented, @Disabled, and it.skip/test.skip/describe.skip tests" \
-  "printf '%s' \"\$tr_bad\" | grep -q 'commentSlashTest' && printf '%s' \"\$tr_bad\" | grep -q 'blockCommentTest' && printf '%s' \"\$tr_bad\" | grep -q \"'disabledJavaTest' in tests/FakeTest.java is disabled/skipped\" && printf '%s' \"\$tr_bad\" | grep -q \"'skippedJsIt' in tests/fake.test.js is disabled/skipped\" && printf '%s' \"\$tr_bad\" | grep -q \"'skippedJsTest' in tests/fake.test.js is disabled/skipped\" && printf '%s' \"\$tr_bad\" | grep -q \"'nestedSkippedTest' in tests/fake.test.js is disabled/skipped\" && printf '%s' \"\$tr_bad\" | grep -q 'fakeHashTest'"
+check "unresolved_test_refs rejects commented, @Disabled, and it.skip/test.skip/describe.skip tests (including quoted braces)" \
+  "printf '%s' \"\$tr_bad\" | grep -q 'commentSlashTest' && printf '%s' \"\$tr_bad\" | grep -q 'blockCommentTest' && printf '%s' \"\$tr_bad\" | grep -q \"'disabledJavaTest' in tests/FakeTest.java is disabled/skipped\" && printf '%s' \"\$tr_bad\" | grep -q \"'skippedJsIt' in tests/fake.test.js is disabled/skipped\" && printf '%s' \"\$tr_bad\" | grep -q \"'skippedJsTest' in tests/fake.test.js is disabled/skipped\" && printf '%s' \"\$tr_bad\" | grep -q \"'nestedSkippedTest' in tests/fake.test.js is disabled/skipped\" && printf '%s' \"\$tr_bad\" | grep -q \"'disabledBraceCase' in tests/fake.test.js is disabled/skipped\" && printf '%s' \"\$tr_bad\" | grep -q \"'stillDisabledAfterCloseBrace' in tests/fake.test.js is disabled/skipped\" && printf '%s' \"\$tr_bad\" | grep -q 'fakeHashTest'"
 cat > "$TR/docs/qa/TASK-001.md" <<'QA'
 # Test plan
 | ID | AC / scenario | Type | Level | Precondition / data | Steps / input | Expected | Automated in | Status |
 |---|---|---|---|---|---|---|---|---|
 | TC-01 | AC1 | positive | unit | | active java | ok | tests/FakeTest.java::realActiveJavaTest | pass |
 | TC-02 | AC1 | positive | unit | | active js | ok | tests/fake.test.js::realActiveJsTest | pass |
+| TC-03 | AC1 | positive | unit | | active after quoted brace | ok | tests/fake.test.js::activeAfterQuotedBraces | pass |
 QA
 tr_ok="$(cd "$TR" && { .agent/scripts/kit-task verify 2>&1 || true; })"
-check "unresolved_test_refs accepts real active Java & JS tests" \
+check "unresolved_test_refs accepts real active Java & JS tests (including tests after quoted braces in describe.skip)" \
   "printf '%s' \"\$tr_ok\" | grep -q 'every automated test case points to an existing test'"
 
 # max_manual_test_pct (20%) + CONFIRMED waiver
@@ -445,6 +588,38 @@ t5_sz="$(cd "$T5" && .agent/scripts/kit-task size)"
 t5_v="$(cd "$T5" && { .agent/scripts/kit-task verify 2>&1 || true; })"
 check "template 5 enforces 0 TC-NN rows, 0 test files, late plan_approved, and size_files_m as hard errors" \
   "printf '%s' \"\$t5_sz\" | grep -q 'files=3 files_budget=2' && printf '%s' \"\$t5_v\" | grep -q '✗.*0 TC-NN rows' && printf '%s' \"\$t5_v\" | grep -q '✗.*no test file in any commit' && printf '%s' \"\$t5_v\" | grep -q '✗.*plan approved 2026-01-02 10:00, after code' && printf '%s' \"\$t5_v\" | grep -q '✗.*exceeds size_files_m (2)'"
+# CodeRabbit project.yaml.tpl L64-67: pre-0.29 in-flight tasks keep their previous rules after upgrade
+PRE29="$WORK/pre029"; fresh "$PRE29"
+(cd "$PRE29" && git init -q -b main && printf '{"name":"x","version":"1.0.0"}\n' > package.json \
+  && git add -A && git -c core.hooksPath=/dev/null commit -qm "chore: init" --no-verify)
+"$KIT" init "$PRE29" --stack node --modules none --harness claude --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
+fill_project "$PRE29"
+perl -pi -e 's/^kit_version:.*/kit_version: 0.28.0/; s/^develop_branch:.*/develop_branch: develop/; s/^(size_files_m|require_independent_review|max_manual_test_pct):.*\n//' "$PRE29/.agent/project.yaml"
+commit_all "$PRE29"
+(cd "$PRE29" && git branch develop && git checkout -q develop \
+  && .agent/scripts/kit-task new "In flight before 0.29" --size M >/dev/null \
+  && .agent/scripts/kit-task start TASK-001 >/dev/null 2>&1)
+P29F="$(ls "$PRE29"/.agent/tasks/TASK-001-*.md)"
+wf_fill "$P29F"; mkdir -p "$PRE29/docs/modules" "$PRE29/docs/qa" "$PRE29/src" "$PRE29/tests"
+echo '# m' > "$PRE29/docs/modules/m.md"; wf_fill_docs_na "$P29F" '`docs/modules/m.md`'
+echo 'export const a = 1;' > "$PRE29/src/a.js"; echo 'export const b = 2;' > "$PRE29/src/b.js"; echo 'export const c = 3;' > "$PRE29/src/c.js"
+echo 'function t() {}' > "$PRE29/tests/a.test.js"
+cat > "$PRE29/docs/qa/TASK-001.md" <<'QA'
+# Test plan
+| ID | AC / scenario | Type | Level | Precondition / data | Steps / input | Expected | Automated in | Status |
+|---|---|---|---|---|---|---|---|---|
+| TC-01 | AC1 | positive | unit | | auto | ok | tests/a.test.js::t | pass |
+| TC-02 | AC1 | positive | e2e | | manual | ok | | manual |
+QA
+(cd "$PRE29" && .agent/scripts/kit-task plan-ok TASK-001 --by "Human" >/dev/null 2>&1 \
+  && git add -A && git -c core.hooksPath=/dev/null commit -qm "feat: pre-0.29 work" --no-verify \
+  && perl -pi -e 's/^kit_version:.*/kit_version: 0.29.0/' .agent/project.yaml \
+  && printf 'size_files_m: 2\nrequire_independent_review: true\nmax_manual_test_pct: 20\n' >> .agent/project.yaml \
+  && git add .agent/project.yaml && git -c core.hooksPath=/dev/null commit -qm "chore: upgrade to 0.29" --no-verify \
+  && .agent/scripts/kit-task review "BLOCKER 0 · MAJOR 0 — by agent" >/dev/null)
+p29_rc=0; p29_out="$(cd "$PRE29" && .agent/scripts/kit-task verify 2>&1)" || p29_rc=$?
+check "pre-0.29 in-flight task is not broken by new 0.29 gates (size_files_m, independent review, max_manual_test_pct)" \
+  "[ $p29_rc -eq 0 ] && ! printf '%s' \"\$p29_out\" | grep -qE 'exceeds size_files_m|independent review required|manual test cases'"
 
 # ==============================================================================
 printf '\n== 12. Semantic Docs impact checks (migration, API/Controller, auth/security/RLS)\n'
@@ -544,6 +719,31 @@ kr_gbe="$(cd "$KR" && .agent/scripts/kit-run --component backend build 2>&1)"
 kr_gfe="$(cd "$KR" && .agent/scripts/kit-run --component frontend build 2>&1)"
 check "kit-run --component extracts guarded (if ...; then cd <dir> && ...) segments cleanly" \
   "printf '%s' \"\$kr_gbe\" | grep -q 'GUARDED_BE' && ! printf '%s' \"\$kr_gbe\" | grep -q 'GUARDED_FE' && printf '%s' \"\$kr_gfe\" | grep -q 'GUARDED_FE' && ! printf '%s' \"\$kr_gfe\" | grep -q 'GUARDED_BE'"
+# CodeRabbit kit-run L17: reject empty --component '' / -c ''
+kr_empty1=0; (cd "$KR" && .agent/scripts/kit-run --component '' lint >/dev/null 2>&1) || kr_empty1=$?
+kr_empty2=0; (cd "$KR" && .agent/scripts/kit-run -c '' lint >/dev/null 2>&1) || kr_empty2=$?
+check "kit-run rejects empty --component '' and -c ''" "[ $kr_empty1 -ne 0 ] && [ $kr_empty2 -ne 0 ]"
+# CodeRabbit kit-run L90-94: mixed root + backend components run root command on --component . and propagate failure
+perl -pi -e '
+  s|^components:.*|components: .=node backend=java-maven|;
+  s|^cmd_test:.*|cmd_test: echo ROOT_TEST && (cd backend && echo BE_TEST)|;
+  s|^cmd_audit:.*|cmd_audit: (echo ROOT_FAIL; exit 1) && (cd backend && echo BE_OK)|;
+' "$KR/.agent/project.yaml"
+kr_root_ok="$(cd "$KR" && .agent/scripts/kit-run --component . test 2>&1)"
+kr_root_be="$(cd "$KR" && .agent/scripts/kit-run --component backend test 2>&1)"
+kr_root_fail=0; (cd "$KR" && .agent/scripts/kit-run --component . audit >/dev/null 2>&1) || kr_root_fail=$?
+check "kit-run --component . runs root command in mixed root+backend project, excludes backend, and propagates failure" \
+  "printf '%s' \"\$kr_root_ok\" | grep -q 'ROOT_TEST' && ! printf '%s' \"\$kr_root_ok\" | grep -q 'BE_TEST' && printf '%s' \"\$kr_root_be\" | grep -q 'BE_TEST' && ! printf '%s' \"\$kr_root_be\" | grep -q 'ROOT_TEST' && [ $kr_root_fail -ne 0 ]"
+# CodeRabbit kit-run L85: reject ambiguous basename alias (apps/api + legacy/api), allow exact path
+mkdir -p "$KR/apps/api" "$KR/legacy/api"
+perl -pi -e '
+  s|^components:.*|components: apps/api=node legacy/api=python|;
+  s|^cmd_lint:.*|cmd_lint: (cd apps/api && echo APPS_API_LINT) && (cd legacy/api && echo LEGACY_API_LINT)|;
+' "$KR/.agent/project.yaml"
+kr_amb_rc=0; kr_amb_out="$(cd "$KR" && .agent/scripts/kit-run --component api lint 2>&1)" || kr_amb_rc=$?
+kr_exact="$(cd "$KR" && .agent/scripts/kit-run --component apps/api lint 2>&1)"
+check "kit-run rejects ambiguous component basename alias and filters strictly by exact path" \
+  "[ $kr_amb_rc -ne 0 ] && printf '%s' \"\$kr_amb_out\" | grep -q 'ambiguous component' && printf '%s' \"\$kr_exact\" | grep -q 'APPS_API_LINT' && ! printf '%s' \"\$kr_exact\" | grep -q 'LEGACY_API_LINT'"
 
 # ==============================================================================
 printf '\n== 15. kit-trace (Flyway tables, cited paths, RTM.md drift)\n'
@@ -554,9 +754,16 @@ cat > "$KT/backend/src/main/resources/db/migration/V1__init.sql" <<'SQL'
 CREATE TABLE IF NOT EXISTS public.orders (id BIGINT PRIMARY KEY);
 CREATE TABLE invoices (id BIGINT PRIMARY KEY);
 CREATE TABLE temp_drop (id INT);
+CREATE TABLE drop_a (id INT);
+CREATE TABLE drop_b (id INT);
+CREATE TABLE legacy_payroll (id INT);
 SQL
-echo 'DROP TABLE IF EXISTS temp_drop;' > "$KT/backend/src/main/resources/db/migration/V2__drop_temp.sql"
-printf '# Data Model\n\n```mermaid\nerDiagram\n  orders { bigint id }\n```\n' > "$KT/docs/architecture/data-model.md"
+cat > "$KT/backend/src/main/resources/db/migration/V2__drop_temp.sql" <<'SQL'
+DROP TABLE IF EXISTS temp_drop;
+DROP TABLE IF EXISTS drop_a, public."drop_b" CASCADE;
+ALTER TABLE legacy_payroll RENAME TO payroll_runs;
+SQL
+printf '# Data Model\n\n```mermaid\nerDiagram\n  orders { bigint id }\n  payroll_runs { int id }\n```\n' > "$KT/docs/architecture/data-model.md"
 echo 'export const ok = 1;' > "$KT/src/real.ts"
 cat > "$KT/docs/modules/orders.md" <<'MD'
 # Orders
@@ -570,25 +777,48 @@ id: TASK-001
 status: done
 ---
 TASK
+cat > "$KT/.agent/tasks/TASK-002-todo.md" <<'TASK'
+---
+id: TASK-002
+status: todo
+---
+TASK
+cat > "$KT/.agent/tasks/archive/2026-12/TASK-003-done.md" <<'TASK'
+---
+id: TASK-003
+status: done
+---
+TASK
 cat > "$KT/docs/ba/RTM.md" <<'RTM'
 # RTM
 | Goal | Requirement | Story | AC | Task | Test case | Status |
 |---|---|---|---|---|---|---|
-| G1 | | | AC1 | TASK-001 | TC-01 | planned |
+| G1 | | | AC1 | TASK-001 | TC-01 | Not done |
+| G1 | | | AC2 | TASK-002 | TC-02 | Not verified |
+| G1 | | | AC3 | TASK-003 | TC-03 | Chưa hoàn thành |
 RTM
 kt_rc=0; kt_out="$(cd "$KT" && .agent/scripts/kit-trace 2>&1)" || kt_rc=$?
 kt_strict_rc=0; (cd "$KT" && .agent/scripts/kit-trace --strict >/dev/null 2>&1) || kt_strict_rc=$?
-check "kit-trace warns (default exit 0, --strict exit 1) on missing Flyway table, ghost cited path, and stale RTM status" \
-  "[ $kt_rc -eq 0 ] && [ $kt_strict_rc -ne 0 ] && printf '%s' \"\$kt_out\" | grep -q \"table 'invoices'.*missing\" && ! printf '%s' \"\$kt_out\" | grep -q 'temp_drop' && ! printf '%s' \"\$kt_out\" | grep -q 'commented_out' && printf '%s' \"\$kt_out\" | grep -q \"'src/ghost/missing.ts' does not exist\" && ! printf '%s' \"\$kt_out\" | grep -q 'future.ts' && printf '%s' \"\$kt_out\" | grep -q 'TASK-001.*already done'"
+check "kit-trace tracks ALTER TABLE RENAME, multi-table DROP TABLE, ghost cited paths, and negated RTM statuses" \
+  "[ $kt_rc -eq 0 ] && [ $kt_strict_rc -ne 0 ] && printf '%s' \"\$kt_out\" | grep -q \"table 'invoices'.*missing\" && ! printf '%s' \"\$kt_out\" | grep -qE 'temp_drop|drop_a|drop_b|legacy_payroll|payroll_runs|commented_out' && printf '%s' \"\$kt_out\" | grep -q \"'src/ghost/missing.ts' does not exist\" && ! printf '%s' \"\$kt_out\" | grep -q 'future.ts' && printf '%s' \"\$kt_out\" | grep -q \"TASK-001 is 'Not done' but task(s) are already done\" && printf '%s' \"\$kt_out\" | grep -q \"TASK-003 is 'Chưa hoàn thành' but task(s) are already done\" && ! printf '%s' \"\$kt_out\" | grep -q 'TASK-002'"
 
 # ==============================================================================
 printf '\n== 16. kit-adr supersede\n'
 AD="$WORK/adr-sup"; wf_project "$AD"
 (cd "$AD" && .agent/scripts/kit-new adr "Use REST" >/dev/null && .agent/scripts/kit-new adr "Use GraphQL" >/dev/null \
-  && .agent/scripts/kit-adr accept 0001 --by "Lead" >/dev/null)
+  && .agent/scripts/kit-new adr "Use SOAP" >/dev/null \
+  && .agent/scripts/kit-adr accept 0001 --by "Lead" >/dev/null \
+  && .agent/scripts/kit-adr reject 0003 --by "Lead" >/dev/null)
+# CodeRabbit kit-adr L116: replacement must be accepted before superseding
+sup_prop_rc=0; (cd "$AD" && .agent/scripts/kit-adr supersede 0001 --by 0002 >/dev/null 2>&1) || sup_prop_rc=$?
+sup_rej_rc=0; (cd "$AD" && .agent/scripts/kit-adr supersede 0001 --by 0003 >/dev/null 2>&1) || sup_rej_rc=$?
+check "kit-adr supersede rejects proposed and rejected replacements without modifying ADR or DECISIONS.md" \
+  "[ $sup_prop_rc -ne 0 ] && [ $sup_rej_rc -ne 0 ] && grep -qx 'status: accepted' \"\$AD/docs/adr/0001-use-rest.md\" && ! grep -q 'superseded' \"\$AD/.agent/memory/DECISIONS.md\""
+(cd "$AD" && .agent/scripts/kit-adr accept 0002 --by "Lead" >/dev/null)
 sup_rc=0; (cd "$AD" && .agent/scripts/kit-adr supersede 0001 --by 0002 >/dev/null 2>&1) || sup_rc=$?
-check "kit-adr supersede sets status=superseded, superseded_by=ADR-0002, and syncs DECISIONS.md" \
-  "[ $sup_rc -eq 0 ] && grep -qx 'status: superseded' \"\$AD/docs/adr/0001-use-rest.md\" && grep -qx 'superseded_by: ADR-0002' \"\$AD/docs/adr/0001-use-rest.md\" && grep -q 'ADR-0001.*superseded by ADR-0002' \"\$AD/.agent/memory/DECISIONS.md\""
+sup_sup_rc=0; (cd "$AD" && .agent/scripts/kit-adr supersede 0002 --by 0001 >/dev/null 2>&1) || sup_sup_rc=$?
+check "kit-adr supersede succeeds once replacement is accepted and rejects superseded replacements" \
+  "[ $sup_rc -eq 0 ] && [ $sup_sup_rc -ne 0 ] && grep -qx 'status: superseded' \"\$AD/docs/adr/0001-use-rest.md\" && grep -qx 'superseded_by: ADR-0002' \"\$AD/docs/adr/0001-use-rest.md\" && grep -q 'ADR-0001.*superseded by ADR-0002' \"\$AD/.agent/memory/DECISIONS.md\""
 
 # ==============================================================================
 printf '\n== 17. core/gitattributes.kit removes docs/daily merge=union\n'
@@ -622,6 +852,14 @@ chmod +x "$WORK/fakebin-native/mmdc"
 dg_nat="$(cd "$DG" && GITLAB_CI=true DOCKER_HOST=tcp://docker:2375 PATH="$WORK/fakebin-native:$WORK/fakebin-dind:/usr/bin:/bin" .agent/scripts/kit-diagrams check docs/d 2>&1)"
 check "kit-diagrams prefers native mmdc even in GitLab DinD environment" \
   "printf '%s' \"\$dg_nat\" | grep -q '1 of 2 diagram(s) render OK'"
+# CodeRabbit kit-diagrams L35-36 / L43-44: export MUST fail when any required renderer is unavailable in DinD
+dg_exp_none_rc=0; dg_exp_none="$(cd "$DG" && GITLAB_CI=true DOCKER_HOST=tcp://docker:2375 PATH="$WORK/fakebin-dind:/usr/bin:/bin" .agent/scripts/kit-diagrams export docs/d 2>&1)" || dg_exp_none_rc=$?
+dg_exp_part_rc=0; dg_exp_part="$(cd "$DG" && GITLAB_CI=true DOCKER_HOST=tcp://docker:2375 PATH="$WORK/fakebin-native:$WORK/fakebin-dind:/usr/bin:/bin" .agent/scripts/kit-diagrams export docs/d 2>&1)" || dg_exp_part_rc=$?
+mkdir -p "$DG/docs/d-mmd"
+printf '# Only Mermaid\n```mermaid\ngraph LR\n  A-->B\n```\n' > "$DG/docs/d-mmd/only.md"
+dg_exp_ok_rc=0; dg_exp_ok="$(cd "$DG" && GITLAB_CI=true DOCKER_HOST=tcp://docker:2375 PATH="$WORK/fakebin-native:$WORK/fakebin-dind:/usr/bin:/bin" .agent/scripts/kit-diagrams export docs/d-mmd 2>&1)" || dg_exp_ok_rc=$?
+check "kit-diagrams export fails when a required renderer is unavailable in DinD (and succeeds when all needed native renderers exist)" \
+  "[ $dg_exp_none_rc -ne 0 ] && ! printf '%s' \"\$dg_exp_none\" | grep -q 'SVGs written to' && [ $dg_exp_part_rc -ne 0 ] && ! printf '%s' \"\$dg_exp_part\" | grep -q 'SVGs written to' && [ $dg_exp_ok_rc -eq 0 ] && printf '%s' \"\$dg_exp_ok\" | grep -q 'SVGs written to'"
 
 # ==============================================================================
 printf '\n== 19. kit-kb (GitLab token redaction, origin/develop harvest + ADR hash/Decision, Vietnamese search + aliases, inbox >= 10)\n'
@@ -682,6 +920,50 @@ check "kit-kb search strips Vietnamese diacritics and resolves stack aliases (sp
 printf -- '- [ ] extra %d\n' 1 2 3 4 5 6 7 8 9 10 >> "$KBW/vault/00-inbox/harvest-2026-12-17.md"
 kb_st_out="$("$kb" status 2>&1)"
 check "kit-kb status warns when inbox has >= 10 items" "printf '%s' \"\$kb_st_out\" | grep -q 'unprocessed item(s) (≥ 10)'"
+# CodeRabbit kit-kb L270 (Major): screen complete Decision line BEFORE truncation (zero-entropy secret past char 150)
+pad135="$(printf 'A%.0s' $(seq 1 135))"
+cat > "$KBR_UP/docs/adr/0002-long-secret-decision.md" <<EOF
+---
+id: ADR-0002
+title: Long decision secret check
+status: accepted
+---
+# ADR-0002: Long decision secret check
+
+## Decision
+${pad135} password="aaaaaaaaaaaaaaaa" trailing text beyond 160 chars
+EOF
+(cd "$KBR_UP" && git add -A && git commit -qm "docs: add adr with long decision secret" && git push -q origin develop)
+(cd "$KBR" && git fetch -q origin develop)
+"$kb" harvest >/dev/null 2>&1
+kb_inbox2="$(cat "$KBW/vault/00-inbox"/harvest-*.md)"
+check "kit-kb screens full Decision line before truncation so secret closing quote past char 157 is still withheld" \
+  "printf '%s' \"\$kb_inbox2\" | grep -q 'ADR-0002: Long decision secret check — ⚠ decision withheld' && ! printf '%s' \"\$kb_inbox2\" | grep -q 'aaaaaaaa'"
+# CodeRabbit kit-kb L280-283 (Minor): fallback to working-tree preserves local source identity instead of citing remote SHA
+KBFB_REM="$KBW/fb-remote.git"; git init -q --bare "$KBFB_REM"
+KBFB="$KBW/fb-proj"; fresh "$KBFB"
+(cd "$KBFB" && git init -q -b develop && echo 'readme' > README.md \
+  && git add -A && git commit -qm "init without lessons or adrs" \
+  && git remote add origin "$KBFB_REM" && git push -q origin develop)
+fb_rem_sha="$(git -C "$KBFB" rev-parse --short origin/develop)"
+mkdir -p "$KBFB/.agent/memory" "$KBFB/docs/adr"
+echo '- 2026-12-17 [ci] local fallback lesson absent from origin develop' > "$KBFB/.agent/memory/LESSONS.md"
+cat > "$KBFB/docs/adr/0001-local-only.md" <<'EOF'
+---
+id: ADR-0001
+title: Local fallback ADR
+status: accepted
+---
+# ADR-0001
+
+## Decision
+Use local fallback source revision.
+EOF
+"$kb" register "$KBFB" >/dev/null
+"$kb" harvest >/dev/null 2>&1
+kb_inbox3="$(cat "$KBW/vault/00-inbox"/harvest-*.md)"
+check "kit-kb local fallback cites working-tree (not remote commit SHA) when origin/develop lacks LESSONS.md and ADRs" \
+  "printf '%s' \"\$kb_inbox3\" | grep -q 'fb-proj@working-tree:.agent/memory/LESSONS.md:L1' && printf '%s' \"\$kb_inbox3\" | grep -q 'fb-proj@working-tree:docs/adr/0001-local-only.md' && ! printf '%s' \"\$kb_inbox3\" | grep -q \"fb-proj@\${fb_rem_sha}:\""
 unset KIT_KB_CONFIG_DIR KIT_KB_STATE_DIR KIT_KB_DATA_DIR
 
 printf '\n%d passed, %d failed — workdir %s\n' "$pass" "$fail" "$WORK"

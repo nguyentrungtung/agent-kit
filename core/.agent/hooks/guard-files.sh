@@ -101,8 +101,9 @@ case "$tool" in
     # Decisions belong to the human: the agent may not confirm its own assumption or accept / reject an ADR.
     # Compares the text the edit adds with the text it replaces (Write: with the file on disk), so moving or keeping an
     # existing CONFIRMED line, or editing an already-accepted ADR, does not ask.
-    human="$(F="$PROJECT_DIR/$rel" REL="$rel" perl -MJSON::PP -e '
-      my $d = eval { JSON::PP->new->decode($ENV{HOOK_INPUT}) } or exit 0;
+    human="$(printf '%s' "$HOOK_INPUT" | F="$PROJECT_DIR/$rel" REL="$rel" perl -MJSON::PP -e '
+      local $/; my $raw = <STDIN> // "";
+      my $d = eval { JSON::PP->new->decode($raw) } or exit 0;
       my $t = $d->{tool_name} // ""; my $i = $d->{tool_input} // {}; my ($old, $new) = ("", "");
       my $disk = ""; if (open my $fh, "<", $ENV{F}) { local $/; $disk = <$fh> // "" }
       if ($t eq "Write") { $old = $disk; $new = $i->{content} // ""; }
@@ -112,9 +113,15 @@ case "$tool" in
         for my $e (@$edits) {
           my ($os, $ns) = ($e->{old_string} // "", $e->{new_string} // "");
           $old .= $os . "\n"; $new .= $ns . "\n";
-          next unless $ok && $os ne "";
-          if ($e->{replace_all}) { $sim =~ s/\Q$os\E/$ns/g or $ok = 0; }
-          else { my $pos = index($sim, $os); if ($pos >= 0) { substr($sim, $pos, length($os)) = $ns } else { $ok = 0 } }
+          next unless $ok;
+          if ($os eq "") {
+            if ($ns ne "") { $sim .= ($sim =~ /\n\z/ ? "" : "\n") . $ns; }
+          } elsif ($e->{replace_all}) {
+            $sim =~ s/\Q$os\E/$ns/g or $ok = 0;
+          } else {
+            my $pos = index($sim, $os);
+            if ($pos >= 0) { substr($sim, $pos, length($os)) = $ns } else { $ok = 0 }
+          }
         }
         if ($ok) { $old = $disk; $new = $sim }
       }
@@ -142,11 +149,12 @@ case "$tool" in
       if ($new =~ $pa) { my $v = $1; print "plan\n" unless $old =~ /^plan_approved:[ \t]*\Q$v\E\s*$/m }
       # a task file whose size gets smaller or whose template gets older loses gates (plan approval, sub-sections): the human decides
       if ($ENV{REL} =~ m{(^|/)\.agent/tasks/[^/]+\.md$}i) {
-        if ($old ne "") {
+        my $old_has_meta = ($old =~ /^(?:template|id|size|type|status):[ \t]*\S/mi) ? 1 : 0;
+        if ($old_has_meta) {
           my %rank = (S => 1, M => 2, L => 3);
-          my ($os) = $old =~ /^size:[ \t]*([SML])\b/mi; my ($ns) = $new =~ /^size:[ \t]*([SML])\b/mi;
+          my ($os) = $old =~ /^size:[ \t]*["\x27]?([SML])["\x27]?\b/mi; my ($ns) = $new =~ /^size:[ \t]*["\x27]?([SML])["\x27]?\b/mi;
           print "lower size\n" if defined $os && (!defined $ns || $rank{uc $ns} < $rank{uc $os});
-          my ($ot) = $old =~ /^template:[ \t]*([0-9]+)/m; my ($nt) = $new =~ /^template:[ \t]*([0-9]+)/m;
+          my ($ot) = $old =~ /^template:[ \t]*["\x27]?([0-9]+)["\x27]?/m; my ($nt) = $new =~ /^template:[ \t]*["\x27]?([0-9]+)["\x27]?/m;
           print "lower template\n" if defined $ot && (!defined $nt || $nt < $ot);
           # feature, fix, refactor … carry plan approval, the full §3 and a test plan; docs/chore/spike do not
           my $fl = qr/^(?:feature|feat|bugfix|fix|hotfix|refactor)$/i;
@@ -156,8 +164,8 @@ case "$tool" in
           my ($oy, $ny) = ($ty->($old), $ty->($new));
           print "lower type\n" if defined $oy && $oy =~ $fl && !(defined $ny && $ny =~ $fl);
         } elsif ($ENV{REL} =~ m{(^|/)\.agent/tasks/TASK-[0-9]+[^/]*\.md$}i) {
-          # a brand-new task file written directly (bypassing kit-new / kit-task new) with downgraded template (< 4) or frontmatter omitting template: drops gates
-          my ($nt) = $new =~ /^template:[ \t]*([0-9]+)/m;
+          # a task file initialized directly (or after a placeholder write with no prior metadata) with downgraded template (< 4) or frontmatter omitting template: drops gates
+          my ($nt) = $new =~ /^template:[ \t]*["\x27]?([0-9]+)["\x27]?/m;
           print "lower template\n" if (defined $nt && $nt < 4) || (!defined $nt && $new =~ /^(?:id|size|type|status):[ \t]*\S/mi);
         }
       }

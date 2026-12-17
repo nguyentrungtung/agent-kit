@@ -635,7 +635,7 @@ sync_local_excludes() { # when --local is set, keep kit artifacts in .git/info/e
   # Include any untracked kit-created files/symlinks outside excluded top-level folders (e.g. partial tracked .claude/, subcomponent configs, docs/)
   {
     printf '%s\n' "$RECORDED"
-    for pat in "$TARGET"/.claude/CLAUDE.md "$TARGET"/.claude/settings.json "$TARGET"/.claude/rules/*.md "$TARGET"/.claude/agents/*.md "$TARGET"/.claude/skills/* "$TARGET"/.gemini/settings.json "$TARGET"/.codex/hooks.json "$TARGET"/.codex/config.toml "$TARGET"/.agents/skills "$TARGET"/.agents/hooks.json "$TARGET"/.agents/rules/*.md "$TARGET"/.agents/plugins/agent-kit-mcp "$TARGET"/openspec/config.yaml "$TARGET"/openspec/specs "$TARGET"/openspec/changes "$TARGET"/openspec/schemas; do
+    for pat in "$TARGET"/.claude/CLAUDE.md "$TARGET"/.claude/settings.json "$TARGET"/.claude/settings.local.json "$TARGET"/.claude/rules/*.md "$TARGET"/.claude/agents/*.md "$TARGET"/.claude/skills/* "$TARGET"/.gemini/settings.json "$TARGET"/.codex/hooks.json "$TARGET"/.codex/config.toml "$TARGET"/.agents/skills "$TARGET"/.agents/hooks.json "$TARGET"/.agents/rules/*.md "$TARGET"/.agents/plugins/agent-kit-mcp "$TARGET"/openspec/config.yaml "$TARGET"/openspec/specs "$TARGET"/openspec/changes "$TARGET"/openspec/schemas; do
       [ -e "$pat" ] || [ -L "$pat" ] || continue
       printf '%s\n' "${pat#"$TARGET"/}"
     done
@@ -1194,19 +1194,63 @@ generate_dependabot() { # .github/dependabot.yml from the components (weekly, mi
 }
 
 generate_gitlab_cd() { # .gitlab/ci/cd.yml for components that have a Dockerfile (module devops, git_provider=gitlab)
-  local out="$TARGET/.gitlab/ci/cd.yml" tmp lines="" scan_imgs="" i p n ctx
+  local out="$TARGET/.gitlab/ci/cd.yml" tmp lines="" scan_imgs="" seen_ids=" " i j p ctx dest base_n n suffix df_rel other_p
+  local find_args=() dfs=() found_rel
   [ -f "$out" ] && [ $FORCE -eq 0 ] && return 0
   [ -f "$MODULES/devops/gitlab-cd.yml.tpl" ] || return 0
   for i in "${!C_PATH[@]}"; do
-    [ -n "$(comp_dockerfile "$i")" ] || continue
     p="${C_PATH[$i]}"
-    if [ "$p" = "." ]; then n=app; ctx="."; else n="$(slug "$(basename "$p")")"; ctx="${p#./}"; fi
+    if [ "$p" = "." ]; then
+      ctx="."; dest="$TARGET"; base_n="app"
+    else
+      ctx="${p#./}"; ctx="${ctx%/}"; [ -n "$ctx" ] || ctx="."
+      if [ "$ctx" = "." ]; then dest="$TARGET"; base_n="app"; else dest="$TARGET/$ctx"; base_n="$(slug "$ctx")"; fi
+      [ -n "$base_n" ] || base_n="app"
+    fi
+    # Resolve the component's actual Dockerfile instead of assuming <context>/Dockerfile from stack templates
+    df_rel=""
+    if [ -f "$dest/Dockerfile" ]; then
+      if [ "$ctx" = "." ]; then df_rel="Dockerfile"; else df_rel="${ctx}/Dockerfile"; fi
+    elif [ -d "$dest" ]; then
+      find_args=("$dest" -maxdepth 3 "(" -name .git -o -name .agent -o -name node_modules -o -name .venv -o -name target -o -name dist -o -name build -o -name vendor -o -name dbt_packages)
+      if [ "$ctx" = "." ]; then
+        for j in "${!C_PATH[@]}"; do
+          [ "$j" = "$i" ] && continue
+          other_p="${C_PATH[$j]#./}"; other_p="${other_p%/}"
+          [ -n "$other_p" ] && [ "$other_p" != "." ] && find_args+=(-o -path "$TARGET/$other_p")
+        done
+      fi
+      find_args+=(")" -prune -o -type f -iname "Dockerfile*" ! -name "*.kit-new" ! -name "*.bak-kit" ! -name "*.md" ! -name "*.example" ! -name "*.sample" -print)
+      dfs=()
+      while IFS= read -r found_rel; do
+        [ -n "$found_rel" ] && dfs+=("${found_rel#"$TARGET"/}")
+      done < <(find "${find_args[@]}" 2>/dev/null | sort)
+      if [ "${#dfs[@]}" -eq 1 ]; then
+        df_rel="${dfs[0]}"
+      elif [ "${#dfs[@]}" -gt 1 ]; then
+        note "[$p] found multiple Dockerfiles (${dfs[*]}) — skipped GitLab CD build job; add a build-${base_n} job in .gitlab/ci/cd.yml setting COMP_DOCKERFILE to the Dockerfile to build"
+        continue
+      fi
+    fi
+    if [ -z "$df_rel" ]; then
+      if [ -n "$(comp_dockerfile "$i")" ]; then
+        note "[$p] no Dockerfile found — skipped GitLab CD build job; add a Dockerfile and configure a build-${base_n} job (setting COMP_DOCKERFILE) in .gitlab/ci/cd.yml"
+      fi
+      continue
+    fi
+    n="$base_n"; suffix=2
+    while case "$seen_ids" in *" $n "*) true ;; *) false ;; esac; do
+      n="${base_n}-${suffix}"
+      suffix=$((suffix + 1))
+    done
+    seen_ids="${seen_ids}${n} "
     scan_imgs="${scan_imgs:+$scan_imgs }$n"
     lines="${lines}build-${n}:
   extends: .build-image
   variables:
     COMP_IMAGE: ${n}
     COMP_CONTEXT: ${ctx}
+    COMP_DOCKERFILE: ${df_rel}
 
 "
   done
@@ -1339,12 +1383,27 @@ wire_harnesses() { # one source of truth (.agent/skills + AGENTS.md + .agent/plu
     [ -e "$TARGET/.agents/skills" ] || [ -L "$TARGET/.agents/skills" ] || ln -s "../.agent/skills" "$TARGET/.agents/skills"
   fi
   # Unified MCP registry (.agent/mcp.json canonical + auto-sync enabled harnesses & prune removed servers)
+  local mcp_rc=0 mcp_out=""
   if [ -f "$TARGET/.agent/scripts/kit-mcp" ]; then
     chmod +x "$TARGET/.agent/scripts/kit-mcp" 2>/dev/null || true
-    (cd "$TARGET" && "$TARGET/.agent/scripts/kit-mcp" sync --target auto --prune >/dev/null 2>&1) || true
+    if [ $LOCAL_ONLY -eq 1 ]; then
+      if harness_enabled claude && { git -C "$TARGET" ls-files --error-unmatch -- .mcp.json >/dev/null 2>&1 || git -C "$TARGET" ls-files --error-unmatch -- .claude/settings.local.json >/dev/null 2>&1; }; then
+        note "local-only mode: .mcp.json is tracked by git — left unchanged (canonical MCP registry synced to .agent/mcp.json)"
+      fi
+      if harness_enabled codex && git -C "$TARGET" ls-files --error-unmatch -- .codex/config.toml >/dev/null 2>&1; then
+        note "local-only mode: .codex/config.toml is tracked by git — left unchanged (canonical MCP registry synced to .agent/mcp.json)"
+      fi
+      if harness_enabled antigravity && { git -C "$TARGET" ls-files --error-unmatch -- .agents/plugins/agent-kit-mcp/mcp_config.json >/dev/null 2>&1 || git -C "$TARGET" ls-files --error-unmatch -- .agents/plugins/agent-kit-mcp/plugin.json >/dev/null 2>&1; }; then
+        note "local-only mode: .agents/plugins/agent-kit-mcp/mcp_config.json is tracked by git — left unchanged (canonical MCP registry synced to .agent/mcp.json)"
+      fi
+    fi
+    mcp_out="$(cd "$TARGET" && KIT_LOCAL_ONLY="$LOCAL_ONLY" "$TARGET/.agent/scripts/kit-mcp" sync --target auto --prune 2>&1)" || mcp_rc=$?
+    if [ "$mcp_rc" -ne 0 ] && [ -n "$mcp_out" ]; then
+      printf '%s\n' "$mcp_out" >&2
+    fi
     [ -f "$TARGET/.agent/mcp.json" ] && record .agent/mcp.json
   fi
-  return 0
+  return "$mcp_rc"
 }
 
 render_playbooks() { # fill AGENTS.md §1b (active plugins) & §6 (installed skills)
@@ -1415,6 +1474,9 @@ sync_project_keys() { # add keys that newer kits introduced; never change values
     [ "$k" = require_project_context ] && line="require_project_context: false   # upgraded project: true = kit-task start refuses feature/fix tasks while .agent/context/PROJECT.md has TODO"
     [ "$k" = ci_docs_only_regex ] && ! grep -q "^$k:" "$cfg" && { line="ci_docs_only_regex:   # upgraded project: empty = CI always runs everything; set it (see .agent/project.yaml.tpl in the kit) to let docs-only PRs skip install/lint/tests/build"; note "project.yaml: ci_docs_only_regex added empty — docs-only PRs still run the whole CI; set it to opt in (does your build or tests read docs/ or *.md? then leave it empty)"; }
     [ "$k" = require_human_decisions ] && line="require_human_decisions: false   # upgraded project: true = kit-task verify fails when a task sets an ADR to accepted/rejected without decided_by: (kit-adr accept|reject)"
+    [ "$k" = size_files_m ] && line="size_files_m: 0                # upgraded project: 0 = no limit (new projects default to 60 — set 60 to opt in)"
+    [ "$k" = require_independent_review ] && line="require_independent_review: false   # upgraded project: false = off (new projects default to true — set true to reject self-review / 'by agent'-only review entries)"
+    [ "$k" = max_manual_test_pct ] && line="max_manual_test_pct: 0         # upgraded project: 0 = off (new projects default to 20 — set 20 to cap manual test rows in docs/qa/TASK-NNN.md)"
     grep -q "^$k:" "$cfg" || { echo "$line" >> "$cfg"; added="$added $k"; }
   done < "$CORE/.agent/project.yaml.tpl"
   [ -z "$added" ] || say "project.yaml: added new keys:$added"
@@ -1541,12 +1603,19 @@ insert_ci_setup() {
     fi
   else
     gl_jobs="$(mktemp)"
+    # Reserve the repo-wide job slug ('gates' -> kit-quality-gates) before allocating component job names
+    comp_seen=" gates "
     for i in "${!C_PATH[@]}"; do
       p="${C_PATH[$i]}"; s="${C_STACK[$i]}"
       si="$(yget "$(stack_yaml "$s")" ci_image)"; si="${si:-debian:bookworm}"
-      if [ "$p" = "." ]; then comp_slug="root"; prefix=""; else comp_slug="$(slug "$p")"; prefix="${p#./}/"; fi
-      case " $comp_seen " in *" $comp_slug "*) comp_slug="${comp_slug}-${i}" ;; esac
-      comp_seen="$comp_seen $comp_slug"
+      if [ "$p" = "." ]; then comp_slug="root"; prefix=""; else comp_slug="$(slug "${p#./}")"; prefix="${p#./}/"; fi
+      [ -n "$comp_slug" ] || comp_slug="comp"
+      local base_slug="$comp_slug" slug_n=2
+      while case "$comp_seen" in *" $comp_slug "*) true ;; *) false ;; esac; do
+        comp_slug="${base_slug}-${slug_n}"
+        slug_n=$((slug_n + 1))
+      done
+      comp_seen="${comp_seen}${comp_slug} "
       {
         printf 'kit-quality-%s:\n' "$comp_slug"
         printf '  extends: .kit-rules\n'
@@ -2087,7 +2156,7 @@ cmd_init() {
     NOTES="$NOTES
    - CI/CD workflows & PR/MR templates off by default (--ci none; git_provider='$PROVIDER' stays active for kit-task) — re-run with --ci auto when ready"
   fi
-  wire_harnesses
+  wire_harnesses || note "MCP sync failed for one or more harnesses — fix the reported config and re-run .agent/scripts/kit-mcp sync --target auto --prune"
   render_playbooks
   insert_ci_setup
   chmod +x "$TARGET"/.agent/scripts/* "$TARGET"/.agent/hooks/*.sh "$TARGET"/.agent/githooks/* "$TARGET"/.agent/plugins/*/*.sh "$TARGET"/.githooks/* 2>/dev/null || true
@@ -2200,7 +2269,7 @@ cmd_add() {
   LANG_DOCS="$(yget "$cfg" docs_language)"; render_module_placeholders
   local agents_untouched=0
   [ -f "$TARGET/AGENTS.md" ] && [ "$(manifest_hash AGENTS.md)" = "$(sha "$TARGET/AGENTS.md")" ] && agents_untouched=1
-  wire_harnesses
+  wire_harnesses || note "MCP sync failed for one or more harnesses — fix the reported config and re-run .agent/scripts/kit-mcp sync --target auto --prune"
   render_playbooks
   [ $agents_untouched -eq 1 ] && record AGENTS.md
   chmod +x "$TARGET"/.agent/scripts/* "$TARGET"/.agent/hooks/*.sh "$TARGET"/.agent/githooks/* "$TARGET"/.agent/plugins/*/*.sh "$TARGET"/.githooks/* 2>/dev/null || true
@@ -2267,33 +2336,51 @@ cmd_remove() {
     [ "$m" = devops ] && [ -d "$MODULES/devops/catalog" ] && find "$MODULES/devops/catalog" -type f | sed "s#^$MODULES/devops/catalog/#.agent/docker/catalog/#" >> "$keep_list"
   done
 
-  local removed_list kept_mod="" removed_cnt=0 mh d
+  local removed_list kept_mod="" moved_mod="" removed_cnt=0 mh d
   removed_list="$(mktemp)"
   _rm_mod_file() { # _rm_mod_file <src> <rel>
-    local src="$1" rel="$2" dst="$TARGET/$2"
+    local src="$1" rel="$2" dst="$TARGET/$2" is_modified=0
     [ -e "$dst" ] || [ -L "$dst" ] || return 0
     grep -qxF -- "$rel" "$keep_list" && return 0
     mh="$(manifest_hash "$rel")"
     if [ $FORCE -eq 1 ]; then
-      rm -f "$dst"
-      printf '%s\n' "$rel" >> "$removed_list"
-      removed_cnt=$((removed_cnt+1))
+      is_modified=0
     elif [ -n "$mh" ]; then
-      if [ "$mh" = "$(sha "$dst")" ]; then
-        rm -f "$dst"
-        printf '%s\n' "$rel" >> "$removed_list"
-        removed_cnt=$((removed_cnt+1))
-      else
-        kept_mod="$kept_mod $rel"
-        return 0
-      fi
-    elif cmp -s "$src" "$dst"; then
+      [ "$mh" = "$(sha "$dst")" ] || is_modified=1
+    elif ! cmp -s "$src" "$dst"; then
+      is_modified=1
+    fi
+    if [ "$is_modified" -eq 1 ]; then
+      # Modified plugin files under .agent/plugins/ must not remain in active plugin discovery (where kit-mcp,
+      # hooks, or AGENTS.md still load them and kit upgrade deletes orphaned plugin directories). Move them to
+      # .agent/removed-plugins/ so the edit is preserved outside discovery and upgrade cleanup.
+      case "$rel" in
+        .agent/plugins/*)
+          local sub bak_rel bak_dst
+          sub="${rel#.agent/plugins/}"
+          bak_rel=".agent/removed-plugins/${sub}"
+          bak_dst="$TARGET/.agent/removed-plugins/${sub}"
+          mkdir -p "$(dirname "$bak_dst")"
+          if [ -e "$bak_dst" ] && ! cmp -s "$dst" "$bak_dst"; then
+            local n=1
+            while [ -e "${bak_dst}.${n}" ]; do n=$((n + 1)); done
+            bak_rel="${bak_rel}.${n}"
+            bak_dst="${bak_dst}.${n}"
+          fi
+          mv "$dst" "$bak_dst"
+          printf '%s\n' "$rel" >> "$removed_list"
+          moved_mod="${moved_mod}${rel} -> ${bak_rel}
+"
+          ;;
+        *)
+          kept_mod="$kept_mod $rel"
+          return 0
+          ;;
+      esac
+    else
       rm -f "$dst"
       printf '%s\n' "$rel" >> "$removed_list"
       removed_cnt=$((removed_cnt+1))
-    else
-      kept_mod="$kept_mod $rel"
-      return 0
     fi
     d="$(dirname "$dst")"
     while [ "$d" != "$TARGET" ] && [ "$d" != "$TARGET/.agent" ] && [ "$d" != "/" ]; do
@@ -2315,36 +2402,18 @@ cmd_remove() {
         _rm_mod_file "$f" "$rel"
       done < <(find "$MODULES/devops/catalog" -type f -print0)
     fi
-    # Clear unmodified module default cmd_* values in project.yaml so kit-doctor stays green
-    if [ -f "$MODULES/$m/project.add" ]; then
-      local l k def_v cur_v
-      while IFS= read -r l; do
-        k="${l%%:*}"
-        case "$k" in cmd_*) ;; *) continue ;; esac
-        def_v="$(printf '%s' "${l#*:}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+#[^&|;]*$//; s/[[:space:]]+$//')"
-        [ -n "$def_v" ] || continue
-        cur_v="$(cmd_of "$cfg" "$k" | tr -d '\r')"
-        if [ "$cur_v" = "$def_v" ]; then
-          set_cmd "$cfg" "$k" ""
-        fi
-      done < "$MODULES/$m/project.add"
-    fi
   done
   rm -f "$keep_list"
 
-  # Update modules: in project.yaml and kit.lock
-  local mod_line; mod_line="$(kv_line modules "$MODS")"
-  V="$MODS" awk 'index($0, "modules:") == 1 { print "modules:" (ENVIRON["V"] == "" ? "" : " " ENVIRON["V"]); next } { print }' "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
-  V="$MODS" awk 'index($0, "modules:") == 1 { print "modules:" (ENVIRON["V"] == "" ? "" : " " ENVIRON["V"]); next } { print }' "$lock" > "$lock.tmp" && mv "$lock.tmp" "$lock"
-
-  # Re-wire harnesses (cleans dangling skill symlinks, refreshes untouched .claude/settings.json, re-syncs MCP with --prune)
-  local agents_untouched=0
+  # Re-wire harnesses BEFORE committing kit.lock/project.yaml so a failed MCP prune retains the module in
+  # .agent/kit.lock and re-running `kit remove` cleanly retries pruning the failed harness(es).
+  local agents_untouched=0 mcp_rc=0
   [ -f "$TARGET/AGENTS.md" ] && [ "$(manifest_hash AGENTS.md)" = "$(sha "$TARGET/AGENTS.md")" ] && agents_untouched=1
-  wire_harnesses
+  wire_harnesses || mcp_rc=$?
   render_playbooks
   [ $agents_untouched -eq 1 ] && record AGENTS.md
 
-  # Refresh .agent/kit.manifest: drop removed files (and .agent/mcp.json if deleted), update re-rendered hashes
+  # Refresh .agent/kit.manifest: drop removed/preserved-out plugin files (and .agent/mcp.json if deleted), update re-rendered hashes
   if [ -f "$TARGET/.agent/kit.manifest" ]; then
     local mf="$TARGET/.agent/kit.manifest"
     [ -f "$TARGET/.agent/mcp.json" ] || printf '%s\n' ".agent/mcp.json" >> "$removed_list"
@@ -2360,11 +2429,43 @@ cmd_remove() {
   fi
   rm -f "$removed_list"
   sync_local_excludes
-  say "removed: $to_remove — $removed_cnt file(s) removed"
+
+  if [ -n "$moved_mod" ]; then
+    note "preserved user-modified plugin file(s) outside active plugin discovery (kept across kit upgrade):"
+    while IFS= read -r rel; do [ -n "$rel" ] && printf '   - %s\n' "$rel" >&2; done <<< "$moved_mod"
+  fi
   if [ -n "$kept_mod" ]; then
     note "kept user-modified module file(s) (pass --force to remove them):"
     for rel in $kept_mod; do printf '   - %s\n' "$rel" >&2; done
   fi
+
+  if [ "$mcp_rc" -ne 0 ]; then
+    note "MCP prune failed for one or more harnesses — kept '$to_remove' in .agent/kit.lock and .agent/project.yaml; fix the failed harness config and re-run: kit remove $to_remove --dir $TARGET"
+    return "$mcp_rc"
+  fi
+
+  # Clear unmodified module default cmd_* values in project.yaml so kit-doctor stays green
+  for m in $to_remove; do
+    if [ -f "$MODULES/$m/project.add" ]; then
+      local l k def_v cur_v
+      while IFS= read -r l; do
+        k="${l%%:*}"
+        case "$k" in cmd_*) ;; *) continue ;; esac
+        def_v="$(printf '%s' "${l#*:}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+#[^&|;]*$//; s/[[:space:]]+$//')"
+        [ -n "$def_v" ] || continue
+        cur_v="$(cmd_of "$cfg" "$k" | tr -d '\r')"
+        if [ "$cur_v" = "$def_v" ]; then
+          set_cmd "$cfg" "$k" ""
+        fi
+      done < "$MODULES/$m/project.add"
+    fi
+  done
+
+  # Commit updated modules: in project.yaml and kit.lock ONLY after MCP prune succeeded across every harness
+  V="$MODS" awk 'index($0, "modules:") == 1 { print "modules:" (ENVIRON["V"] == "" ? "" : " " ENVIRON["V"]); next } { print }' "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
+  V="$MODS" awk 'index($0, "modules:") == 1 { print "modules:" (ENVIRON["V"] == "" ? "" : " " ENVIRON["V"]); next } { print }' "$lock" > "$lock.tmp" && mv "$lock.tmp" "$lock"
+
+  say "removed: $to_remove — $removed_cnt file(s) removed"
   return 0
 }
 
@@ -2717,7 +2818,8 @@ cmd_upgrade() {
 $gen_f"
     fi
   done
-  wire_harnesses; render_playbooks; insert_ci_setup
+  wire_harnesses || note "MCP sync failed for one or more harnesses — fix the reported config and re-run .agent/scripts/kit-mcp sync --target auto --prune"
+  render_playbooks; insert_ci_setup
   chmod +x "$TARGET"/.agent/scripts/* "$TARGET"/.agent/hooks/*.sh "$TARGET"/.agent/githooks/* "$TARGET"/.agent/plugins/*/*.sh "$TARGET"/.githooks/* 2>/dev/null || true
   write_manifest
   sync_local_excludes

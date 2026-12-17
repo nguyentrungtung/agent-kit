@@ -20,7 +20,7 @@ Bản nâng cấp lớn tổng hợp từ thực chiến trên dự án monorepo
   - `kit-kb`: che GitLab token, harvest từ `origin/develop` kèm content hash ADR + trích dòng Decision, tìm kiếm hỗ trợ dấu tiếng Việt NFD & alias stack, nhắc khi inbox `>= 10`.
 - **MCP Profiles, đồng bộ đa harness & bộ module mới:**
   - `kit-mcp`: hỗ trợ đủ `stdio` và `http` (`url`/`httpUrl`), metadata `mcp.meta.json` và profile (`core`, `lsp`, `ui-debug`, `db`) qua `kit-mcp profile list|use|reset`; đồng bộ tự động tới cả **Claude** (`.mcp.json` — sửa lỗi cũ bị bỏ qua khi `init`), **Gemini** (`.gemini/settings.json`), **Codex** (`.codex/config.toml` trong khối `# kit:mcp:start..end`), và **Antigravity** (`.agents/plugins/agent-kit-mcp/`); từ chối sync nếu phát hiện secret dạng literal thay vì `${ENV_VAR}`.
-  - `serena` chạy mặc định `--mode read-only`.
+  - `serena` chạy mặc định `--context ide --mode planning` (chỉ đọc, loại bỏ tool chỉnh sửa).
   - Thêm 3 module tuỳ chọn read-only: **`context7`** (tra cứu docs thư viện qua Streamable HTTP), **`browser-qa`** (Chrome DevTools MCP headless slim cho `localhost`), và **`postgres-mcp`** (chế độ `restricted` chỉ đọc trên DB dev local).
   - **`kit-db` (mới):** CLI đọc schema/EXPLAIN cho Postgres local với `default_transaction_read_only=on`, `statement_timeout=5s`, chặn mọi DDL/DML/host ngoài localhost.
 - **GitLab Free CI/CD Parity, Forge Abstraction & Guardrail Integrity Gates:**
@@ -31,7 +31,7 @@ Bản nâng cấp lớn tổng hợp từ thực chiến trên dự án monorepo
 - **Quản lý vòng đời module (`kit remove`):**
   - Thêm lệnh **`kit remove <module…> [--dir <project>] [--force]`** gỡ sạch file module chưa chỉnh sửa theo `.agent/kit.manifest` (cảnh báo và giữ nguyên file người dùng đã sửa trừ khi truyền `--force`), dọn symlink skill treo, cập nhật `kit.lock`/`project.yaml`/`AGENTS.md`/`.claude/settings.json` và tự chạy `kit-mcp sync --target auto --prune`.
 
-**Nâng cấp:** chạy `kit upgrade <dir>`. Dự án đang có task `template: 4` và pipeline single-stack GitLab giữ nguyên tương thích ngược; `kit upgrade` tự nối native hooks cho các harness đã bật trong `kit.lock` và giữ mọi tuỳ biến của bạn.
+**Nâng cấp:** chạy `kit upgrade <dir>`. Dự án đang có task `template: 4` và pipeline single-stack GitLab giữ nguyên tương thích ngược; `kit upgrade` thêm `size_files_m: 0`, `require_independent_review: false`, `max_manual_test_pct: 0` ở chế độ tắt (opt-in cho repo cũ, trong khi dự án mới mặc định bật), tự nối native hooks cho các harness đã bật trong `kit.lock` và giữ mọi tuỳ biến của bạn.
 
 ## 0.28.0 — PR chỉ đổi tài liệu chạy CI nhanh, đóng task không cần PR riêng
 

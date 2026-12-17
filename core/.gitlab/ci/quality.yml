@@ -16,7 +16,7 @@
 .kit-quality-component:
   extends: .kit-quality-base
   script:
-    - '[ "${KIT_CODE:-true}" = "false" ] && exit 0'
+    - '[ "${KIT_CODE:-true}" != "false" ] || exit 0'
     - .agent/scripts/kit-run --component "$KIT_COMPONENT" install format_check lint typecheck arch testcov build
 
 # Java (Maven) component with Maven cache, optional Testcontainers DinD (extend .kit-dind or .kit-ci-services), JUnit & JaCoCo widgets
@@ -36,7 +36,7 @@
       - .m2/repository
     policy: pull-push
   script:
-    - '[ "${KIT_CODE:-true}" = "false" ] && exit 0'
+    - '[ "${KIT_CODE:-true}" != "false" ] || exit 0'
     - .agent/scripts/kit-run --component "$KIT_COMPONENT" install format_check lint typecheck arch testcov build
     - |
       if [ -f "${KIT_COMPONENT_DIR}/target/site/jacoco/jacoco.csv" ]; then
@@ -69,7 +69,7 @@
       - .npm
     policy: pull-push
   script:
-    - '[ "${KIT_CODE:-true}" = "false" ] && exit 0'
+    - '[ "${KIT_CODE:-true}" != "false" ] || exit 0'
     - .agent/scripts/kit-run --component "$KIT_COMPONENT" install format_check lint typecheck arch testcov build
   coverage: '/All files[^|]*\|[^|]*\s+([\d\.]+)/'
   artifacts:
@@ -106,7 +106,7 @@
         curl -fsSL "https://github.com/tufin/oasdiff/releases/download/v${v}/oasdiff_${v}_linux_${arch}.tar.gz" | tar -xz -C /usr/local/bin oasdiff
       fi
   script:
-    - '[ "${KIT_CODE:-true}" = "false" ] && exit 0'
+    - '[ "${KIT_CODE:-true}" != "false" ] || exit 0'
     - .agent/scripts/kit-ci api
 
 # Ops lint (native hadolint + shellcheck + GitLab CI YAML syntax — avoids DinD docker run -v empty-mount trap)
@@ -116,5 +116,5 @@
   before_script:
     - apt-get update -qq && apt-get install -y -qq --no-install-recommends bash git shellcheck python3 python3-yaml >/dev/null
   script:
-    - '[ "${KIT_CODE:-true}" = "false" ] && exit 0'
+    - '[ "${KIT_CODE:-true}" != "false" ] || exit 0'
     - .agent/scripts/kit-run ops
