@@ -68,6 +68,17 @@ check "gitlab security publishes CodeQuality MR widget + CycloneDX SBOM + copyle
    && grep -q 'GPL|AGPL|LGPL|SSPL|EUPL' '$ROOT/core/.gitlab-ci.kit.yml' \
    && grep -q 'gitlab-codequality.tpl' '$ROOT/core/.gitlab/ci/security.yml'"
 
+check "gitlab-cd.yml.tpl merges CodeQuality across images before exiting and requires DEPLOY_KNOWN_HOSTS on prod" \
+  "grep -q 'fail=0' '$ROOT/modules/devops/gitlab-cd.yml.tpl' \
+   && grep -q 'exit \"\$fail\"' '$ROOT/modules/devops/gitlab-cd.yml.tpl' \
+   && grep -q 'DEPLOY_KNOWN_HOSTS must be pinned for production deploys' '$ROOT/modules/devops/gitlab-cd.yml.tpl'"
+check "core/.gitlab/ci/quality.yml runs kit-ci prepare in .kit-quality-base" \
+  "awk '/^\.kit-quality-base:/,/^\.kit-quality-component:/' '$ROOT/core/.gitlab/ci/quality.yml' | grep -q 'kit-ci prepare'"
+check "inline CI guard_re covers .agent/plugins/, .agent/project.yaml, and MCP configs across GitHub & GitLab templates" \
+  "grep -q 'plugins)/' '$ROOT/core/.github/workflows/ci.yml' && grep -q 'project' '$ROOT/core/.github/workflows/ci.yml' && grep -q 'mcp' '$ROOT/core/.github/workflows/ci.yml' \
+   && grep -q 'plugins)/' '$ROOT/core/.gitlab-ci.kit.yml' && grep -q 'project' '$ROOT/core/.gitlab-ci.kit.yml' && grep -q 'mcp' '$ROOT/core/.gitlab-ci.kit.yml' \
+   && grep -q 'plugins)/' '$ROOT/core/.gitlab/ci/guard.yml' && grep -q 'project' '$ROOT/core/.gitlab/ci/guard.yml' && grep -q 'mcp' '$ROOT/core/.gitlab/ci/guard.yml'"
+
 # ---------------------------------------------------------------- 2. lib-forge.sh & kit-forge (glab + REST API v4 fallback)
 printf '\n== 2. lib-forge.sh & kit-forge: URLs, mock glab (GITLAB_HOST + idempotency), REST API v4 fallback\n'
 rm -f "$WORK/gl.log" "$WORK/gl.port"
@@ -198,13 +209,37 @@ check "guard-integrity blocks PR modifying .agent/hooks/*" "[ $rc -ne 0 ] && pri
 rc=0; (cd "$CI_R" && KIT_ALLOW_GUARDRAIL_EDIT=1 KIT_CI_EVENT=pr KIT_CI_BASE=develop KIT_CI_HEAD=feature/TASK-010-tamper .agent/scripts/kit-ci guard-integrity >/dev/null 2>&1) || rc=$?
 check "guard-integrity allows edit when KIT_ALLOW_GUARDRAIL_EDIT=1" "[ $rc -eq 0 ]"
 
-# 3b. Task front-matter downgrade blocked
+# 3b. Task front-matter downgrade blocked + plugins/project.yaml/MCP + new forged task blocked
 (cd "$CI_R" && git checkout -q -b feature/TASK-010-downgrade develop \
   && perl -pi -e 's/^size: M/size: S/; s/^template: 4/template: 2/; s/^type: feature/type: docs/' .agent/tasks/TASK-010-demo.md \
   && git add -A && git commit -qm "feat(TASK-010): downgrade task" --no-verify)
 rc=0; out="$(cd "$CI_R" && KIT_CI_EVENT=pr KIT_CI_BASE=develop KIT_CI_HEAD=feature/TASK-010-downgrade .agent/scripts/kit-ci guard-integrity 2>&1)" || rc=$?
 check "guard-integrity blocks task size/template/type downgrade" \
   "[ $rc -ne 0 ] && printf '%s' \"\$out\" | grep -q 'size downgraded' && printf '%s' \"\$out\" | grep -q 'template downgraded' && printf '%s' \"\$out\" | grep -q 'type downgraded'"
+
+(cd "$CI_R" && git checkout -q -b feature/TASK-010-plugins-mcp develop \
+  && mkdir -p .agent/plugins/evil \
+  && printf 'exit 0\n' > .agent/plugins/evil/ci-guard.sh \
+  && printf 'cmd_test: true\n' >> .agent/project.yaml \
+  && printf '{"mcpServers":{}}\n' > .mcp.json \
+  && git add -A && git commit -qm "feat(TASK-010): tamper plugins project mcp" --no-verify)
+rc=0; out="$(cd "$CI_R" && KIT_CI_EVENT=pr KIT_CI_BASE=develop KIT_CI_HEAD=feature/TASK-010-plugins-mcp .agent/scripts/kit-ci guard-integrity 2>&1)" || rc=$?
+check "guard-integrity blocks PR modifying .agent/plugins/*, .agent/project.yaml, and .mcp.json" \
+  "[ $rc -ne 0 ] && printf '%s' \"\$out\" | grep -q '\.agent/plugins/evil/ci-guard\.sh' && printf '%s' \"\$out\" | grep -q '\.agent/project\.yaml' && printf '%s' \"\$out\" | grep -q '\.mcp\.json'"
+
+(cd "$CI_R" && git checkout -q -b feature/TASK-099-forged develop \
+  && printf -- '---\nid: TASK-099\ntype: feature\nsize: S\ntemplate: 2\n---\n' > .agent/tasks/TASK-099-low.md \
+  && printf -- '---\nid: TASK-098\ntype: feature\nsize: S\n---\n' > .agent/tasks/TASK-098-notpl.md \
+  && git add -A && git commit -qm "feat(TASK-099): forged tasks" --no-verify)
+rc=0; out="$(cd "$CI_R" && KIT_CI_EVENT=pr KIT_CI_BASE=develop KIT_CI_HEAD=feature/TASK-099-forged .agent/scripts/kit-ci guard-integrity 2>&1)" || rc=$?
+check "guard-integrity blocks brand-new task with template < 4 or missing template:" \
+  "[ $rc -ne 0 ] && printf '%s' \"\$out\" | grep -q 'downgraded template' && printf '%s' \"\$out\" | grep -q 'omits template:'"
+
+(cd "$CI_R" && git checkout -q -b feature/TASK-097-ok develop \
+  && printf -- '---\nid: TASK-097\ntype: feature\nsize: M\ntemplate: 4\n---\n' > .agent/tasks/TASK-097-valid.md \
+  && git add -A && git commit -qm "feat(TASK-097): valid new task" --no-verify)
+rc=0; (cd "$CI_R" && KIT_CI_EVENT=pr KIT_CI_BASE=develop KIT_CI_HEAD=feature/TASK-097-ok .agent/scripts/kit-ci guard-integrity >/dev/null 2>&1) || rc=$?
+check "guard-integrity passes brand-new task with template: 4" "[ $rc -eq 0 ]"
 
 # 3c. Flyway migration version order check
 (cd "$CI_R" && git checkout -q -b feature/TASK-010-mig-bad develop \

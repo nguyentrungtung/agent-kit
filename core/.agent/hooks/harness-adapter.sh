@@ -159,8 +159,8 @@ invocations="$(H="$HARNESS" E="$EVENT" RAW="$RAW_IN" perl -MJSON::PP -e '
   };
 
   my $lc = lc $tname;
-  # MCP tools
-  if ($lc =~ /^mcp__/) {
+  # MCP tools (covers both mcp__* and single-underscore mcp_*)
+  if ($lc =~ /^mcp_/) {
     $emit->("guard-mcp.sh", $tname, $args) if $ev eq "PreToolUse";
     exit 0;
   }

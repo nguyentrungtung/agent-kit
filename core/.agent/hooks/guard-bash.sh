@@ -732,11 +732,15 @@ if re '(?m)(^|/)\.mcp\.json$|(^|/)\.agent/mcp\.json$|(^|/)\.codex/config\.toml$|
    || { re '(?m)^SCRIPT$' "$write_targets" && re '(\.mcp\.json|\.agent/mcp\.json|\.codex/config\.toml|\.agents/plugins/[^/\s]+/mcp_config\.json)' "$c"; }; then
   ask "changing MCP config from the shell — it controls external tool servers and permissions: $cmd"
 fi
-if { re 'plan_approved:\s*[^\s\x27\x22]' "$c_cmd" || re 'plan_approved:\s*[^\s\x27\x22]' "$c_code"; } && re "$writes" "$c_w"; then
-  ask "writing 'plan_approved:' from the shell — only a human approves the plan (.agent/scripts/kit-task plan-ok <TASK-ID>): $cmd"
+if re 'plan_approved:\s*[^\s\x27\x22]' "$c" && re "$writes" "$c_w"; then
+  if [ -z "$write_targets" ] || re '(?mi)(\.md$|^SCRIPT$)' "$write_targets"; then
+    ask "writing 'plan_approved:' from the shell — only a human approves the plan (.agent/scripts/kit-task plan-ok <TASK-ID>): $cmd"
+  fi
 fi
-if { re '(?i)status:\s*[\\"\x27]*(accepted|rejected)' "$c_cmd" || re '(?i)status:\s*[\\"\x27]*(accepted|rejected)' "$c_code"; } && re "$writes" "$c_w"; then
-  ask "setting an ADR status from the shell — only a human decides (.agent/scripts/kit-adr accept|reject <NNNN>): $cmd"
+if re '(?i)status:\s*[\\"\x27]*(accepted|rejected)' "$c" && re "$writes" "$c_w"; then
+  if [ -z "$write_targets" ] || re '(?mi)(\.md$|^SCRIPT$)' "$write_targets"; then
+    ask "setting an ADR status from the shell — only a human decides (.agent/scripts/kit-adr accept|reject <NNNN>): $cmd"
+  fi
 fi
 
 exit 0

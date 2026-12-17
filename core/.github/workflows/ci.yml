@@ -32,7 +32,7 @@ jobs:
           fi
           git fetch -q origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
           changed="$(git -c core.quotePath=false diff --name-only --no-renames "origin/${BASE_REF}...HEAD")"
-          guard_re='^(\.agent/(hooks|githooks|scripts)/|\.githooks/|\.claude/settings(\.local)?\.json$|\.agents/hooks\.json$|\.codex/hooks\.json$|\.gemini/settings\.json$|\.github/workflows/|\.gitlab-ci(\.kit)?\.ya?ml$|\.gitlab/ci/)'
+          guard_re='^(\.agent/(hooks|githooks|scripts|plugins)/|\.agent/project\.yaml$|\.githooks/|\.claude/settings(\.local)?\.json$|\.agents/hooks\.json$|\.codex/hooks\.json$|\.gemini/settings\.json$|\.mcp\.json$|\.agent/mcp\.json$|\.codex/config\.toml$|\.agents/plugins/[^/]+/mcp_config\.json$|\.github/workflows/|\.gitlab-ci(\.kit)?\.ya?ml$|\.gitlab/ci/)'
           bad=0
           while IFS= read -r f; do
             [ -n "$f" ] || continue

@@ -9,6 +9,8 @@
       artifacts: true
   variables:
     TZ: "UTC"
+  before_script:
+    - .agent/scripts/kit-ci prepare
 
 # Generic per-component template using `kit-run --component <KIT_COMPONENT>`
 .kit-quality-component:

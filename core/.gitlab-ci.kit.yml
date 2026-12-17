@@ -57,7 +57,7 @@ kit-guard:
             base="origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
           fi
           if [ -n "$base" ] && git rev-parse -q --verify "${base}^{commit}" >/dev/null 2>&1; then
-            guard_re="^(\\.agent/(hooks|githooks|scripts)/|\\.githooks/|\\.claude/settings(\\.local)?\\.json\$|\\.agents/hooks\\.json\$|\\.codex/hooks\\.json\$|\\.gemini/settings\\.json\$|\\.github/workflows/|\\.gitlab-ci(\\.kit)?\\.ya?ml\$|\\.gitlab/ci/)"
+            guard_re="^(\\.agent/(hooks|githooks|scripts|plugins)/|\\.agent/project\\.yaml\$|\\.githooks/|\\.claude/settings(\\.local)?\\.json\$|\\.agents/hooks\\.json\$|\\.codex/hooks\\.json\$|\\.gemini/settings\\.json\$|\\.mcp\\.json\$|\\.agent/mcp\\.json\$|\\.codex/config\\.toml\$|\\.agents/plugins/[^/]+/mcp_config\\.json\$|\\.github/workflows/|\\.gitlab-ci(\\.kit)?\\.ya?ml\$|\\.gitlab/ci/)"
             bad=0
             while IFS= read -r f; do
               [ -n "$f" ] || continue

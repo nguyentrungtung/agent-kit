@@ -79,7 +79,7 @@ cmd_guard_integrity() {
   ci_section_start kit_guard_integrity "Guardrail & task-gate integrity"
   local files bad=0 guard_re lint_re f
   files="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_COMMIT_REF...HEAD" 2>/dev/null || true)"
-  guard_re='^(\.agent/(hooks|githooks|scripts)/|\.githooks/|\.claude/settings(\.local)?\.json$|\.agents/hooks\.json$|\.codex/hooks\.json$|\.gemini/settings\.json$|\.github/workflows/|\.gitlab-ci(\.kit)?\.ya?ml$|\.gitlab/ci/)'
+  guard_re='^(\.agent/(hooks|githooks|scripts|plugins)/|\.agent/project\.yaml$|\.githooks/|\.claude/settings(\.local)?\.json$|\.agents/hooks\.json$|\.codex/hooks\.json$|\.gemini/settings\.json$|\.mcp\.json$|\.agent/mcp\.json$|\.codex/config\.toml$|\.agents/plugins/[^/]+/mcp_config\.json$|\.github/workflows/|\.gitlab-ci(\.kit)?\.ya?ml$|\.gitlab/ci/)'
   lint_re='(^|/)(checkstyle[^/]*\.xml|pmd[^/]*\.xml|spotbugs[^/]*\.xml|eslint\.config\.[cm]?[jt]s|\.eslintrc[^/]*|\.prettierrc[^/]*|\.dependency-cruiser\.[cm]?js|ruff\.toml|mypy\.ini|\.importlinter|\.golangci\.ya?ml|rustfmt\.toml|clippy\.toml|deny\.toml|phpstan\.neon(\.dist)?|deptrac\.ya?ml|\.php-cs-fixer(\.dist)?\.php|Directory\.Build\.props)$|^\.agent/config/(jscpd\.json|spectral\.yaml|hadolint\.yaml)$'
   if [ "${KIT_ALLOW_GUARDRAIL_EDIT:-0}" != 1 ]; then
     while IFS= read -r f; do
@@ -98,13 +98,14 @@ cmd_guard_integrity() {
 
   # Task front-matter downgrade check (size / template / type) vs base branch — always enforced unless explicitly allowed
   if [ "${KIT_ALLOW_GUARDRAIL_EDIT:-0}" != 1 ]; then
-    local tf old_doc new_doc dg
+    local tf old_doc new_doc dg kit_ver
+    kit_ver="$(cfg kit_version '')"
     for tf in $(printf '%s\n' "$files" | grep -E '^\.agent/tasks/TASK-[0-9]+[^/]*\.md$' || true); do
       [ -f "$tf" ] || continue
       old_doc="$(git show "$BASE_COMMIT_REF:$tf" 2>/dev/null || true)"
       new_doc="$(cat "$tf")"
-      dg="$(OLD_DOC="$old_doc" NEW_DOC="$new_doc" perl -e '
-        my ($old, $new) = @ENV{qw(OLD_DOC NEW_DOC)};
+      dg="$(OLD_DOC="$old_doc" NEW_DOC="$new_doc" KIT_VER="$kit_ver" perl -e '
+        my ($old, $new, $kv) = @ENV{qw(OLD_DOC NEW_DOC KIT_VER)};
         my %rank = (S => 1, M => 2, L => 3);
         my $fl = qr/^(?:feature|feat|bugfix|fix|hotfix|refactor)$/i;
         my $ty = sub {
@@ -118,6 +119,17 @@ cmd_guard_integrity() {
           print "template downgraded ($ot -> " . ($nt // "removed") . ")\n" if defined $ot && (!defined $nt || $nt < $ot);
           my ($oy, $ny) = ($ty->($old), $ty->($new));
           print "type downgraded ($oy -> " . ($ny // "removed") . ")\n" if defined $oy && $oy =~ $fl && !(defined $ny && $ny =~ $fl);
+        } else {
+          my ($maj, $min) = ($kv // "") =~ /^(\d+)\.(\d+)/;
+          my $strict_new = (!defined $maj || $maj > 0 || $min >= 27) ? 1 : 0;
+          if ($strict_new) {
+            my ($nt) = $new =~ /^template:[ \t]*([0-9]+)/m;
+            if (defined $nt && $nt < 4) {
+              print "new task uses downgraded template ($nt < 4)\n";
+            } elsif (!defined $nt) {
+              print "new task omits template: field in frontmatter (requires template >= 4)\n";
+            }
+          }
         }
       ')"
       if [ -n "$dg" ]; then

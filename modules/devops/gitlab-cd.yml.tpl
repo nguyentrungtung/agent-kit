@@ -79,21 +79,27 @@ scan-images:
       set -euo pipefail
       images="${CD_SCAN_IMAGES:-app}"
       reports=""
+      fail=0
       for comp in $images; do
         ref="${CI_REGISTRY_IMAGE}/${comp}:${TAG}"
         echo "== Scanning ${ref}"
         trivy image --severity HIGH,CRITICAL --ignore-unfixed \
           --format template --template "@/contrib/gitlab-codequality.tpl" \
-          -o "gl-codequality-${comp}.json" "${ref}"
-        trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "${ref}"
-        reports="${reports} gl-codequality-${comp}.json"
+          -o "gl-codequality-${comp}.json" "${ref}" || true
+        if [ -f "gl-codequality-${comp}.json" ]; then
+          reports="${reports} gl-codequality-${comp}.json"
+        fi
+        trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "${ref}" || fail=1
       done
-      # Merge per-image CodeQuality arrays when jq is available
-      if command -v jq >/dev/null 2>&1; then
+      # Merge per-image CodeQuality arrays before failing so GitLab Code Quality widget always renders findings
+      if [ -n "${reports}" ] && command -v jq >/dev/null 2>&1; then
         jq -s 'add // []' $reports > gl-codequality-images.json
-      else
+      elif [ -n "${reports}" ]; then
         cp "$(printf '%s\n' $reports | head -n1)" gl-codequality-images.json
+      else
+        printf '[]\n' > gl-codequality-images.json
       fi
+      exit "$fail"
   artifacts:
     when: always
     expire_in: 14 days
@@ -132,7 +138,11 @@ scan-images:
         cp "$DEPLOY_KNOWN_HOSTS" ~/.ssh/known_hosts
       elif [ -n "${DEPLOY_KNOWN_HOSTS:-}" ]; then
         printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+      elif [ "${COMPOSE_ENV:-}" = "prod" ]; then
+        echo "ERROR: DEPLOY_KNOWN_HOSTS must be pinned for production deploys (refusing ssh-keyscan TOFU)" >&2
+        exit 1
       else
+        echo "WARNING: DEPLOY_KNOWN_HOSTS not set — falling back to ssh-keyscan for non-production (${COMPOSE_ENV:-staging}); pin DEPLOY_KNOWN_HOSTS in CI variables" >&2
         ssh-keyscan -p "$PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
       fi
       chmod 644 ~/.ssh/known_hosts

@@ -2464,7 +2464,7 @@ migrate_root_layout() { # migrate pre-0.17 root layout (clean root: everything u
   fi
 
   # 3b. Remove untouched kit-generated .agents/* and .codex/* when antigravity/codex is not enabled
-  local p_keys='["codegraph","serena","context7","chrome-devtools","postgres"]' pf
+  local p_keys='["codegraph","serena","context7","chrome-devtools","postgres-mcp"]' pf
   if command -v jq >/dev/null 2>&1; then
     for pf in "$TARGET/.agent/mcp.json" "$TARGET"/.agent/plugins/*/mcp.json; do
       [ -f "$pf" ] || continue

@@ -75,7 +75,7 @@ extract_component_cmd() { # extract_component_cmd <cmd> <comp_path> <comp_alias>
     push @segs, $buf if length $buf;
     my ($any_cd, @kept) = (0);
     for my $seg (@segs) {
-      if ($seg =~ /^\(\s*cd\s+(?:"([^"]+)"|\x27([^\x27]+)\x27|([^\s;&|)]+))\s*&&/) {
+      if ($seg =~ /^\(\s*(?:(?:if\b[^;]+;\s*then\s+)|(?:(?:\[[^\]]+\]|test\s+[^&;]+)\s*&&\s*))*cd\s+(?:"([^"]+)"|\x27([^\x27]+)\x27|([^\s;&|)]+))\s*&&/) {
         $any_cd = 1;
         my $dir = $1 // $2 // $3;
         $dir =~ s{/$}{};

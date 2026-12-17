@@ -537,6 +537,13 @@ perl -pi -e 's/^test_tz:.*/test_tz: America\/New_York/' "$KR/.agent/project.yaml
 kr_tz2="$(cd "$KR" && TZ="Asia/Ho_Chi_Minh" .agent/scripts/kit-run --component backend test 2>&1)"
 check "kit-run honours custom test_tz and rejects unknown --component" \
   "printf '%s' \"\$kr_tz2\" | grep -q 'BE_TZ=America/New_York' && [ $kr_bad_rc -ne 0 ]"
+# Guarded multi-component commands (HRM-style `(if [ -f backend/pom.xml ]; then cd backend && ...; fi)`)
+touch "$KR/backend/pom.xml"; mkdir -p "$KR/frontend/src"
+perl -pi -e 's|^cmd_build:.*|cmd_build: (if [ -f backend/pom.xml ]; then cd backend && echo GUARDED_BE; else echo skip; fi) && (if [ -d frontend/src ]; then cd frontend && echo GUARDED_FE; else echo skip; fi)|' "$KR/.agent/project.yaml"
+kr_gbe="$(cd "$KR" && .agent/scripts/kit-run --component backend build 2>&1)"
+kr_gfe="$(cd "$KR" && .agent/scripts/kit-run --component frontend build 2>&1)"
+check "kit-run --component extracts guarded (if ...; then cd <dir> && ...) segments cleanly" \
+  "printf '%s' \"\$kr_gbe\" | grep -q 'GUARDED_BE' && ! printf '%s' \"\$kr_gbe\" | grep -q 'GUARDED_FE' && printf '%s' \"\$kr_gfe\" | grep -q 'GUARDED_FE' && ! printf '%s' \"\$kr_gfe\" | grep -q 'GUARDED_BE'"
 
 # ==============================================================================
 printf '\n== 15. kit-trace (Flyway tables, cited paths, RTM.md drift)\n'
