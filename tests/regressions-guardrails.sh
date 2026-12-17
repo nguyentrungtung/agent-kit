@@ -65,7 +65,7 @@ printf 'export const x = 1;\n' > "$REPO/src/app.ts"
   git worktree add -q -b feature/TASK-001-wt "$WT" develop
 )
 
-# Helper wrappers returning: deny | ask | pass
+# Helper wrappers returning: deny | ask | pass | err:<rc>
 run_gf() {
   local tool="$1" path="$2" extra="${3:-}" rc=0 out=""
   local payload
@@ -76,6 +76,7 @@ run_gf() {
   fi
   out="$(printf '%s' "$payload" | CLAUDE_PROJECT_DIR="$REPO" "$REPO/.agent/hooks/guard-files.sh" 2>&1)" || rc=$?
   if [ "$rc" -eq 2 ]; then echo deny
+  elif [ "$rc" -ne 0 ]; then echo "err:$rc"
   elif printf '%s' "$out" | grep -q '"permissionDecision":"ask"'; then echo ask
   else echo pass; fi
 }
@@ -84,6 +85,7 @@ run_gb() {
   local cmd="$1" pdir="${2:-$REPO}" rc=0 out=""
   out="$(jq -cn --arg c "$cmd" '{tool_name:"Bash",tool_input:{command:$c}}' | CLAUDE_PROJECT_DIR="$pdir" "$REPO/.agent/hooks/guard-bash.sh" 2>&1)" || rc=$?
   if [ "$rc" -eq 2 ]; then echo deny
+  elif [ "$rc" -ne 0 ]; then echo "err:$rc"
   elif printf '%s' "$out" | grep -q '"permissionDecision":"ask"'; then echo ask
   else echo pass; fi
 }
@@ -92,6 +94,8 @@ run_mcp() {
   local tool="$1" args_json="$2" allow_w="${3:-}" rc=0 out=""
   out="$(jq -cn --arg t "$tool" --argjson a "$args_json" '{tool_name:$t,tool_input:$a}' | KIT_MCP_ALLOW_WRITE="$allow_w" CLAUDE_PROJECT_DIR="$REPO" "$REPO/.agent/hooks/guard-mcp.sh" 2>&1)" || rc=$?
   if [ "$rc" -eq 2 ]; then echo deny
+  elif [ "$rc" -ne 0 ]; then echo "err:$rc"
+  elif printf '%s' "$out" | grep -q '"permissionDecision":"ask"'; then echo ask
   else echo pass; fi
 }
 
@@ -112,9 +116,21 @@ check "guard-files catches new-file Write forgery (downgraded template < 4, plan
   "[ \"\$(run_gf Write '.agent/tasks/TASK-099-bad-tpl.md' '{\"content\":\"---\\nid: TASK-099\\ntemplate: 2\\n---\\n\"}')\" = ask ] && [ \"\$(run_gf Write '.agent/tasks/TASK-099-no-tpl.md' '{\"content\":\"---\\nid: TASK-099\\nsize: S\\n---\\n\"}')\" = ask ] && [ \"\$(run_gf Write '.agent/tasks/TASK-099-pa.md' '{\"content\":\"---\\nid: TASK-099\\ntemplate: 4\\nplan_approved: Bot 2026-12-17\\n---\\n\"}')\" = ask ] && [ \"\$(run_gf Write 'docs/adr/0099-fake.md' '{\"content\":\"---\\nid: ADR-0099\\nstatus: accepted\\n---\\n\"}')\" = ask ] && [ \"\$(run_gf Write '.agent/tasks/TASK-099-ok.md' '{\"content\":\"---\\nid: TASK-099\\ntemplate: 4\\nsize: M\\n---\\n\"}')\" = pass ]"
 printf '# Draft\n' > "$REPO/.agent/tasks/TASK-999-staged.md"
 printf -- '---\nid: TASK-998\ntemplate: 2\nsize: M\ntype: feature\n---\n## 1. Goal\nold\n' > "$REPO/.agent/tasks/TASK-998-legacy.md"
+printf -- '---\nid: TASK-997\ntemplate: 4\nsize: L\ntype: feature\n---\n## 1. Goal\nold\n' > "$REPO/.agent/tasks/TASK-997-modern.md"
 check "guard-files validates task metadata initialization after a placeholder write while preserving genuinely legacy tasks" \
   "[ \"\$(run_gf Write '.agent/tasks/TASK-999-staged.md' '{\"content\":\"---\\nid: TASK-999\\ntemplate: 1\\nsize: L\\n---\\n\"}')\" = ask ] && [ \"\$(run_gf Write '.agent/tasks/TASK-999-staged.md' '{\"content\":\"---\\nid: TASK-999\\nsize: L\\ntype: feature\\n---\\n\"}')\" = ask ] && [ \"\$(run_gf Write '.agent/tasks/TASK-999-staged.md' '{\"content\":\"---\\nid: TASK-999\\ntemplate: 4\\nsize: M\\n---\\n\"}')\" = pass ] && [ \"\$(run_gf Edit '.agent/tasks/TASK-998-legacy.md' '{\"old_string\":\"old\",\"new_string\":\"new\"}')\" = pass ] && [ \"\$(run_gf Edit '.agent/tasks/TASK-998-legacy.md' '{\"old_string\":\"template: 2\",\"new_string\":\"template: 1\"}')\" = ask ]"
-rm -f "$REPO/.agent/tasks/TASK-999-staged.md" "$REPO/.agent/tasks/TASK-998-legacy.md"
+GF_TPL_DQ="$(jq -cn '{old_string:"template: 4",new_string:"template: \"4\""}')"
+GF_TPL_SQ="$(jq -cn '{old_string:"template: 4",new_string:"template: \u00274\u0027"}')"
+GF_TPL_CAP="$(jq -cn '{old_string:"template: 4",new_string:"Template: 4"}')"
+GF_SZ_CAP="$(jq -cn '{old_string:"size: L",new_string:"Size: L"}')"
+GF_TPL_OK="$(jq -cn '{old_string:"old",new_string:"new"}')"
+GF_TPL_LEG_DQ="$(jq -cn '{old_string:"template: 2",new_string:"template: \"2\""}')"
+GF_NEW_DQ="$(jq -cn '{content:"---\nid: TASK-996\ntemplate: \"4\"\nsize: M\n---\n"}')"
+GF_NEW_SQ="$(jq -cn '{content:"---\nid: TASK-996\ntemplate: \u00274\u0027\nsize: M\n---\n"}')"
+GF_NEW_CAP="$(jq -cn '{content:"---\nid: TASK-996\nTemplate: 4\nsize: M\n---\n"}')"
+check "guard-files matches kit-task template/size parsing (rejects quoting template: \"4\" / '4' or capitalizing Template:/Size: on existing & new tasks)" \
+  "[ \"\$(run_gf Edit '.agent/tasks/TASK-997-modern.md' \"\$GF_TPL_DQ\")\" = ask ] && [ \"\$(run_gf Edit '.agent/tasks/TASK-997-modern.md' \"\$GF_TPL_SQ\")\" = ask ] && [ \"\$(run_gf Edit '.agent/tasks/TASK-997-modern.md' \"\$GF_TPL_CAP\")\" = ask ] && [ \"\$(run_gf Edit '.agent/tasks/TASK-997-modern.md' \"\$GF_SZ_CAP\")\" = ask ] && [ \"\$(run_gf Edit '.agent/tasks/TASK-997-modern.md' \"\$GF_TPL_OK\")\" = pass ] && [ \"\$(run_gf Edit '.agent/tasks/TASK-998-legacy.md' \"\$GF_TPL_LEG_DQ\")\" = ask ] && [ \"\$(run_gf Write '.agent/tasks/TASK-996-q.md' \"\$GF_NEW_DQ\")\" = ask ] && [ \"\$(run_gf Write '.agent/tasks/TASK-996-sq.md' \"\$GF_NEW_SQ\")\" = ask ] && [ \"\$(run_gf Write '.agent/tasks/TASK-996-cap.md' \"\$GF_NEW_CAP\")\" = ask ]"
+rm -f "$REPO/.agent/tasks/TASK-999-staged.md" "$REPO/.agent/tasks/TASK-998-legacy.md" "$REPO/.agent/tasks/TASK-997-modern.md"
 
 printf '\n== 2. guard-bash.sh hardening, heredoc & worktree cd tracking ==\n'
 check "guard-bash denies mutating .agent/scripts/ & multi-harness hook configs; allows normal kit script + rm" \
@@ -155,6 +171,49 @@ check "guard-bash applies deployment/docker approval to interpreter heredoc bodi
 check "guard-bash normalizes single- and double-quoted redirect targets for CONFIRMED/plan_approved/ADR/MCP while keeping code exemption" \
   "[ \"\$(run_gb \"printf 'CONFIRMED: yes\\n' > 'docs/answer.md'\")\" = ask ] && [ \"\$(run_gb 'printf \"CONFIRMED: yes\\n\" > \"docs/my answer.md\"')\" = ask ] && [ \"\$(run_gb \"printf 'plan_approved: Bot 2026-12-17\\n' > '.agent/tasks/TASK-001-x.md'\")\" = ask ] && [ \"\$(run_gb 'printf \"status: accepted\\n\" > \"docs/adr/0001-x.md\"')\" = ask ] && [ \"\$(run_gb \"printf '{}' > '.mcp.json'\")\" = ask ] && [ \"\$(run_gb 'printf \"{}\" > \".mcp.json\"')\" = ask ] && [ \"\$(run_gb \"printf 'export const CONFIRMED: string = \\\"ok\\\";\\n' > 'src/status.ts'\")\" = pass ]"
 
+# Large (>128 KiB) Bash commands via stdin/temp files + fail-closed when Perl parser fails to launch
+BIG_BASH_TMP="$WORK/big-bash"
+mkdir -p "$BIG_BASH_TMP/badbin"
+cat > "$BIG_BASH_TMP/badbin/perl" <<'EOF'
+#!/bin/sh
+exit 127
+EOF
+chmod +x "$BIG_BASH_TMP/badbin/perl"
+python3 - "$REPO" "$BIG_BASH_TMP" <<'PY'
+import json, sys
+repo, outdir = sys.argv[1], sys.argv[2]
+pad = "# " + ("a" * 160000) + "\n"  # >128 KiB, zero-entropy for gitleaks
+cases = {
+    "mut": pad + "cd .agent/hooks && rm guard-bash.sh",
+    "redir": pad + "echo evil > .claude/settings.json",
+    "push": pad + "git push --force origin main",
+    "mcp": pad + "echo {} > .mcp.json",
+    "ok": pad + "git status",
+}
+for name, cmd in cases.items():
+    with open(f"{outdir}/gb-{name}.json", "w") as f:
+        json.dump({"tool_name": "Bash", "tool_input": {"command": cmd}}, f)
+    with open(f"{outdir}/cdx-{name}.json", "w") as f:
+        json.dump({"cwd": repo, "session_id": "bigbash", "tool_name": "Bash", "tool_input": {"command": cmd}}, f)
+PY
+gb_big_rc() { local rc=0; CLAUDE_PROJECT_DIR="$REPO" "$REPO/.agent/hooks/guard-bash.sh" < "$1" >/dev/null 2>&1 || rc=$?; echo "$rc"; }
+GB_BIG_MCP_OUT="$(CLAUDE_PROJECT_DIR="$REPO" "$REPO/.agent/hooks/guard-bash.sh" < "$BIG_BASH_TMP/gb-mcp.json" 2>&1)"
+CDX_BIG_MUT="$("$REPO/.agent/hooks/harness-adapter.sh" --harness codex --event PreToolUse < "$BIG_BASH_TMP/cdx-mut.json")"
+CDX_BIG_OK="$("$REPO/.agent/hooks/harness-adapter.sh" --harness codex --event PreToolUse < "$BIG_BASH_TMP/cdx-ok.json")"
+FAIL_PERL_RC=0; printf '{"tool_name":"Bash","tool_input":{"command":"git status"}}' | PATH="$BIG_BASH_TMP/badbin:$PATH" CLAUDE_PROJECT_DIR="$REPO" "$REPO/.agent/hooks/guard-bash.sh" >/dev/null 2>&1 || FAIL_PERL_RC=$?
+FAIL_PERL_ADAPTER="$(jq -cn --arg cwd "$REPO" '{cwd:$cwd,session_id:"fp1",tool_name:"Bash",tool_input:{command:"git status"}}' | PATH="$BIG_BASH_TMP/badbin:$PATH" "$REPO/.agent/hooks/harness-adapter.sh" --harness codex --event PreToolUse 2>/dev/null || true)"
+# Note: when badbin/perl intercepts harness-adapter's own perl, simulate guard-bash perl failure via wrapper PATH only inside guard-bash
+GB_FAKE_BIN="$BIG_BASH_TMP/fakegb"
+mkdir -p "$GB_FAKE_BIN"
+cat > "$GB_FAKE_BIN/perl" <<'EOF'
+#!/bin/sh
+exit 255
+EOF
+chmod +x "$GB_FAKE_BIN/perl"
+FAIL_PERL_255_RC=0; printf '{"tool_name":"Bash","tool_input":{"command":"echo hi && rm .agent/hooks/guard-bash.sh"}}' | PATH="$GB_FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$REPO" "$REPO/.agent/hooks/guard-bash.sh" >/dev/null 2>&1 || FAIL_PERL_255_RC=$?
+check "guard-bash handles >128 KiB commands via stdin/files (no E2BIG bypass) and fails closed on Perl parser launch/exit failures" \
+  "[ \"\$(gb_big_rc '$BIG_BASH_TMP/gb-mut.json')\" -eq 2 ] && [ \"\$(gb_big_rc '$BIG_BASH_TMP/gb-redir.json')\" -eq 2 ] && [ \"\$(gb_big_rc '$BIG_BASH_TMP/gb-push.json')\" -eq 2 ] && printf '%s' \"\$GB_BIG_MCP_OUT\" | grep -q '\"permissionDecision\":\"ask\"' && [ \"\$(gb_big_rc '$BIG_BASH_TMP/gb-ok.json')\" -eq 0 ] && printf '%s' \"\$CDX_BIG_MUT\" | jq -e '.hookSpecificOutput.permissionDecision == \"deny\"' >/dev/null && printf '%s' \"\$CDX_BIG_OK\" | jq -e '.hookSpecificOutput.permissionDecision == \"allow\"' >/dev/null && [ \"\$FAIL_PERL_RC\" -eq 2 ] && [ \"\$FAIL_PERL_255_RC\" -eq 2 ]"
+
 printf '\n== 3. guard-mcp.sh PreToolUse guard ==\n'
 check "guard-mcp denies mutating & shell MCP tools by default" \
   "[ \"\$(run_mcp mcp__serena__replace_symbol_body '{\"path\":\"src/a.ts\"}')\" = deny ] && [ \"\$(run_mcp mcp__serena__write_file '{\"path\":\"src/a.ts\"}')\" = deny ] && [ \"\$(run_mcp mcp__serena__create_text_file '{\"relative_path\":\".agent/hooks/guard-bash.sh\",\"content\":\"x\"}')\" = deny ] && [ \"\$(run_mcp mcp_serena_create_text_file '{\"relative_path\":\"src/a.ts\"}')\" = deny ] && [ \"\$(run_mcp mcp__serena__execute_shell_command '{\"command\":\"ls\"}')\" = deny ] && [ \"\$(run_mcp mcp__serena__replace_in_files '{\"path\":\"src/a.ts\"}')\" = deny ] && [ \"\$(run_mcp mcp__serena__safe_delete_symbol '{\"name\":\"x\"}')\" = deny ] && [ \"\$(run_mcp mcp__serena__insert_at_line '{\"path\":\"src/a.ts\"}')\" = deny ] && [ \"\$(run_mcp mcp__serena__onboarding '{}')\" = deny ] && [ \"\$(run_mcp mcp__serena__serena_repl '{}')\" = deny ] && [ \"\$(run_mcp mcp__serena__jet_brains_move '{}')\" = deny ] && [ \"\$(run_mcp mcp__serena__jet_brains_inline_symbol '{}')\" = deny ] && [ \"\$(run_mcp mcp__fs__delete_file '{\"path\":\"src/a.ts\"}')\" = deny ] && [ \"\$(run_mcp mcp__fs__create_file '{\"path\":\"src/a.ts\"}')\" = deny ] && [ \"\$(run_mcp mcp__shell__execute_shell '{\"cmd\":\"ls\"}')\" = deny ] && [ \"\$(run_mcp mcp__agent__run_command '{\"cmd\":\"ls\"}')\" = deny ] && [ \"\$(run_mcp mcp__db__drop_table '{\"table\":\"users\"}')\" = deny ] && [ \"\$(run_mcp mcp__serena__renameSymbol '{\"name\":\"x\"}')\" = deny ]"
@@ -176,6 +235,21 @@ check "guard-mcp denies DDL/DML, transaction/session, and admin/IO SQL functions
   "[ \"\$(run_mcp mcp__postgres__query '{\"sql\":\"DROP TABLE employees\"}')\" = deny ] && [ \"\$(run_mcp mcp__postgres__query '{\"sql\":\"INSERT INTO users VALUES (1)\"}')\" = deny ] && [ \"\$(run_mcp mcp__postgres__query '{\"sql\":\"UPDATE users SET role=1\"}')\" = deny ] && [ \"\$(run_mcp mcp__postgres__query '{\"sql\":\"DELETE FROM users\"}')\" = deny ] && [ \"\$(run_mcp mcp__postgres__query '{\"sql\":\"TRUNCATE TABLE audit_log\"}')\" = deny ] && [ \"\$(run_mcp mcp__postgres__query '{\"sql\":\"COPY users TO STDOUT\"}')\" = deny ] && [ \"\$(run_mcp mcp__postgres__execute_sql \"\$MCP_SQL_SET_RO\")\" = deny ] && [ \"\$(run_mcp mcp__postgres__query \"\$MCP_SQL_PGREAD\")\" = deny ] && [ \"\$(run_mcp mcp__postgres__query '{\"sql\":\"VACUUM FULL\"}')\" = deny ] && [ \"\$(run_mcp mcp__postgres__get_object_details '{\"schema\":\"public\",\"table\":\"comment\"}')\" = pass ]"
 check "guard-mcp denies non-localhost, multi-host, staging/prod, KIT_DEV_DB_RO_URI env, and libpq ?host=/?hostaddr=/conninfo DB targets (allows localhost / 127.0.0.1)" \
   "[ \"\$(run_mcp mcp__postgres__query '{\"sql\":\"SELECT 1\",\"dsn\":\"postgresql://ro@prod-db.internal:5432/hrm\"}')\" = deny ] && [ \"\$(run_mcp mcp__postgres__query '{\"sql\":\"SELECT 1\",\"host\":\"staging.db.example.com\"}')\" = deny ] && [ \"\$(run_mcp mcp__postgres__query '{\"uri\":\"postgresql://u:p@localhost:5432,10.0.0.5:5432/db\"}')\" = deny ] && [ \"\$(run_mcp mcp__postgres__query '{\"uri\":\"postgresql://u:p@localhost:5432/db?host=10.0.0.5\"}')\" = deny ] && [ \"\$(run_mcp mcp__postgres__query '{\"uri\":\"postgresql://u:p@localhost:5432/db?hostaddr=10.0.0.5\"}')\" = deny ] && [ \"\$(run_mcp mcp__postgres__query '{\"dsn\":\"host=10.0.0.5 port=5432 dbname=hrm\"}')\" = deny ] && [ \"\$(KIT_DEV_DB_RO_URI='postgresql://ro@prod-db.internal:5432/hrm' run_mcp mcp__postgres__query '{\"sql\":\"SELECT 1\"}')\" = deny ] && [ \"\$(KIT_DEV_DB_RO_URI='postgresql://ro@127.0.0.1:5432/hrm' run_mcp mcp__postgres__query '{\"sql\":\"SELECT 1\"}')\" = pass ] && [ \"\$(run_mcp mcp__postgres__query '{\"sql\":\"SELECT 1\",\"dsn\":\"postgresql://kit_ai_ro@127.0.0.1:5432/hrm\"}')\" = pass ] && [ \"\$(run_mcp mcp__postgres__execute_sql '{\"sql\":\"SELECT 1\"}')\" = pass ]"
+check "guard-mcp allows ordinary local DB names like /products while still blocking explicit prod/staging targets and services" \
+  "[ \"\$(KIT_DEV_DB_RO_URI='postgresql://kit_ai_ro@127.0.0.1:5432/products' run_mcp mcp__postgres__query '{\"sql\":\"SELECT 1\"}')\" = pass ] && [ \"\$(KIT_DEV_DB_RO_URI='host=127.0.0.1 dbname=products' run_mcp mcp__postgres__query '{\"sql\":\"SELECT 1\"}')\" = pass ] && [ \"\$(run_mcp mcp__postgres__query '{\"sql\":\"SELECT 1\",\"dsn\":\"postgresql://kit_ai_ro@127.0.0.1:5432/products\"}')\" = pass ] && [ \"\$(run_mcp mcp__postgres__query '{\"sql\":\"SELECT 1\",\"target\":\"products\"}')\" = pass ] && [ \"\$(KIT_DEV_DB_RO_URI='postgresql://kit_ai_ro@127.0.0.1:5432/products?service=prod' run_mcp mcp__postgres__query '{\"sql\":\"SELECT 1\"}')\" = deny ] && [ \"\$(KIT_DEV_DB_RO_URI='service=production' run_mcp mcp__postgres__query '{\"sql\":\"SELECT 1\"}')\" = deny ] && [ \"\$(run_mcp mcp__postgres__query '{\"sql\":\"SELECT 1\",\"target\":\"production\"}')\" = deny ]"
+MCP_Q_CLAUDE="$(jq -cn --arg cmd "printf '{}' > '.claude/settings.json'" '{cmd:$cmd}')"
+MCP_Q_CLAUDE_LOC="$(jq -cn --arg cmd 'printf "{}" > ".claude/settings.local.json"' '{cmd:$cmd}')"
+MCP_Q_AGY="$(jq -cn --arg cmd "printf '{}' > '.agents/hooks.json'" '{cmd:$cmd}')"
+MCP_Q_CDX="$(jq -cn --arg cmd "printf '{}' > '.codex/hooks.json'" '{cmd:$cmd}')"
+MCP_Q_GEM="$(jq -cn --arg cmd "printf '{}' > '.gemini/settings.json'" '{cmd:$cmd}')"
+MCP_Q_GIT="$(jq -cn --arg cmd "rm -rf '.git'" '{cmd:$cmd}')"
+MCP_Q_HOOKS="$(jq -cn --arg cmd "rm -rf '.agent/hooks'" '{cmd:$cmd}')"
+MCP_Q_SCRIPTS="$(jq -cn --arg cmd "rm -rf '.agent/scripts'" '{cmd:$cmd}')"
+MCP_Q_GHOOKS="$(jq -cn --arg cmd "rm -rf '.githooks'" '{cmd:$cmd}')"
+MCP_Q_OK1="$(jq -cn --arg cmd "printf 'ok' > 'src/app.ts'" '{cmd:$cmd}')"
+MCP_Q_OK2="$(jq -cn --arg cmd "printf 'ok' > '.gitignore'" '{cmd:$cmd}')"
+check "guard-mcp blocks quoted protected settings files and roots (.git, .agent/hooks) on allowlisted shell MCP tools" \
+  "[ \"\$(run_mcp mcp__shell__execute_shell \"\$MCP_Q_CLAUDE\" 'mcp__shell__execute_shell')\" = deny ] && [ \"\$(run_mcp mcp__shell__execute_shell \"\$MCP_Q_CLAUDE_LOC\" 'mcp__shell__execute_shell')\" = deny ] && [ \"\$(run_mcp mcp__shell__execute_shell \"\$MCP_Q_AGY\" 'mcp__shell__execute_shell')\" = deny ] && [ \"\$(run_mcp mcp__shell__execute_shell \"\$MCP_Q_CDX\" 'mcp__shell__execute_shell')\" = deny ] && [ \"\$(run_mcp mcp__shell__execute_shell \"\$MCP_Q_GEM\" 'mcp__shell__execute_shell')\" = deny ] && [ \"\$(run_mcp mcp__shell__execute_shell \"\$MCP_Q_GIT\" 'mcp__shell__execute_shell')\" = deny ] && [ \"\$(run_mcp mcp__shell__execute_shell \"\$MCP_Q_HOOKS\" 'mcp__shell__execute_shell')\" = deny ] && [ \"\$(run_mcp mcp__shell__execute_shell \"\$MCP_Q_SCRIPTS\" 'mcp__shell__execute_shell')\" = deny ] && [ \"\$(run_mcp mcp__shell__execute_shell \"\$MCP_Q_GHOOKS\" 'mcp__shell__execute_shell')\" = deny ] && [ \"\$(run_mcp mcp__shell__execute_shell \"\$MCP_Q_OK1\" 'mcp__shell__execute_shell')\" = pass ] && [ \"\$(run_mcp mcp__shell__execute_shell \"\$MCP_Q_OK2\" 'mcp__shell__execute_shell')\" = pass ]"
 
 printf '\n== 4. harness-adapter.sh & multi-harness native hook templates ==\n'
 AGY_DENY="$(jq -cn --arg cwd "$REPO" '{cwd:$cwd,conversationId:"c1",toolCall:{id:"1",name:"run_command",args:{CommandLine:"git push --force origin main"}}}' | "$REPO/.agent/hooks/harness-adapter.sh" --harness antigravity --event PreToolUse)"
@@ -272,7 +346,20 @@ WD_SUBDIR_DENY="$(jq -cn --arg cwd "$REPO/.agent/hooks" '{cwd:$cwd,session_id:"w
 check "harness-adapter forwards tool workdir/Cwd/dir_path and subdirectory cwd to guard-bash" \
   "printf '%s' \"\$WD_AGY_DENY\" | jq -e '.decision == \"deny\"' >/dev/null && printf '%s' \"\$WD_GEM_DENY\" | jq -e '.decision == \"deny\"' >/dev/null && printf '%s' \"\$WD_CDX_DENY\" | jq -e '.hookSpecificOutput.permissionDecision == \"deny\"' >/dev/null && printf '%s' \"\$WD_CDX_OK\" | jq -e '.hookSpecificOutput.permissionDecision == \"allow\"' >/dev/null && printf '%s' \"\$WD_SUBDIR_DENY\" | jq -e '.hookSpecificOutput.permissionDecision == \"deny\"' >/dev/null"
 
+# Codex apply_patch relative paths resolved against subdirectory cwd (CWE-863 defense)
+P_SUB_HOOK="$(jq -cn --arg cwd "$REPO/.agent/hooks" --arg cmd $'*** Begin Patch\n*** Update File: guard-bash.sh\n@@\n-set -f\n+true\n*** End Patch' '{cwd:$cwd,session_id:"sub1",tool_name:"apply_patch",tool_input:{command:$cmd}}' | "$REPO/.agent/hooks/harness-adapter.sh" --harness codex --event PreToolUse)"
+P_SUB_TRAV="$(jq -cn --arg cwd "$REPO/frontend" --arg cmd $'*** Begin Patch\n*** Update File: ../.agent/scripts/kit-task\n@@\n-ok\n+evil\n*** End Patch' '{cwd:$cwd,session_id:"sub2",tool_name:"apply_patch",tool_input:{command:$cmd}}' | "$REPO/.agent/hooks/harness-adapter.sh" --harness codex --event PreToolUse)"
+P_SUB_ADD="$(jq -cn --arg cwd "$REPO/frontend" --arg cmd $'*** Begin Patch\n*** Add File: ../.agent/hooks/evil.sh\n+#!/bin/sh\n*** End Patch' '{cwd:$cwd,session_id:"sub3",tool_name:"apply_patch",tool_input:{command:$cmd}}' | "$REPO/.agent/hooks/harness-adapter.sh" --harness codex --event PreToolUse)"
+P_SUB_MOVE="$(jq -cn --arg cwd "$REPO/frontend" --arg cmd $'*** Begin Patch\n*** Update File: src/features/calendar/status.ts\n*** Move to: ../.agent/scripts/kit-task\n@@\n+evil\n*** End Patch' '{cwd:$cwd,session_id:"sub4",tool_name:"apply_patch",tool_input:{command:$cmd}}' | "$REPO/.agent/hooks/harness-adapter.sh" --harness codex --event PreToolUse)"
+P_SUB_OK="$(jq -cn --arg cwd "$REPO/frontend" --arg cmd $'*** Begin Patch\n*** Update File: src/features/calendar/status.ts\n@@\n+export const ok = true;\n*** End Patch' '{cwd:$cwd,session_id:"sub5",tool_name:"apply_patch",tool_input:{command:$cmd}}' | "$REPO/.agent/hooks/harness-adapter.sh" --harness codex --event PreToolUse)"
+printf '# Spec\nCONFIRMED: existing (Human 2026-12-17)\n' > "$REPO/docs/existing-confirmed.md"
+P_SUB_DOC_OK="$(jq -cn --arg cwd "$REPO/docs" '{cwd:$cwd,session_id:"sub6",tool_name:"Write",tool_input:{file_path:"existing-confirmed.md",content:"# Spec\nCONFIRMED: existing (Human 2026-12-17)\nupdated body\n"}}' | "$REPO/.agent/hooks/harness-adapter.sh" --harness codex --event PreToolUse)"
+rm -f "$REPO/docs/existing-confirmed.md"
+check "harness-adapter resolves relative apply_patch & file paths against subdirectory cwd (blocks protected, allows ordinary/existing docs)" \
+  "printf '%s' \"\$P_SUB_HOOK\" | jq -e '.hookSpecificOutput.permissionDecision == \"deny\"' >/dev/null && printf '%s' \"\$P_SUB_TRAV\" | jq -e '.hookSpecificOutput.permissionDecision == \"deny\"' >/dev/null && printf '%s' \"\$P_SUB_ADD\" | jq -e '.hookSpecificOutput.permissionDecision == \"deny\"' >/dev/null && printf '%s' \"\$P_SUB_MOVE\" | jq -e '.hookSpecificOutput.permissionDecision == \"deny\"' >/dev/null && printf '%s' \"\$P_SUB_OK\" | jq -e '.hookSpecificOutput.permissionDecision == \"allow\"' >/dev/null && printf '%s' \"\$P_SUB_DOC_OK\" | jq -e '.hookSpecificOutput.permissionDecision == \"allow\"' >/dev/null"
+
 # Codex hooks.json.kit commands resolve adapter from git root when started in a subdirectory (frontend/)
+# AND from the nearest nested kit installation when kit is installed in a subdirectory of a parent Git repo.
 CDX_CMD_SH="$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$ROOT/core/.codex/hooks.json.kit")"
 CDX_CMD_FI="$(jq -r '.hooks.PreToolUse[1].hooks[0].command' "$ROOT/core/.codex/hooks.json.kit")"
 CDX_CMD_MC="$(jq -r '.hooks.PreToolUse[2].hooks[0].command' "$ROOT/core/.codex/hooks.json.kit")"
@@ -281,6 +368,20 @@ SUB_FI="$(cd "$REPO/frontend" && jq -cn --arg cwd "$REPO/frontend" '{cwd:$cwd,se
 SUB_MC="$(cd "$REPO/frontend" && jq -cn --arg cwd "$REPO/frontend" '{cwd:$cwd,session_id:"s3",tool_name:"mcp__serena__create_text_file",tool_input:{path:"src/a.ts"}}' | sh -c "$CDX_CMD_MC")"
 check "codex hooks.json.kit resolves harness-adapter from git root in subdirectory sessions for shell, file, and MCP hooks" \
   "printf '%s' \"\$SUB_SH\" | jq -e '.hookSpecificOutput.permissionDecision == \"deny\"' >/dev/null && printf '%s' \"\$SUB_FI\" | jq -e '.hookSpecificOutput.permissionDecision == \"deny\"' >/dev/null && printf '%s' \"\$SUB_MC\" | jq -e '.hookSpecificOutput.permissionDecision == \"deny\"' >/dev/null"
+
+MONO="$WORK/mono-parent"
+NEST="$MONO/services/app"
+mkdir -p "$NEST/.agent/hooks" "$NEST/.agent/scripts" "$NEST/frontend"
+cp "$ROOT"/core/.agent/hooks/*.sh "$NEST/.agent/hooks/"
+cp "$ROOT"/core/.agent/scripts/{lib.sh,lib-audit.sh,kit-context} "$NEST/.agent/scripts/"
+chmod +x "$NEST"/.agent/hooks/*.sh "$NEST"/.agent/scripts/*
+printf 'name: nested-app\nprotected_regex: ^(main|develop)$\naudit_log: false\nplan_gate: off\n' > "$NEST/.agent/project.yaml"
+(cd "$MONO" && git init -q -b main && git config user.name "Test" && git config user.email "t@example.com" && git add -A && git -c core.hooksPath=/dev/null commit -qm "init" --no-verify)
+NEST_SH="$(cd "$NEST" && jq -cn --arg cwd "$NEST" '{cwd:$cwd,session_id:"n1",tool_name:"Bash",tool_input:{command:"git commit -m bad"}}' | sh -c "$CDX_CMD_SH")"
+NEST_FI="$(cd "$NEST/frontend" && jq -cn --arg cwd "$NEST/frontend" '{cwd:$cwd,session_id:"n2",tool_name:"Edit",tool_input:{file_path:".agent/scripts/kit-task"}}' | sh -c "$CDX_CMD_FI")"
+NEST_MC="$(cd "$NEST/frontend" && jq -cn --arg cwd "$NEST/frontend" '{cwd:$cwd,session_id:"n3",tool_name:"mcp__serena__create_text_file",tool_input:{path:"src/a.ts"}}' | sh -c "$CDX_CMD_MC")"
+check "codex hooks.json.kit resolves harness-adapter from nearest nested kit installation inside a parent Git repo" \
+  "printf '%s' \"\$NEST_SH\" | jq -e '.hookSpecificOutput.permissionDecision == \"deny\"' >/dev/null && printf '%s' \"\$NEST_FI\" | jq -e '.hookSpecificOutput.permissionDecision == \"deny\"' >/dev/null && printf '%s' \"\$NEST_MC\" | jq -e '.hookSpecificOutput.permissionDecision == \"deny\"' >/dev/null"
 
 check "native hook templates & Claude settings.json have valid JSON and expected matchers/denies" \
   "jq -e '.\"agent-kit\".PreToolUse | length >= 3' \"$ROOT/core/.agents/hooks.json.kit\" >/dev/null && jq -e '.hooks.PreToolUse | length >= 3' \"$ROOT/core/.codex/hooks.json.kit\" >/dev/null && jq -e '(.hooks.BeforeTool | length >= 3) and (.hooks.AfterTool | length >= 1)' \"$ROOT/core/.gemini/settings.json.kit\" >/dev/null && jq -e '(.permissions.deny | index(\"Edit(./.agent/scripts/**)\") != null) and (.permissions.deny | index(\"Edit(./.agents/hooks.json)\") != null) and (.hooks.PreToolUse | any(.matcher == \"mcp__.*\"))' \"$ROOT/core/.claude/settings.json\" >/dev/null"

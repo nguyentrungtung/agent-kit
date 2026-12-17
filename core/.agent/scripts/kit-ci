@@ -128,32 +128,35 @@ cmd_guard_integrity() {
         my $fm = sub {
           return $_[0] =~ /\A---\r?\n(.*?)(?:\r?\n---(?:\r?\n|\z)|\z)/s ? $1 : $_[0];
         };
-        my $norm = sub {
+        my $raw = sub {
           my ($doc, $key) = @_;
           my $head = $fm->($doc);
-          my ($v) = $head =~ /^\Q$key\E:[ \t]*([^\n]*)$/mi;
+          my ($v) = $head =~ /^\Q$key\E:[ \t]*([^\n]*)$/m;
           return undef unless defined $v;
           $v =~ s/\r$//;
           $v =~ s/(?:^|[ \t]+)#.*$//;
           $v =~ s/^[ \t]+|[ \t]+$//g;
-          if ($v =~ /^"(.*)"$/ || $v =~ /^\x27(.*)\x27$/) { $v = $1; }
-          $v =~ s/^[ \t]+|[ \t]+$//g;
           return length($v) ? $v : undef;
         };
         my $sz = sub {
-          my $v = $norm->($_[0], "size");
+          my $v = $raw->($_[0], "size");
           return undef unless defined $v;
+          $v =~ s/^"(.*)"$/$1/;
+          $v =~ s/^[ \t]+|[ \t]+$//g;
           $v = uc $v;
           return ($v =~ /^[SML]$/) ? $v : undef;
         };
         my $tpl = sub {
-          my $v = $norm->($_[0], "template");
+          my $v = $raw->($_[0], "template");
           return undef unless defined $v;
           return ($v =~ /^([0-9]+)$/) ? $1 : undef;
         };
         my $ty = sub {
-          my $v = $norm->($_[0], "type");
-          return defined $v ? lc $v : undef;
+          my $v = $raw->($_[0], "type");
+          return undef unless defined $v;
+          if ($v =~ /^"(.*)"$/ || $v =~ /^\x27(.*)\x27$/) { $v = $1; }
+          $v =~ s/[ \t]+$//;
+          return length($v) ? lc $v : undef;
         };
         if ($old ne "") {
           my ($os, $ns) = ($sz->($old), $sz->($new));
@@ -170,7 +173,11 @@ cmd_guard_integrity() {
             if (defined $nt && $nt < 4) {
               print "new task uses downgraded template ($nt < 4)\n";
             } elsif (!defined $nt) {
-              print "new task omits template: field in frontmatter (requires template >= 4)\n";
+              if (defined $raw->($new, "template")) {
+                print "new task uses invalid/quoted template: field in frontmatter (requires unquoted numeric template >= 4)\n";
+              } else {
+                print "new task omits template: field in frontmatter (requires template >= 4)\n";
+              }
             }
           }
         }

@@ -247,6 +247,46 @@ check "--local mixed mode skips tracked .mcp.json/.gemini/settings.json while sy
    && grep -q '\[mcp_servers\.codegraph\]' \"\$H4/.codex/config.toml\" \
    && jq -e '(.mcpServers.codegraph != null) and (.mcpServers.context7 != null)' \"\$H4/.agents/plugins/agent-kit-mcp/mcp_config.json\" >/dev/null"
 
+# 2c. kit:2159/2272/2412/2821 — Malformed/empty .claude/settings.json must fail non-zero and preserve settings & .bak-kit across init/add/remove/upgrade
+H5="$WORK/har-bad-claude-init"; fresh "$H5"
+(cd "$H5" && git init -q -b main && printf '{"name":"h5","version":"1.0.0"}\n' > package.json \
+  && mkdir -p .claude \
+  && printf '{ malformed json\n' > .claude/settings.json \
+  && printf '{"orig":true}\n' > .claude/settings.json.bak-kit)
+h5_init_rc=0
+"$KIT" init "$H5" --stack node --modules codegraph --harness claude --yes --no-deps --no-setup --no-tools >"$H5.init.log" 2>&1 || h5_init_rc=$?
+check "kit:2159 kit init fails non-zero on malformed .claude/settings.json and preserves file + existing .bak-kit" \
+  "[ $h5_init_rc -ne 0 ] \
+   && [ \"\$(cat \"\$H5/.claude/settings.json\")\" = '{ malformed json' ] \
+   && [ \"\$(cat \"\$H5/.claude/settings.json.bak-kit\")\" = '{\"orig\":true}' ]"
+
+H6="$WORK/har-bad-claude-life"; fresh "$H6"
+(cd "$H6" && git init -q -b main && printf '{"name":"h6","version":"1.0.0"}\n' > package.json)
+"$KIT" init "$H6" --stack node --modules codegraph --harness claude --yes --no-deps --no-setup --no-tools >"$H6.init.log" 2>&1
+printf '{"orig":true}\n' > "$H6/.claude/settings.json.bak-kit"
+printf '{ malformed json\n' > "$H6/.claude/settings.json"
+h6_add_rc=0; "$KIT" add context7 --dir "$H6" </dev/null >"$H6.add.log" 2>&1 || h6_add_rc=$?
+check "kit:2272 kit add fails non-zero on malformed .claude/settings.json and preserves file + existing .bak-kit" \
+  "[ $h6_add_rc -ne 0 ] \
+   && [ \"\$(cat \"\$H6/.claude/settings.json\")\" = '{ malformed json' ] \
+   && [ \"\$(cat \"\$H6/.claude/settings.json.bak-kit\")\" = '{\"orig\":true}' ]"
+h6_rem_rc=0; "$KIT" remove codegraph --dir "$H6" >"$H6.rem.log" 2>&1 || h6_rem_rc=$?
+check "kit:2412 kit remove fails non-zero on malformed .claude/settings.json and preserves file + existing .bak-kit" \
+  "[ $h6_rem_rc -ne 0 ] \
+   && [ \"\$(cat \"\$H6/.claude/settings.json\")\" = '{ malformed json' ] \
+   && [ \"\$(cat \"\$H6/.claude/settings.json.bak-kit\")\" = '{\"orig\":true}' ]"
+commit_all "$H6"
+h6_upg_rc=0; "$KIT" upgrade "$H6" >"$H6.upg.log" 2>&1 || h6_upg_rc=$?
+check "kit:2821 kit upgrade fails non-zero on malformed .claude/settings.json and preserves file + existing .bak-kit" \
+  "[ $h6_upg_rc -ne 0 ] \
+   && [ \"\$(cat \"\$H6/.claude/settings.json\")\" = '{ malformed json' ] \
+   && [ \"\$(cat \"\$H6/.claude/settings.json.bak-kit\")\" = '{\"orig\":true}' ]"
+: > "$H6/.claude/settings.json"
+commit_all "$H6"
+h6_empty_rc=0; "$KIT" upgrade "$H6" >"$H6.empty.log" 2>&1 || h6_empty_rc=$?
+check "kit upgrade also rejects empty 0-byte .claude/settings.json without overwriting it" \
+  "[ $h6_empty_rc -ne 0 ] && [ ! -s \"\$H6/.claude/settings.json\" ]"
+
 # ---------------------------------------------------------------- 3. kit init --forge gitlab multi-component CI + CD + renovate.json
 printf '\n== 3. kit init --forge gitlab multi-component CI + CD + renovate.json\n'
 GL1="$WORK/gl-multi"; fresh "$GL1"
@@ -357,6 +397,47 @@ check "kit:1548 GitLab quality jobs reserve kit-quality-gates and allocate uniqu
           web[\"script\"].join(\" \").include?(\"kit-run --component web \")
      exit(ok ? 0 : 1)
    ' \"\$GL4/.gitlab-ci.yml\""
+
+# 3e. kit:1216 — Exclude child component roots from every Dockerfile search (not only repo root)
+GL5="$WORK/gl-child-prune"; fresh "$GL5"
+(cd "$GL5" && git init -q -b main && mkdir -p services/api \
+  && printf '[project]\nname="api"\n' > services/api/pyproject.toml \
+  && printf 'print("ok")\n' > services/api/app.py \
+  && printf 'FROM python:3.12-slim\nCOPY app.py /app.py\n' > services/api/Dockerfile)
+"$KIT" init "$GL5" --stack generic:services,python:services/api --modules devops --forge gitlab --ci auto --harness none --yes --no-deps --no-setup --no-tools >"$GL5.init.log" 2>&1
+check "kit:1216 GitLab CD prunes child component services/api when searching generic parent services (only build-services-api emitted)" \
+  "yaml_ok \"\$GL5/.gitlab/ci/cd.yml\" \
+   && [ \"\$(grep -c '^build-' \"\$GL5/.gitlab/ci/cd.yml\")\" = 1 ] \
+   && ruby -ryaml -e '
+     d = YAML.load_file(ARGV[0])
+     api = d[\"build-services-api\"] or exit(1)
+     ok = !d.key?(\"build-services\") &&
+          api[\"variables\"][\"COMP_CONTEXT\"] == \"services/api\" &&
+          api[\"variables\"][\"COMP_DOCKERFILE\"] == \"services/api/Dockerfile\" &&
+          d[\"scan-images\"][\"variables\"][\"CD_SCAN_IMAGES\"] == \"services-api\"
+     exit(ok ? 0 : 1)
+   ' \"\$GL5/.gitlab/ci/cd.yml\""
+
+GL6="$WORK/gl-child-prune-both"; fresh "$GL6"
+(cd "$GL6" && git init -q -b main && mkdir -p services/docker services/api \
+  && printf 'FROM alpine:3.20\n' > services/docker/Dockerfile \
+  && printf '[project]\nname="api"\n' > services/api/pyproject.toml \
+  && printf 'FROM python:3.12-slim\n' > services/api/Dockerfile)
+"$KIT" init "$GL6" --stack generic:services,python:services/api --modules devops --forge gitlab --ci auto --harness none --yes --no-deps --no-setup --no-tools >"$GL6.init.log" 2>&1
+check "kit:1216 parent services selects its own services/docker/Dockerfile without colliding with child services/api/Dockerfile" \
+  "yaml_ok \"\$GL6/.gitlab/ci/cd.yml\" \
+   && [ \"\$(grep -c '^build-' \"\$GL6/.gitlab/ci/cd.yml\")\" = 2 ] \
+   && ruby -ryaml -e '
+     d = YAML.load_file(ARGV[0])
+     svc = d[\"build-services\"] or exit(1)
+     api = d[\"build-services-api\"] or exit(1)
+     ok = svc[\"variables\"][\"COMP_CONTEXT\"] == \"services\" &&
+          svc[\"variables\"][\"COMP_DOCKERFILE\"] == \"services/docker/Dockerfile\" &&
+          api[\"variables\"][\"COMP_CONTEXT\"] == \"services/api\" &&
+          api[\"variables\"][\"COMP_DOCKERFILE\"] == \"services/api/Dockerfile\" &&
+          d[\"scan-images\"][\"variables\"][\"CD_SCAN_IMAGES\"] == \"services services-api\"
+     exit(ok ? 0 : 1)
+   ' \"\$GL6/.gitlab/ci/cd.yml\""
 
 # ---------------------------------------------------------------- 4. Auto .gitattributes for API apigen
 printf '\n== 4. Auto .gitattributes linguist-generated=true for api module + cmd_apigen\n'

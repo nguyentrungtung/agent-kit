@@ -166,6 +166,8 @@ case "$1 $2" in
       *"/pipelines?"*)
         sha="$(printf '%s' "$*" | sed -nE 's/.*sha=([^&[:space:]]+).*/\1/p')"
         printf '[{"id":777,"status":"success","sha":"%s"}]\n' "$sha" ;;
+      *"/pipelines/777"*)
+        printf '{"id":777,"status":"success","sha":"%s"}\n' "${GLAB_PIPE_SHA:-}" ;;
       *"/merge_requests/55/merge"*)
         printf '{"iid":55,"state":"merged"}\n' ;;
       *"/merge_requests/55"*)
@@ -181,11 +183,13 @@ export GLAB_LOG="$WORK/glab.log" GLAB_STATE="$WORK/glab.created"
 rm -f "$GLAB_LOG" "$GLAB_STATE"
 
 GL_CFG_SHA="$(git -C "$R_GL_CFG" rev-parse HEAD)"
+export GLAB_PIPE_SHA="$GL_CFG_SHA"
 url1="$(cd "$R_GL_CFG" && PATH="$MBIN:$PATH" .agent/scripts/kit-forge mr-create --source feature/TASK-001-demo --target develop --title "feat(TASK-001): demo" --body-file "$BODY")"
 url2="$(cd "$R_GL_CFG" && PATH="$MBIN:$PATH" .agent/scripts/kit-forge mr-create --source feature/TASK-001-demo --target develop --title "feat(TASK-001): demo" --body-file "$BODY" 2>"$WORK/glab-idemp.err")"
 found_url="$(cd "$R_GL_CFG" && PATH="$MBIN:$PATH" .agent/scripts/kit-forge mr-find feature/TASK-001-demo develop)"
-check "mock glab: passes GITLAB_HOST and --description-file" \
-  "grep -q 'HOST=gitlab.selfhosted.example ARGS=mr create .*--description-file ' '$GLAB_LOG'"
+check "mock glab: passes GITLAB_HOST, --description-file, and -R gitlab_project" \
+  "grep -q 'HOST=gitlab.selfhosted.example ARGS=mr create .*--description-file .*-R team/sub/app' '$GLAB_LOG' \
+   && grep -q 'ARGS=mr list --source-branch feature/TASK-001-demo -F json -R team/sub/app' '$GLAB_LOG'"
 check "mock glab: mr-find & mr-create work without unsupported --state flag and are idempotent" \
   "[ '$url1' = 'https://gitlab.selfhosted.example/team/sub/app/-/merge_requests/55' ] \
    && [ '$url2' = '$url1' ] \
@@ -195,14 +199,95 @@ check "mock glab: mr-find & mr-create work without unsupported --state flag and 
 (cd "$R_GL_CFG" && PATH="$MBIN:$PATH" .agent/scripts/kit-forge mr-merge 55 >/dev/null)
 check "mock glab: non-squash mr-merge sends explicit squash=false and expected sha via glab api" \
   "grep -q 'ARGS=api -X PUT projects/team%2Fsub%2Fapp/merge_requests/55/merge -F squash=false -F should_remove_source_branch=false -f sha=$GL_CFG_SHA' '$GLAB_LOG'"
+: > "$GLAB_LOG"
+(cd "$R_GL_CFG" && PATH="$MBIN:$PATH" .agent/scripts/kit-forge mr-merge feature/TASK-001-demo >/dev/null)
+check "mock glab: branch non-squash mr-merge scopes both mr list (-R) and PUT api to configured gitlab_project" \
+  "grep -q 'ARGS=mr list --source-branch feature/TASK-001-demo -F json -R team/sub/app' '$GLAB_LOG' \
+   && grep -q 'ARGS=api -X PUT projects/team%2Fsub%2Fapp/merge_requests/55/merge -F squash=false -F should_remove_source_branch=false -f sha=$GL_CFG_SHA' '$GLAB_LOG'"
 (cd "$R_GL_CFG" && PATH="$MBIN:$PATH" .agent/scripts/kit-forge mr-merge 55 --squash >/dev/null)
-check "mock glab: --squash mr-merge invokes glab mr merge --squash with --sha" \
-  "grep -q 'ARGS=mr merge 55 --auto-merge --yes --squash --sha $GL_CFG_SHA' '$GLAB_LOG'"
+check "mock glab: --squash mr-merge invokes glab mr merge --squash with --sha and -R gitlab_project" \
+  "grep -q 'ARGS=mr merge 55 --auto-merge --yes --squash --sha $GL_CFG_SHA -R team/sub/app' '$GLAB_LOG'"
+: > "$GLAB_LOG"
 (cd "$R_GL_CFG" && PATH="$MBIN:$PATH" .agent/scripts/kit-forge ci-watch feature/TASK-001-demo >/dev/null)
-check "mock glab: ci-watch resolves SHA-bound pipeline ID and watches it" \
+(cd "$R_GL_CFG" && PATH="$MBIN:$PATH" .agent/scripts/kit-forge ci-watch 777 --sha "$GL_CFG_SHA" >/dev/null)
+(cd "$R_GL_CFG" && PATH="$MBIN:$PATH" .agent/scripts/kit-forge ci-watch remote-only-branch >/dev/null)
+check "mock glab: ci-watch scopes pipeline API lookups and all ci status calls to configured gitlab_project (-R)" \
   "grep -q 'ARGS=api projects/team%2Fsub%2Fapp/pipelines?ref=feature%2FTASK-001-demo&sha=$GL_CFG_SHA&per_page=1' '$GLAB_LOG' \
-   && grep -q 'ARGS=ci status --pipeline-id 777 --wait' '$GLAB_LOG'"
-unset GLAB_LOG GLAB_STATE
+   && [ \"\$(grep -c 'ARGS=ci status --pipeline-id 777 --wait -R team/sub/app' '$GLAB_LOG')\" -eq 2 ] \
+   && grep -q 'ARGS=api projects/team%2Fsub%2Fapp/pipelines/777' '$GLAB_LOG' \
+   && grep -q 'ARGS=ci status --branch remote-only-branch --wait -R team/sub/app' '$GLAB_LOG'"
+: > "$GLAB_LOG"
+(cd "$R_GL" && PATH="$MBIN:$PATH" .agent/scripts/kit-forge mr-merge 55 --squash >/dev/null)
+(cd "$R_GL" && PATH="$MBIN:$PATH" .agent/scripts/kit-forge ci-watch remote-only-branch >/dev/null)
+check "mock glab: preserves checkout-repo behavior (no -R flag) when gitlab_project is unset" \
+  "grep -q 'ARGS=mr merge 55 --auto-merge --yes --squash' '$GLAB_LOG' \
+   && grep -q 'ARGS=ci status --branch remote-only-branch --wait$' '$GLAB_LOG' \
+   && ! grep -q ' -R ' '$GLAB_LOG'"
+unset GLAB_LOG GLAB_STATE GLAB_PIPE_SHA
+
+# 2b2. Mock gh CLI: stop merge on gh pr view target lookup failure/empty/mismatch; validate --sha on numeric run IDs
+GHBIN="$WORK/mock-gh"; fresh "$GHBIN"
+cat > "$GHBIN/gh" <<'GHMOCK'
+#!/usr/bin/env bash
+printf 'ARGS=%s\n' "$*" >> "$GH_LOG"
+case "$1 $2" in
+  "auth status") exit 0 ;;
+  "pr view")
+    case "${GH_PR_VIEW_MODE:-ok}" in
+      fail)  exit 1 ;;
+      empty) exit 0 ;;
+      wrong) printf 'main\n'; exit 0 ;;
+      ok)    printf 'develop\n'; exit 0 ;;
+    esac ;;
+  "pr merge") exit 0 ;;
+  "run view")
+    case "${GH_RUN_VIEW_MODE:-ok}" in
+      fail)  exit 1 ;;
+      empty) exit 0 ;;
+      ok)    printf '%s\n' "${GH_RUN_SHA:-1111111111111111111111111111111111111111}"; exit 0 ;;
+    esac ;;
+  "run watch") exit 0 ;;
+esac
+exit 0
+GHMOCK
+chmod +x "$GHBIN/gh"
+export GH_LOG="$WORK/gh.log"
+: > "$GH_LOG"
+rc=0; out="$(cd "$R_GH" && PATH="$GHBIN:$PATH" GH_PR_VIEW_MODE=fail .agent/scripts/kit-forge mr-merge 42 --target develop 2>&1)" || rc=$?
+check "mock gh: mr-merge stops when gh pr view target lookup fails (never calls gh pr merge)" \
+  "[ $rc -ne 0 ] && printf '%s' \"\$out\" | grep -q 'cannot verify target branch' && ! grep -q '^ARGS=pr merge ' '$GH_LOG'"
+: > "$GH_LOG"
+rc=0; out="$(cd "$R_GH" && PATH="$GHBIN:$PATH" GH_PR_VIEW_MODE=empty .agent/scripts/kit-forge mr-merge 42 --target develop 2>&1)" || rc=$?
+check "mock gh: mr-merge stops when gh pr view returns empty target (never calls gh pr merge)" \
+  "[ $rc -ne 0 ] && printf '%s' \"\$out\" | grep -q 'cannot verify target branch' && ! grep -q '^ARGS=pr merge ' '$GH_LOG'"
+: > "$GH_LOG"
+rc=0; out="$(cd "$R_GH" && PATH="$GHBIN:$PATH" GH_PR_VIEW_MODE=wrong .agent/scripts/kit-forge mr-merge 42 --target develop 2>&1)" || rc=$?
+check "mock gh: mr-merge stops when gh pr view target mismatches expected --target" \
+  "[ $rc -ne 0 ] && printf '%s' \"\$out\" | grep -q \"targets 'main', not expected 'develop'\" && ! grep -q '^ARGS=pr merge ' '$GH_LOG'"
+: > "$GH_LOG"
+rc=0; (cd "$R_GH" && PATH="$GHBIN:$PATH" GH_PR_VIEW_MODE=ok .agent/scripts/kit-forge mr-merge 42 --target develop >/dev/null 2>&1) || rc=$?
+check "mock gh: mr-merge proceeds when gh pr view matches --target develop" \
+  "[ $rc -eq 0 ] && grep -q '^ARGS=pr merge 42 --merge --delete-branch=false$' '$GH_LOG'"
+
+SHA_A="1111111111111111111111111111111111111111"
+SHA_B="2222222222222222222222222222222222222222"
+: > "$GH_LOG"
+rc=0; out="$(cd "$R_GH" && PATH="$GHBIN:$PATH" GH_RUN_SHA="$SHA_A" .agent/scripts/kit-forge ci-watch 123 --sha "$SHA_B" 2>&1)" || rc=$?
+check "mock gh: ci-watch rejects numeric run ID whose headSha mismatches --sha (never calls gh run watch)" \
+  "[ $rc -ne 0 ] && printf '%s' \"\$out\" | grep -q 'is for commit' && ! grep -q '^ARGS=run watch ' '$GH_LOG'"
+: > "$GH_LOG"
+rc=0; out="$(cd "$R_GH" && PATH="$GHBIN:$PATH" GH_RUN_VIEW_MODE=fail .agent/scripts/kit-forge ci-watch 123 --sha "$SHA_B" 2>&1)" || rc=$?
+check "mock gh: ci-watch fails when gh run view lookup fails for numeric run ID with --sha" \
+  "[ $rc -ne 0 ] && printf '%s' \"\$out\" | grep -q 'cannot verify commit SHA' && ! grep -q '^ARGS=run watch ' '$GH_LOG'"
+: > "$GH_LOG"
+rc=0; (cd "$R_GH" && PATH="$GHBIN:$PATH" GH_RUN_SHA="$SHA_A" .agent/scripts/kit-forge ci-watch 123 --sha "$SHA_A" >/dev/null 2>&1) || rc=$?
+check "mock gh: ci-watch watches numeric run ID when headSha matches --sha" \
+  "[ $rc -eq 0 ] && grep -q '^ARGS=run view 123 --json headSha' '$GH_LOG' && grep -q '^ARGS=run watch 123 --exit-status$' '$GH_LOG'"
+: > "$GH_LOG"
+rc=0; (cd "$R_GH" && PATH="$GHBIN:$PATH" .agent/scripts/kit-forge ci-watch 123 >/dev/null 2>&1) || rc=$?
+check "mock gh: ci-watch watches numeric run ID directly when --sha is omitted" \
+  "[ $rc -eq 0 ] && ! grep -q '^ARGS=run view ' '$GH_LOG' && grep -q '^ARGS=run watch 123 --exit-status$' '$GH_LOG'"
+unset GH_LOG
 
 # 2c. lib-issues.sh exact loopback HTTP validation (CWE-319)
 for bad_url in \
@@ -381,6 +466,29 @@ rc=0; out="$(cd "$CI_R" && KIT_CI_EVENT=pr KIT_CI_BASE=feature/TASK-010-size-quo
 check "guard-integrity blocks downgrade from quoted size: \"M\" -> size: S" \
   "[ $rc -ne 0 ] && printf '%s' \"\$out\" | grep -q 'size downgraded (M -> S)'"
 
+# Case-sensitive metadata keys (matching fm_get) & reject quoted template: "4" (matching kit-task)
+(cd "$CI_R" && git checkout -q -b feature/TASK-010-case-keys develop \
+  && perl -pi -e 's/^type: feature/Type: feature/; s/^template: 4/Template: 4/; s/^size: M/Size: M/' .agent/tasks/TASK-010-demo.md \
+  && git add -A && git commit -qm "feat(TASK-010): change metadata key case" --no-verify)
+rc=0; out="$(cd "$CI_R" && KIT_CI_EVENT=pr KIT_CI_BASE=develop KIT_CI_HEAD=feature/TASK-010-case-keys .agent/scripts/kit-ci guard-integrity 2>&1)" || rc=$?
+check "guard-integrity rejects capitalized Type:/Template:/Size: keys (case-sensitive like fm_get)" \
+  "[ $rc -ne 0 ] && printf '%s' \"\$out\" | grep -q 'type downgraded' && printf '%s' \"\$out\" | grep -q 'template downgraded' && printf '%s' \"\$out\" | grep -q 'size downgraded'"
+
+(cd "$CI_R" && git checkout -q -b feature/TASK-010-tpl-quoted develop \
+  && perl -pi -e 's/^template: 4/template: "4"/' .agent/tasks/TASK-010-demo.md \
+  && git add -A && git commit -qm "feat(TASK-010): quote template" --no-verify)
+rc=0; out="$(cd "$CI_R" && KIT_CI_EVENT=pr KIT_CI_BASE=develop KIT_CI_HEAD=feature/TASK-010-tpl-quoted .agent/scripts/kit-ci guard-integrity 2>&1)" || rc=$?
+check "guard-integrity rejects quoting template: 4 -> template: \"4\" (prevents kit-task template-2 fallback)" \
+  "[ $rc -ne 0 ] && printf '%s' \"\$out\" | grep -q 'template downgraded (4 -> removed)'"
+
+(cd "$CI_R" && git checkout -q -b feature/TASK-096-new-quoted develop \
+  && printf -- '---\nid: TASK-096\ntype: feature\nsize: M\ntemplate: "4"\n---\n' > .agent/tasks/TASK-096-quoted.md \
+  && printf -- '---\nid: TASK-095\ntype: feature\nsize: M\nTemplate: 4\n---\n' > .agent/tasks/TASK-095-cap.md \
+  && git add -A && git commit -qm "feat(TASK-096): quoted and capitalized new tasks" --no-verify)
+rc=0; out="$(cd "$CI_R" && KIT_CI_EVENT=pr KIT_CI_BASE=develop KIT_CI_HEAD=feature/TASK-096-new-quoted .agent/scripts/kit-ci guard-integrity 2>&1)" || rc=$?
+check "guard-integrity rejects brand-new tasks with quoted template: \"4\" or capitalized Template: 4" \
+  "[ $rc -ne 0 ] && printf '%s' \"\$out\" | grep -q 'TASK-096-quoted.md: new task uses invalid/quoted template:' && printf '%s' \"\$out\" | grep -q 'TASK-095-cap.md: new task omits template:'"
+
 # Task metadata comparison across renames and moves to archive/
 (cd "$CI_R" && git checkout -q -b feature/TASK-010-rename-down develop \
   && git mv .agent/tasks/TASK-010-demo.md .agent/tasks/TASK-010-renamed.md \
@@ -521,6 +629,23 @@ ZAP_WRK_NEW="$WORK/zap-wrk-new"; rm -rf "$ZAP_WRK_NEW"
 rc=0; (cd "$SEC_R" && PATH="$TBIN:/usr/bin:/bin" KIT_ZAP_WRK="$ZAP_WRK_NEW" .agent/scripts/kit-sec-scan dast http://localhost:8080 >/dev/null 2>&1) || rc=$?
 check "kit-sec-scan dast creates writable zap workdir before zap-baseline.py and copies report" \
   "[ $rc -eq 0 ] && [ -d '$ZAP_WRK_NEW' ] && grep -q 'zap ok' '$SEC_R/.agent/local/zap-baseline.html'"
+
+# Standalone zap-baseline.py outside ZAP container must NOT require /zap/wrk and must pass absolute .agent/local report path
+SBIN="$WORK/standalone-zap-bin"; fresh "$SBIN"
+cat > "$SBIN/zap-baseline.py" <<'SZAP'
+#!/usr/bin/env bash
+rep=""
+while [ $# -gt 0 ]; do case "$1" in -r) rep="$2"; shift 2 ;; *) shift ;; esac; done
+case "$rep" in
+  /*/.agent/local/zap-baseline.html) printf '<html>standalone zap ok</html>\n' > "$rep"; exit 0 ;;
+  *) echo "expected absolute .agent/local report path, got: $rep" >&2; exit 4 ;;
+esac
+SZAP
+chmod +x "$SBIN/zap-baseline.py"
+rm -f "$SEC_R/.agent/local/zap-baseline.html"
+rc=0; (cd "$SEC_R" && env -u KIT_ZAP_WRK -u IS_CONTAINERIZED PATH="$SBIN:/usr/bin:/bin" .agent/scripts/kit-sec-scan dast http://localhost:8080 >/dev/null 2>&1) || rc=$?
+check "kit-sec-scan dast runs standalone zap-baseline.py without /zap/wrk and writes absolute .agent/local report" \
+  "[ $rc -eq 0 ] && grep -q 'standalone zap ok' '$SEC_R/.agent/local/zap-baseline.html'"
 
 # kit-ops-lint validates GitLab CI YAML (including !reference and same-file YAML aliases) and avoids DinD docker run -v
 OPS_R="$WORK/ops-repo"; fresh "$OPS_R"

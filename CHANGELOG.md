@@ -2,6 +2,21 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.29.1 — Vá lỗi bảo mật & ổn định sau review đợt 2 (PR #25)
+
+- **Guardrails & Multi-Harness Hooks:**
+  - `guard-mcp.sh`: thu hẹp kiểm tra `prod`/`staging` về ranh giới host/segment (không còn chặn nhầm tên DB local như `/products`); chặn đường dẫn guardrail nằm trong ngoặc kép/đơn trên shell MCP tool đã allowlist.
+  - `guard-bash.sh`: bỏ truyền command/code cỡ lớn qua biến môi trường cho các Perl parser (chuyển sang temp file/stdin) và fail-closed (`deny`) khi bất kỳ parser/extractor nào thoát lỗi bất thường.
+  - `guard-files.sh` & `kit-ci`: đồng nhất phân tích `template:` (số nguyên không ngoặc kép) và khoá metadata phân biệt hoa thường (`type:`, `size:`, `template:`) với `kit-task`.
+  - `harness-adapter.sh` & `.codex/hooks.json.kit`: chuẩn hoá đường dẫn tương đối theo `cwd` (kể cả `apply_patch` `*** Move to:`) và tìm ngược lên thư mục cài `agent-kit` khi cài trong thư mục con của repo.
+- **MCP Sync & `kit-db`:**
+  - `kit-mcp`: chặn xoá `.agent/mcp.json` khi có plugin lỗi JSON lúc chuyển profile; dùng `--slurpfile` từ chối file settings JSON rỗng; 2-phase commit cho `.claude/settings.local.json` (chỉ gỡ rule deny cũ sau khi ghi `.mcp.json` thành công, giữ nguyên deny rule do người dùng tự thêm); hợp nhất 1 parser CRLF-safe cho khối `# kit:mcp:start..end` của Codex; khai báo `variables` đúng chuẩn Antigravity cho `context7`.
+  - `kit-db`: tuân thủ đúng cú pháp libpq cho `#` trong tên DB, tách danh sách host sau giải mã `%`, chỉ nhận dấu nháy đơn trong conninfo, và kiểm tra `PGHOST`/`PGHOSTADDR` độc lập khi `hostaddr` rỗng.
+- **Forge, GitLab CI/CD & Installer `kit`:**
+  - `lib-forge.sh`: truyền `-R <gitlab_project>` đồng nhất cho mọi lệnh `glab` (`mr list/create/merge`, `ci status`, `ci lint`); dừng merge nếu `gh pr view` không lấy được nhánh đích; kiểm `--sha` cả với numeric GitHub run ID.
+  - `kit`: loại trừ component con khỏi mọi lượt tìm `Dockerfile` (kể cả component cha không phải gốc); giữ nguyên `errexit` trong `wire_harnesses` và kiểm tra lỗi tường minh trong `merge_settings`/`merge_gemini_settings`.
+  - `kit-sec-scan`: hỗ trợ `zap-baseline.py` chạy độc lập ngoài container ZAP mà không yêu cầu quyền tạo `/zap/wrk`.
+
 ## 0.29.0 — Bảo mật & multi-harness runtime hooks, tăng tốc 20×, MCP profiles & GitLab Free CI/CD đầy đủ
 
 Bản nâng cấp lớn tổng hợp từ thực chiến trên dự án monorepo (Spring Boot + React, đa worktree song song, nhiều AI harness và GitLab Free/CE):

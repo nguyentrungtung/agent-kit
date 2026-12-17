@@ -16,53 +16,60 @@ usage() {
 # Validate that a Postgres connection URI / conninfo (and any libpq env defaults it relies on) targets localhost ONLY.
 validate_local_url() {
   local url="$1" err
-  err="$(URL="$url" perl -e '
+  err="$(printf '%s' "$url" | perl -e '
     use strict;
     use warnings;
-    my $url = $ENV{URL} // "";
+    local $/;
+    my $url = <STDIN> // "";
     my $dec = sub {
       my $s = shift // "";
+      if ($s =~ /%(?![0-9A-Fa-f]{2})/) {
+        print "refusing malformed percent-encoding in database URI";
+        exit 0;
+      }
       $s =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge;
       return $s;
     };
-    my (@hosts, $uses_default_host, $has_explicit_host, $has_explicit_hostaddr);
-    $uses_default_host = 0;
-    $has_explicit_host = 0;
-    $has_explicit_hostaddr = 0;
+    my (@hosts, @hostaddrs);
+    my ($eff_host_set, $host_has_empty_slot, $eff_hostaddr_set) = (0, 0, 0);
 
-    if ($url =~ /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//) {
+    if ($url =~ /^(?:postgresql|postgres):\/\//) {
       my $rest = $url;
-      $rest =~ s/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\///;
-      $rest =~ s/#.*$//;
+      $rest =~ s/^(?:postgresql|postgres):\/\///;
+      # Note: libpq does NOT treat "#" as a URI fragment delimiter — never strip after "#" before parsing "?"
       my ($before_q, $qs) = split(/\?/, $rest, 2);
       $before_q //= "";
       $qs //= "";
       my ($auth) = split(/\//, $before_q, 2);
       $auth //= "";
-      # Strip optional userinfo@
-      $auth =~ s/^.*@//;
+      # Strip optional userinfo@ at the first "@" (matching libpq fe-connect.c)
+      $auth =~ s/^[^@]*@//;
 
-      if ($auth eq "") {
-        $uses_default_host = 1;
-      } else {
-        # Validate every comma-separated libpq host in the URI authority, not only the first
+      if ($auth ne "") {
+        # Parse each comma-separated host[:port] entry, percent-decode the host, then split the decoded host
+        # on "," as well (matching libpq connectDBStart multi-host splitting after URI decoding).
+        my $auth_nonempty = 0;
         for my $entry (split(/,/, $auth, -1)) {
-          my $e = $dec->($entry);
-          my $h;
-          if ($e =~ /^(\[[^\]]*\])(?::\d*)?$/) {
-            $h = $1;
-          } elsif ($e =~ /^([^:]*)(?::\d*)?$/) {
-            $h = $1;
+          my $raw_h;
+          if ($entry =~ /^\[([^\]]*)\](?::\d*)?$/) {
+            $raw_h = $1;
+          } elsif ($entry =~ /^([^:\[\]]*)(?::\d*)?$/) {
+            $raw_h = $1;
           } else {
-            $h = $e;
+            print "refusing malformed database URI authority \x27$entry\x27";
+            exit 0;
           }
-          if ($h eq "") {
-            $uses_default_host = 1;
-          } else {
-            $has_explicit_host = 1;
-            push @hosts, $h;
+          my $dec_h = $dec->($raw_h);
+          for my $part (split(/,/, $dec_h, -1)) {
+            if ($part eq "") {
+              $host_has_empty_slot = 1;
+            } else {
+              $auth_nonempty = 1;
+              push @hosts, $part;
+            }
           }
         }
+        $eff_host_set = 1 if $auth_nonempty;
       }
 
       # Check ALL ?host=, ?hostaddr=, ?service=, and ?servicefile= query params
@@ -76,90 +83,121 @@ validate_local_url() {
             print "refusing pg_service parameter \x27$k\x27 — specify an explicit local host instead";
             exit 0;
           } elsif ($k eq "host") {
-            $has_explicit_host = 1;
             if ($v eq "") {
-              $uses_default_host = 1;
+              $eff_host_set = 0;
+              $host_has_empty_slot = 1;
             } else {
+              my $any_nonempty = 0;
               for my $part (split(/,/, $v, -1)) {
-                if ($part eq "") { $uses_default_host = 1 } else { push @hosts, $part }
+                if ($part eq "") { $host_has_empty_slot = 1 }
+                else { $any_nonempty = 1; push @hosts, $part }
               }
+              $eff_host_set = $any_nonempty ? 1 : 0;
             }
           } elsif ($k eq "hostaddr") {
-            $has_explicit_hostaddr = 1;
-            for my $part (split(/,/, $v, -1)) {
-              push @hosts, $part if $part ne "";
+            if ($v eq "") {
+              $eff_hostaddr_set = 0;
+            } else {
+              my ($any_nonempty, $any_empty) = (0, 0);
+              for my $part (split(/,/, $v, -1)) {
+                if ($part eq "") { $any_empty = 1 }
+                else { $any_nonempty = 1; push @hostaddrs, $part }
+              }
+              $eff_hostaddr_set = ($any_nonempty && !$any_empty) ? 1 : 0;
             }
           }
         }
       }
     } else {
-      # Key=value libpq conninfo string — check all host=, hostaddr=, service=, servicefile= occurrences
+      # Key=value libpq conninfo string — parse with libpq single-quote & backslash rules (never double quotes)
       my ($i, $n) = (0, length($url));
       while ($i < $n) {
         $i++ while $i < $n && substr($url, $i, 1) =~ /\s/;
         last if $i >= $n;
         my $rest = substr($url, $i);
         if ($rest !~ /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*/) {
-          $i++;
-          next;
+          print "refusing malformed libpq conninfo syntax";
+          exit 0;
         }
         my $k = lc($1);
         $i += $+[0];
         my $v = "";
         if ($i < $n && substr($url, $i, 1) eq "\x27") {
           $i++;
+          my $closed = 0;
           while ($i < $n) {
             my $ch = substr($url, $i, 1);
-            if ($ch eq "\\" && $i + 1 < $n) { $v .= substr($url, $i + 1, 1); $i += 2; next }
-            if ($ch eq "\x27") { $i++; last }
+            if ($ch eq "\\") {
+              if ($i + 1 >= $n) {
+                print "refusing unterminated escape sequence in libpq conninfo";
+                exit 0;
+              }
+              $v .= substr($url, $i + 1, 1); $i += 2; next;
+            }
+            if ($ch eq "\x27") { $i++; $closed = 1; last }
             $v .= $ch; $i++;
           }
-        } elsif ($i < $n && substr($url, $i, 1) eq "\"") {
-          $i++;
-          while ($i < $n) {
-            my $ch = substr($url, $i, 1);
-            if ($ch eq "\\" && $i + 1 < $n) { $v .= substr($url, $i + 1, 1); $i += 2; next }
-            if ($ch eq "\"") { $i++; last }
-            $v .= $ch; $i++;
+          if (!$closed) {
+            print "refusing unterminated single-quoted value in libpq conninfo";
+            exit 0;
+          }
+          if ($i < $n && substr($url, $i, 1) !~ /\s/) {
+            print "refusing malformed token after quoted value in libpq conninfo";
+            exit 0;
           }
         } else {
-          while ($i < $n && substr($url, $i, 1) !~ /\s/) {
-            $v .= substr($url, $i, 1); $i++;
+          while ($i < $n) {
+            my $ch = substr($url, $i, 1);
+            if ($ch eq "\\") {
+              $i++;
+              if ($i < $n) { $v .= substr($url, $i, 1); $i++; }
+              next;
+            }
+            last if $ch =~ /\s/;
+            $v .= $ch; $i++;
           }
         }
         if ($k eq "service" || $k eq "servicefile") {
           print "refusing pg_service parameter \x27$k\x27 — specify an explicit local host instead";
           exit 0;
         } elsif ($k eq "host") {
-          $has_explicit_host = 1;
           if ($v eq "") {
-            $uses_default_host = 1;
+            $eff_host_set = 0;
+            $host_has_empty_slot = 1;
           } else {
+            my $any_nonempty = 0;
             for my $part (split(/,/, $v, -1)) {
-              if ($part eq "") { $uses_default_host = 1 } else { push @hosts, $part }
+              if ($part eq "") { $host_has_empty_slot = 1 }
+              else { $any_nonempty = 1; push @hosts, $part }
             }
+            $eff_host_set = $any_nonempty ? 1 : 0;
           }
         } elsif ($k eq "hostaddr") {
-          $has_explicit_hostaddr = 1;
-          for my $part (split(/,/, $v, -1)) {
-            push @hosts, $part if $part ne "";
+          if ($v eq "") {
+            $eff_hostaddr_set = 0;
+          } else {
+            my ($any_nonempty, $any_empty) = (0, 0);
+            for my $part (split(/,/, $v, -1)) {
+              if ($part eq "") { $any_empty = 1 }
+              else { $any_nonempty = 1; push @hostaddrs, $part }
+            }
+            $eff_hostaddr_set = ($any_nonempty && !$any_empty) ? 1 : 0;
           }
         }
       }
-      $uses_default_host = 1 if !$has_explicit_host && !$has_explicit_hostaddr;
     }
 
-    # Check libpq environment defaults that could redirect connections off localhost
+    # Check libpq environment defaults independently for host and hostaddr (empty explicit values still inherit env defaults)
     if ((defined $ENV{PGSERVICE} && $ENV{PGSERVICE} ne "") || (defined $ENV{PGSERVICEFILE} && $ENV{PGSERVICEFILE} ne "")) {
       print "refusing PGSERVICE/PGSERVICEFILE environment setting — kit-db requires an explicit local host";
       exit 0;
     }
-    if (!$has_explicit_hostaddr && defined $ENV{PGHOSTADDR} && $ENV{PGHOSTADDR} ne "") {
+    if (!$eff_hostaddr_set && defined $ENV{PGHOSTADDR} && $ENV{PGHOSTADDR} ne "") {
       for my $part (split(/,/, $ENV{PGHOSTADDR}, -1)) {
-        push @hosts, $part if $part ne "";
+        push @hostaddrs, $part if $part ne "";
       }
     }
-    if ($uses_default_host && defined $ENV{PGHOST} && $ENV{PGHOST} ne "") {
+    if ((!$eff_host_set || $host_has_empty_slot) && defined $ENV{PGHOST} && $ENV{PGHOST} ne "") {
       for my $part (split(/,/, $ENV{PGHOST}, -1)) {
         push @hosts, $part if $part ne "";
       }
@@ -174,7 +212,15 @@ validate_local_url() {
       print "refusing non-local database host \x27$lh\x27 — kit-db is restricted to local dev databases (localhost/127.0.0.1/::1)";
       exit 0;
     }
-  ')"
+    for my $ha (@hostaddrs) {
+      my $lha = lc($ha);
+      if ($lha eq "127.0.0.1" || $lha eq "::1" || $lha eq "[::1]") {
+        next;
+      }
+      print "refusing non-local database hostaddr \x27$lha\x27 — kit-db is restricted to local dev databases (127.0.0.1/::1)";
+      exit 0;
+    }
+  ')" || die "database URL validator failed unexpectedly"
   [ -z "$err" ] || die "$err"
 }
 

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agent/hooks/harness-adapter.sh\" --harness codex --event PreToolUse",
+            "command": "d=\"$(pwd)\"; while [ ! -x \"$d/.agent/hooks/harness-adapter.sh\" ] && [ \"$d\" != \"/\" ]; do d=\"${d%/*}\"; d=\"${d:-/}\"; done; [ -x \"$d/.agent/hooks/harness-adapter.sh\" ] || d=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"; exec \"$d/.agent/hooks/harness-adapter.sh\" --harness codex --event PreToolUse",
             "timeout": 30
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agent/hooks/harness-adapter.sh\" --harness codex --event PreToolUse",
+            "command": "d=\"$(pwd)\"; while [ ! -x \"$d/.agent/hooks/harness-adapter.sh\" ] && [ \"$d\" != \"/\" ]; do d=\"${d%/*}\"; d=\"${d:-/}\"; done; [ -x \"$d/.agent/hooks/harness-adapter.sh\" ] || d=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"; exec \"$d/.agent/hooks/harness-adapter.sh\" --harness codex --event PreToolUse",
             "timeout": 30
           }
         ]
@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agent/hooks/harness-adapter.sh\" --harness codex --event PreToolUse",
+            "command": "d=\"$(pwd)\"; while [ ! -x \"$d/.agent/hooks/harness-adapter.sh\" ] && [ \"$d\" != \"/\" ]; do d=\"${d%/*}\"; d=\"${d:-/}\"; done; [ -x \"$d/.agent/hooks/harness-adapter.sh\" ] || d=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"; exec \"$d/.agent/hooks/harness-adapter.sh\" --harness codex --event PreToolUse",
             "timeout": 30
           }
         ]

@@ -3,8 +3,25 @@
 # destroying work outside kit-task, reading/committing secrets, pipe-to-shell, and asks before deploys.
 source "$(dirname "$0")/_hooklib.sh"
 
-cmd="$(json_get tool_input.command)"
+# Fail closed if perl regex matching cannot launch or exits unexpectedly (status other than 0/1).
+re() {
+  local rc=0
+  printf '%s' "$2" | P="$1" perl -e 'local $/; my $t = <STDIN> // ""; exit(($t =~ /$ENV{P}/) ? 0 : 1)' || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+    return "$rc"
+  fi
+  deny "command inspection regex matcher failed unexpectedly (exit $rc)" "retry or verify perl is available"
+}
+
+cmd="$(json_get tool_input.command)" || deny "command inspection failed to read tool_input.command (exit $?)"
 [ -z "$cmd" ] && exit 0
+cmd_disp="$cmd"
+if [ "${#cmd_disp}" -gt 4000 ]; then
+  cmd_disp="${cmd_disp:0:4000}...(truncated)"
+fi
+GB_TMP="$(mktemp -d)" || deny "command inspection failed to allocate temp workspace"
+trap 'rm -rf "$GB_TMP"' EXIT
+printf '%s' "$cmd" > "$GB_TMP/cmd" || deny "command inspection failed to stage command text"
 workdir="$(json_get tool_input.workdir)"
 exec_dir="$PROJECT_DIR"
 if [ -n "$workdir" ]; then
@@ -15,16 +32,19 @@ if [ -n "$workdir" ]; then
 fi
 init_guard_dir=""
 if [ "$exec_dir" != "$PROJECT_DIR" ]; then
-  init_guard_dir="$(P="$exec_dir" BASE="$PROJECT_DIR" perl -MCwd=realpath -e '
+  init_guard_dir="$(printf '%s' "$exec_dir" | BASE="$PROJECT_DIR" perl -MCwd=realpath -e '
+    local $/;
     my $base = realpath($ENV{BASE}) // $ENV{BASE}; $base =~ s{/+$}{};
-    my $p = realpath($ENV{P}) // $ENV{P}; $p =~ s{/+$}{};
+    my $raw_p = <STDIN> // "";
+    my $p = realpath($raw_p) // $raw_p; $p =~ s{/+$}{};
     if ($p eq $base) { print ""; }
     elsif ($p =~ m{^\Q$base\E/(.*)$}) { print $1; }
     elsif ($^O eq "darwin" && $p =~ m{^\Q$base\E/(.*)$}i) { print $1; }
     else { print $p; }
-  ')"
+  ')" || deny "command inspection path resolver failed unexpectedly (exit $?)"
 fi
-c="$(printf '%s' "$cmd" | tr '\n' ' ')"
+c="$(tr '\n' ' ' < "$GB_TMP/cmd")" || deny "command inspection failed to flatten command text (exit $?)"
+printf '%s' "$c" > "$GB_TMP/c" || deny "command inspection failed to stage flattened command"
 set -f   # no glob expansion when tokenizing the command
 
 # Heredoc bodies the agent writes as DATA — a doc written with cat/tee, a python script that edits a doc — name sudo, .env or
@@ -35,8 +55,10 @@ set -f   # no glob expansion when tokenizing the command
 # (nothing runs after it — writing a script and running it is two commands, and stays strict).
 # hd_view cmd → what to check as shell; hd_view code → an interpreter body, checked with its own rules below.
 hd_view() {
-  MODE="$1" C="$cmd" perl -e '
-    my ($mode, $c) = @ENV{qw(MODE C)};
+  MODE="$1" perl -e '
+    local $/;
+    my $mode = $ENV{MODE};
+    my $c = <STDIN> // "";
     my @l = split /\n/, $c, -1; pop @l while @l && $l[-1] =~ /^\s*$/;
     my $strict = sub {
       if ($mode eq "cmd_nl") { print $c }
@@ -55,14 +77,21 @@ hd_view() {
     my @body = @l[1 .. $#l - 1];
     $strict->() unless $l[-1] =~ /^\s*\Q$d\E\s*$/ && !grep { /^\s*\Q$d\E\s*$/ } @body;
     print(($mode eq "cmd" || $mode eq "cmd_nl") ? $l[0] : $kind eq "code" ? join(" ", @body) : "");
-  '
+  ' < "$GB_TMP/cmd"
 }
-c_cmd="$(hd_view cmd)"; c_cmd_nl="$(hd_view cmd_nl)"; c_code="$(hd_view code)"
+c_cmd="$(hd_view cmd)" || deny "command inspection heredoc parser (cmd) failed unexpectedly (exit $?)"
+c_cmd_nl="$(hd_view cmd_nl)" || deny "command inspection heredoc parser (cmd_nl) failed unexpectedly (exit $?)"
+c_code="$(hd_view code)" || deny "command inspection heredoc parser (code) failed unexpectedly (exit $?)"
+printf '%s' "$c_cmd" > "$GB_TMP/c_cmd" || deny "command inspection failed to stage c_cmd"
+printf '%s' "$c_cmd_nl" > "$GB_TMP/c_cmd_nl" || deny "command inspection failed to stage c_cmd_nl"
+printf '%s' "$c_code" > "$GB_TMP/c_code" || deny "command inspection failed to stage c_code"
 
 # Commands routed through this repo's kit scripts are trusted (only single commands with no unquoted metacharacters/redirections).
 is_trusted_kit_cmd() {
-  CMD="$cmd" PDIR="$PROJECT_DIR" perl -MCwd=realpath -e '
-    my $c = $ENV{CMD};
+  local rc=0
+  PDIR="$PROJECT_DIR" perl -MCwd=realpath -e '
+    local $/;
+    my $c = <STDIN> // "";
     exit 1 if $c =~ /[\r\n`]/ || $c =~ /\$\(/;
     # Character-level POSIX/Bash quote stripper (handles '\''...'\'', "...", $'\''...'\'', outside-quote \x)
     my ($u, $q) = ("", "");
@@ -101,64 +130,99 @@ is_trusted_kit_cmd() {
       exit 1 unless defined($r) && defined($expected) && ($r eq $expected || ($^O eq "darwin" && lc($r) eq lc($expected)));
     }
     exit 0;
-  '
+  ' < "$GB_TMP/cmd" || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+    return "$rc"
+  fi
+  deny "command inspection trusted-kit parser failed unexpectedly (exit $rc)"
 }
 # a decision is the human's, however the command is spelled (./, bash …, quotes, env vars, a wrapper): ask before the trusted-kit shortcut
-if C="$c_cmd" CODE="$c_code" perl -e '
-  my $q = $ENV{C};
-  # an interpreter body (python3 - <<EOF) runs kit-adr from a string: subprocess.run(["kit-adr", …]), os.system("… kit-adr accept 3")
-  exit 0 if $ENV{CODE} =~ /[\x27\x22]\s*(?:\S*\/)?kit-adr\b|\bkit-adr\s+(?:accept|reject)\b/;
-  $q =~ s/\\//g;
-  $q =~ s/\$[\x27\x22]|[\x27\x22]//g;
-  exit 0 if $q =~ /\bkit-adr\s+(?:accept|reject)\b/;
-  $q =~ s/&?\d*>>?\s*(?:&\d+|&-|\/dev\/null\b)//g;   # fd plumbing (2>&1, >/dev/null) is not a command separator
-  for my $seg (split /[;&|\n()]+/, $q) {
-    next unless $seg =~ /\bkit-adr\b/;
-    if ($seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:(?:env|bash|sh|zsh|dash|timeout\s+\S+|nohup|command|exec)(?:\s+-\S+)*\s+)*(?:\S+\/)?kit-adr\b(?:\s+(?:list(?:\s+--json)?|-h|--help|help))?\s*$/) {
-      next;
+has_kit_adr_cmd() {
+  local rc=0
+  CMD_FILE="$GB_TMP/c_cmd" CODE_FILE="$GB_TMP/c_code" perl -e '
+    my $slurp = sub { open my $fh, "<", $_[0] or exit 3; local $/; my $d = <$fh>; close $fh; return $d // ""; };
+    my $q = $slurp->($ENV{CMD_FILE});
+    my $code = $slurp->($ENV{CODE_FILE});
+    # an interpreter body (python3 - <<EOF) runs kit-adr from a string: subprocess.run(["kit-adr", …]), os.system("… kit-adr accept 3")
+    exit 0 if $code =~ /[\x27\x22]\s*(?:\S*\/)?kit-adr\b|\bkit-adr\s+(?:accept|reject)\b/;
+    $q =~ s/\\//g;
+    $q =~ s/\$[\x27\x22]|[\x27\x22]//g;
+    exit 0 if $q =~ /\bkit-adr\s+(?:accept|reject)\b/;
+    $q =~ s/&?\d*>>?\s*(?:&\d+|&-|\/dev\/null\b)//g;   # fd plumbing (2>&1, >/dev/null) is not a command separator
+    for my $seg (split /[;&|\n()]+/, $q) {
+      next unless $seg =~ /\bkit-adr\b/;
+      if ($seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:(?:env|bash|sh|zsh|dash|timeout\s+\S+|nohup|command|exec)(?:\s+-\S+)*\s+)*(?:\S+\/)?kit-adr\b(?:\s+(?:list(?:\s+--json)?|-h|--help|help))?\s*$/) {
+        next;
+      }
+      # reading / listing the script or its playbook is not a decision (cat, ls, grep … .agent/scripts/kit-adr, …/kit-adr/SKILL.md)
+      next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat|realpath|readlink|sed\s+-n)\b/;
+      if ($seg =~ /(?:^|\s)(?:\S+\/)?kit-adr(?=\s|$)/) { exit 0; }
     }
-    # reading / listing the script or its playbook is not a decision (cat, ls, grep … .agent/scripts/kit-adr, …/kit-adr/SKILL.md)
-    next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat|realpath|readlink|sed\s+-n)\b/;
-    if ($seg =~ /(?:^|\s)(?:\S+\/)?kit-adr(?=\s|$)/) { exit 0; }
-  }
-  exit 1;
-'; then
-  ask "recording a decision (kit-adr) — only the human accepts or rejects an ADR; approve only if they asked for it: $cmd"
+    exit 1;
+  ' || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+    return "$rc"
+  fi
+  deny "command inspection kit-adr parser failed unexpectedly (exit $rc)"
+}
+if has_kit_adr_cmd; then
+  ask "recording a decision (kit-adr) — only the human accepts or rejects an ADR; approve only if they asked for it: $cmd_disp"
 fi
 # the plan approval is the human's: kit-task plan-ok from the agent always asks, however it is spelled (./, bash …, quotes)
-if C="$c" perl -e '
-  my $q = $ENV{C}; $q =~ s/\\//g; $q =~ s/\$[\x27\x22]|[\x27\x22]//g;
-  for my $seg (split /[;&|\n()\x60]+/, $q) {   # a backtick starts a command too: echo `kit-task plan-ok` runs it
-    next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat|echo|printf)\b/;
-    exit 0 if $seg =~ /(?:^|[\s\/])kit-task\s+plan-ok\b/;   # the subcommand itself — a message that mentions plan-ok is not one
-    # …or plan-ok as the first argument of whatever runs ($K plan-ok, kit-tas? plan-ok): the script name need not be spelled out
-    exit 0 if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:(?:env|bash|sh|zsh|command|exec|nohup)\s+)*\S+\s+plan-ok(?:\s|$)/;
-  }
-  exit 1;
-'; then
-  ask "approving a task plan (kit-task plan-ok) — Allow = YOU approve the plan, after reading §1–§4 of the task file. Deny if you have not said yes to it: $cmd"
+has_plan_ok_cmd() {
+  local rc=0
+  perl -e '
+    local $/;
+    my $q = <STDIN> // "";
+    $q =~ s/\\//g; $q =~ s/\$[\x27\x22]|[\x27\x22]//g;
+    for my $seg (split /[;&|\n()\x60]+/, $q) {   # a backtick starts a command too: echo `kit-task plan-ok` runs it
+      next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat|echo|printf)\b/;
+      exit 0 if $seg =~ /(?:^|[\s\/])kit-task\s+plan-ok\b/;   # the subcommand itself — a message that mentions plan-ok is not one
+      # …or plan-ok as the first argument of whatever runs ($K plan-ok, kit-tas? plan-ok): the script name need not be spelled out
+      exit 0 if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:(?:env|bash|sh|zsh|command|exec|nohup)\s+)*\S+\s+plan-ok(?:\s|$)/;
+    }
+    exit 1;
+  ' < "$GB_TMP/c" || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+    return "$rc"
+  fi
+  deny "command inspection plan-ok parser failed unexpectedly (exit $rc)"
+}
+if has_plan_ok_cmd; then
+  ask "approving a task plan (kit-task plan-ok) — Allow = YOU approve the plan, after reading §1–§4 of the task file. Deny if you have not said yes to it: $cmd_disp"
 fi
 # promoting to the personal Obsidian vault requires human approval (kit-kb promote)
-if C="$c_cmd" CODE="$c_code" perl -e '
-  my $q = $ENV{C};
-  exit 0 if $ENV{CODE} =~ /[\x27\x22]\s*(?:\S*\/)?kit-kb\b[^\n]*\bpromote\b|\bkit-kb\s+promote\b/;
-  $q =~ s/\\//g;
-  $q =~ s/\$[\x27\x22]|[\x27\x22]//g;
-  $q =~ s/&?\d*>>?\s*(?:&\d+|&-|\/dev\/null\b)//g;
-  for my $seg (split /[;&|\n()\x60]+/, $q) {
-    next unless $seg =~ /\bkit-kb\b/;
-    next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat|echo|printf|sed\s+-n)\b/;
-    exit 0 if $seg =~ /(?:^|[\s\/])kit-kb\s+promote(?:\s|$)/;
-  }
-  exit 1;
-'; then
-  ask "promoting a note to the personal knowledge vault (kit-kb promote) — write to the vault only with the human'\''s OK: $cmd"
+has_kit_kb_promote_cmd() {
+  local rc=0
+  CMD_FILE="$GB_TMP/c_cmd" CODE_FILE="$GB_TMP/c_code" perl -e '
+    my $slurp = sub { open my $fh, "<", $_[0] or exit 3; local $/; my $d = <$fh>; close $fh; return $d // ""; };
+    my $q = $slurp->($ENV{CMD_FILE});
+    my $code = $slurp->($ENV{CODE_FILE});
+    exit 0 if $code =~ /[\x27\x22]\s*(?:\S*\/)?kit-kb\b[^\n]*\bpromote\b|\bkit-kb\s+promote\b/;
+    $q =~ s/\\//g;
+    $q =~ s/\$[\x27\x22]|[\x27\x22]//g;
+    $q =~ s/&?\d*>>?\s*(?:&\d+|&-|\/dev\/null\b)//g;
+    for my $seg (split /[;&|\n()\x60]+/, $q) {
+      next unless $seg =~ /\bkit-kb\b/;
+      next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat|echo|printf|sed\s+-n)\b/;
+      exit 0 if $seg =~ /(?:^|[\s\/])kit-kb\s+promote(?:\s|$)/;
+    }
+    exit 1;
+  ' || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+    return "$rc"
+  fi
+  deny "command inspection kit-kb parser failed unexpectedly (exit $rc)"
+}
+if has_kit_kb_promote_cmd; then
+  ask "promoting a note to the personal knowledge vault (kit-kb promote) — write to the vault only with the human'\''s OK: $cmd_disp"
 fi
 is_trusted_kit_cmd && exit 0
 
 # Unquoted view of $c_cmd (character-level state machine so \" / \'\'' outside quotes never mask shell ops; heredoc data excluded)
-unquoted_c="$(C="$c_cmd" perl -e '
-  my $s = $ENV{C};
+unquoted_c="$(perl -e '
+  local $/;
+  my $s = <STDIN> // "";
   my ($u, $q, $len) = ("", "", length($s));
   for (my $i = 0; $i < $len; $i++) {
     my $ch = substr($s, $i, 1);
@@ -175,10 +239,12 @@ unquoted_c="$(C="$c_cmd" perl -e '
     }
   }
   print $u;
-')"
+' < "$GB_TMP/c_cmd")" || deny "command inspection quote-stripper failed unexpectedly (exit $?)"
 
 has_guard_redir() {
-  C="$c_cmd_nl" INIT_DIR="$init_guard_dir" perl -e '
+  local rc=0
+  INIT_DIR="$init_guard_dir" perl -e '
+    local $/;
     my $guard = qr{(?i)(\.agent/hooks|\.agent/githooks|\.agent/scripts|\.githooks|\.claude/settings[^ \x27"\n]*\.json|\.agents/hooks\.json|\.codex/hooks\.json|\.gemini/settings\.json)};
     my $norm = sub {
       my $w = shift // "";
@@ -196,7 +262,7 @@ has_guard_redir() {
       return $norm->($add) if !defined $base || $base eq "" || $add =~ m{^/};
       return $norm->("$base/$add");
     };
-    my $s = $ENV{C};
+    my $s = <STDIN> // "";
     my ($cur_dir, $prev_dir) = ($ENV{INIT_DIR} // "", undef);
     my (@dir_stack, @pushd_stack, @items);
     my ($seg, $q, $len) = ("", "", length($s));
@@ -311,7 +377,11 @@ has_guard_redir() {
       }
     }
     exit 1;
-  '
+  ' < "$GB_TMP/c_cmd_nl" || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+    return "$rc"
+  fi
+  deny "command inspection redirect parser failed unexpectedly (exit $rc)"
 }
 
 # 1) Never bypass hooks / guardrails
@@ -319,11 +389,15 @@ re '--no-verify\b' "$c_cmd" && deny "--no-verify bypasses quality/secret hooks" 
 re 'core\.hooksPath' "$c_cmd" && deny "changing core.hooksPath disables git hooks"
 re '\b(HUSKY|KIT_SKIP[A-Z_]*|KIT_ALLOW[A-Z_]*|KIT_RELEASE_PREP|SKIP)=' "$c_cmd" && deny "skipping hooks via env vars is not allowed"
 has_guard_mut() {
-  C="$c_cmd_nl" CODE="$c_code" INIT_DIR="$init_guard_dir" perl -e '
+  local rc=0
+  CMD_FILE="$GB_TMP/c_cmd_nl" CODE_FILE="$GB_TMP/c_code" INIT_DIR="$init_guard_dir" perl -e '
+    my $slurp = sub { open my $fh, "<", $_[0] or exit 3; local $/; my $d = <$fh>; close $fh; return $d // ""; };
+    my $cmd_txt = $slurp->($ENV{CMD_FILE});
+    my $code_txt = $slurp->($ENV{CODE_FILE});
     my $guard = qr{(?i)(\.agent/hooks|\.agent/githooks|\.agent/scripts|\.githooks|\.claude/settings[^ \x27"\n]*\.json|\.agents/hooks\.json|\.codex/hooks\.json|\.gemini/settings\.json)};
     my $mut = qr{(?:^|[\s;&|()])(?:\S*/)?(?:rm|mv|cp|chmod|chown|truncate|ln|tee|install|sponge|dd|shred|unlink)\b|(?:^|[\s;&|()])(?:\S*/)?g?(?:sed|perl)\s+(?:-\S+\s+)*(?:-[A-Za-z]*i|--in-place\b)|(?:^|[\s;&|()])(?:\S*/)?[gm]?awk\s+(?:-\S+\s+)*-i\s*inplace\b};
     my $code_write = qr/\b(open|write|unlink|remove|rename|chmod|rmtree|replace|write_text|write_bytes|copy|move|Path)\b/i;
-    if ($ENV{CODE} =~ $guard && $ENV{CODE} =~ $code_write) {
+    if ($code_txt =~ $guard && $code_txt =~ $code_write) {
       exit 0;
     }
     my $norm = sub {
@@ -595,22 +669,28 @@ has_guard_mut() {
       $final_dir = $cur_dir if $depth == 0;
       return 0;
     }
-    exit 0 if scan_mut($ENV{C}, 0, $ENV{INIT_DIR} // "");
-    if ($ENV{CODE} ne "" && $final_dir ne "" && $ENV{CODE} =~ $code_write) {
-      while ($ENV{CODE} =~ /(?:\x27([^\x27\n]+)\x27|"([^"\n]+)")/g) {
+    exit 0 if scan_mut($cmd_txt, 0, $ENV{INIT_DIR} // "");
+    if ($code_txt ne "" && $final_dir ne "" && $code_txt =~ $code_write) {
+      while ($code_txt =~ /(?:\x27([^\x27\n]+)\x27|"([^"\n]+)")/g) {
         my $lit = $1 // $2;
         exit 0 if $join_norm->($final_dir, $lit) =~ $guard;
       }
     }
     exit 1;
-  '
+  ' || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+    return "$rc"
+  fi
+  deny "command inspection mutation parser failed unexpectedly (exit $rc)"
 }
 if has_guard_redir || has_guard_mut; then
   deny "guardrail files can only be changed by a human"
 fi
 
 # 2) Protected branches: no push, no force, no history rewrite (wrapper/subshell/cd/global-flag aware git parser; heredoc data excluded, newlines preserved)
-git_info="$(CMD="$c_cmd_nl" perl -e '
+git_info="$(perl -e '
+  local $/;
+  my $cmd_txt = <STDIN> // "";
   my %needs_arg = map { $_ => 1 } qw(-c -C --git-dir --work-tree --namespace --super-prefix --config-env --exec-path);
   sub join_dir {
     my ($base, $add) = @_;
@@ -878,8 +958,8 @@ git_info="$(CMD="$c_cmd_nl" perl -e '
       print "$sub\x1f$gdir\x1f$git_dir\x1f" . join(" ", @toks) . "\n";
     }
   }
-  scan_shell($ENV{CMD}, 0, "");
-')"
+  scan_shell($cmd_txt, 0, "");
+' < "$GB_TMP/c_cmd_nl")" || deny "command inspection git parser failed unexpectedly (exit $?)"
 
 while IFS=$'\x1f' read -r gsub gdir gitdir gargs; do
   [ -n "${gsub:-}" ] || continue
@@ -940,7 +1020,9 @@ envfile='(^|[\s/"'"'"'=])\.env(\.(?!([A-Za-z0-9_-]+\.)?(example|sample|template|
 keyfile='\.(pem|key|p12|pfx|jks|keystore)\b|\bid_(rsa|ed25519|ecdsa|dsa)\b|\.aws/credentials|\.ssh/|\.kube/config|\.npmrc|\.pypirc|\.netrc|\.docker/config\.json'
 # Filter out non-file prose in quoted commit/tag messages (-m "...") and pure echo/printf literals (without redirects/pipes to shells),
 # while keeping actual file arguments (cat ".env", cp ".env" x, python open(".env")) and env-var prints ($SECRET) strictly blocked.
-c_sec="$(C="$c_cmd_nl" perl -e '
+c_sec="$(perl -e '
+  local $/;
+  my $cmd_txt = <STDIN> // "";
   # Parse double-quoted string starting at $pos (pointing to opening "); returns ($end_idx, \@substs)
   sub scan_dq {
     my ($s, $pos) = @_;
@@ -1098,7 +1180,7 @@ c_sec="$(C="$c_cmd_nl" perl -e '
     }
     $push_seg->("");
   }
-  parse_segs($ENV{C}, 0, 0);
+  parse_segs($cmd_txt, 0, 0);
   my %git_opt_arg = map { $_ => 1 } qw(-c -C --git-dir --work-tree --namespace --super-prefix --config-env --exec-path);
   sub is_git_commit_or_tag {
     my ($t) = @_;
@@ -1127,7 +1209,7 @@ c_sec="$(C="$c_cmd_nl" perl -e '
     push @out, $t;
   }
   print join(" ; ", @out);
-')"
+' < "$GB_TMP/c_cmd_nl")" || deny "command inspection secret-context parser failed unexpectedly (exit $?)"
 # an interpreter body (python3 - <<'EOF') gets the same file rules as a command: open(".env"), os.system("cat .env | head")
 if re "$envfile" "$c_sec" || re "$keyfile" "$c_sec" || re "$envfile" "$c_code" || re "$keyfile" "$c_code"; then
   re '\bgit\s+(rm\s+--cached|check-ignore)\b' "$c_cmd" || \
@@ -1143,7 +1225,10 @@ re '\brm\s+(-\S*\s+)*-\S*[rR]\S*\s+(-\S+\s+)*("|'"'"')?(/|~|\$HOME|\.|\.\.|\*|\.
   && deny "recursive delete of a critical path" "delete specific files/dirs by name"
 # sudo as a command: command position in $c_cmd_nl (also inside $(...) / `...` / bash -c) or in $c_code — not inside quoted echo/commit prose
 has_sudo_cmd() {
-  C="$c_cmd_nl" perl -e '
+  local rc=0
+  perl -e '
+    local $/;
+    my $cmd_txt = <STDIN> // "";
     sub check_s {
       my ($s, $d) = @_; return 0 if $d > 4;
       my ($seg, $q, $n) = ("", "", length($s));
@@ -1298,8 +1383,12 @@ has_sudo_cmd() {
       }
       return 0;
     }
-    exit(check_s($ENV{C}, 0) ? 0 : 1);
-  '
+    exit(check_s($cmd_txt, 0) ? 0 : 1);
+  ' < "$GB_TMP/c_cmd_nl" || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+    return "$rc"
+  fi
+  deny "command inspection sudo parser failed unexpectedly (exit $rc)"
 }
 { has_sudo_cmd || re '(?:^|[\s\x27"\x60;&|(\[,])sudo(?:[\x27"\x60]|\s+[-A-Za-z0-9_./$])' "$c_code"; } && deny "sudo is not allowed for the agent"
 re '\bchmod\s+(-R\s+)?777\b' "$c_cmd" && deny "chmod 777 is insecure"
@@ -1310,13 +1399,14 @@ re '\bchmod\s+(-R\s+)?777\b' "$c_cmd" && deny "chmod 777 is insecure"
 c_exec="$c_sec"
 c_code_argv=""
 if [ -n "$c_code" ]; then
-  c_code_argv="$(C="$c_code" perl -e 'my $s = $ENV{C}; $s =~ s/[\x27"]\s*,\s*[\x27"]/ /g; print $s')"
+  c_code_argv="$(perl -e 'local $/; my $s = <STDIN> // ""; $s =~ s/[\x27"]\s*,\s*[\x27"]/ /g; print $s' < "$GB_TMP/c_code")" \
+    || deny "command inspection code-argv normalizer failed unexpectedly (exit $?)"
 fi
 deploy='\b(terraform\s+(apply|destroy|import|state\s+rm)|kubectl\s+(apply|delete|scale|rollout|patch|edit|create|replace|drain)|helm\s+(install|upgrade|uninstall|rollback)|docker\s+push|npm\s+publish|yarn\s+publish|pnpm\s+publish|mvn\s+\S*\s*deploy|gradlew?\s+\S*publish|cargo\s+publish|twine\s+upload|gh\s+release\s+create|glab\s+release\s+create|vercel\s+.*--prod|netlify\s+deploy\s+.*--prod|firebase\s+deploy|fly(ctl)?\s+deploy|serverless\s+deploy|aws\s+\S+\s+(delete|terminate|put-secret|update-secret|rm)|gcloud\s+.*\s(delete|deploy)|az\s+.*\s(delete|deploy)|psql\s+.*(prod|production)|DROP\s+(TABLE|DATABASE)|TRUNCATE\s+TABLE)'
 # 6) Data: production targets/warehouses need a human
 data_prod='(--target[= ]+(prod|production)\b|\b(dbt|sqlmesh)\b.*\bprod(uction)?\b|airflow\s+(dags\s+(trigger|backfill|delete)|tasks\s+clear))'
 if re "$data_prod" "$c_exec" || { [ -n "$c_code" ] && { re "$data_prod" "$c_code" || re "$data_prod" "$c_code_argv"; }; }; then
-  ask "data command against production / scheduler state: $cmd"
+  ask "data command against production / scheduler state: $cmd_disp"
 fi
 
 # 7) Local docker is fine via kit-run/kit-compose (dev); staging/prod mutations or destroying data/images need a human
@@ -1326,64 +1416,77 @@ if re '\b(kit-compose|docker(-compose|\s+compose))\b.*\b(up|down|restart|stop|rm
   # -p / --project-name / COMPOSE_PROJECT_NAME select the stack exactly as --env does, and the rename warning in
   # kit-compose and kit-doctor hands out `docker compose -p <project>-prod down` as the remediation to run
   if re '((--env|--profile)([= ]|\s+)+(staging|prod|production)\b|KIT_ENV=(staging|prod|production)\b|(-f|--file|--env-file|-p|--project-name)([= ]|\s+)*[^ ]*(staging|prod|production)[^ ]*|COMPOSE_PROJECT_NAME=[^ ]*(staging|prod|production)[^ ]*)' "$norm_c"; then
-    ask "docker compose mutation targeting staging/production: $cmd"
+    ask "docker compose mutation targeting staging/production: $cmd_disp"
   elif ! re '((--env|--profile)([= ]|\s+)+dev\b|KIT_ENV=dev\b)' "$norm_c" && re '^(staging|prod|production)$' "$def_cenv"; then
-    ask "docker compose mutation with compose_default_env='$def_cenv': $cmd"
+    ask "docker compose mutation with compose_default_env='$def_cenv': $cmd_disp"
   fi
 elif re '\bkit-run\b.*\b(up|down|restart)\b' "$norm_c"; then
   if re 'KIT_ENV=(staging|prod|production)\b' "$norm_c" || re '^(staging|prod|production)$' "$def_cenv"; then
-    ask "kit-run docker mutation targeting staging/production: $cmd"
+    ask "kit-run docker mutation targeting staging/production: $cmd_disp"
   fi
 fi
 re '\b(kit-compose|docker(-compose|\s+compose)?)\b.*\bdown\b.*\s(-v|--volumes)\b|\bdocker\s+(volume\s+(rm|prune)|system\s+prune|image\s+prune|rmi)\b' "$norm_c" \
-  && ask "destroys local Docker data/images: $cmd"
+  && ask "destroys local Docker data/images: $cmd_disp"
 extra="$(cfg_hook ask_commands_extra)"
 if re "(?i)$deploy" "$c_exec" || { [ -n "$c_code" ] && { re "(?i)$deploy" "$c_code" || re "(?i)$deploy" "$c_code_argv"; }; }; then
-  ask "deploy/publish/infra/destructive-data command: $cmd"
+  ask "deploy/publish/infra/destructive-data command: $cmd_disp"
 fi
 if [ -n "$extra" ] && { re "$extra" "$c_exec" || { [ -n "$c_code" ] && { re "$extra" "$c_code" || re "$extra" "$c_code_argv"; }; }; }; then
-  ask "project rule (ask_commands_extra): $cmd"
+  ask "project rule (ask_commands_extra): $cmd_disp"
 fi
 
 # 8) Decisions belong to the human — the same rule guard-files applies to Edit/Write, for writes from the shell
 writes='(>|\btee\b|\bsed\b[^|;&\n]*\s(-[0-9a-zA-Z]*i|--in-place\b)|\bperl\b[^|;&\n]*\s(-[0-9a-zA-Z]*i|--in-place\b)|\b[gm]?awk\b[^|;&\n]*\s-i\s*inplace\b|\bsponge\b|\bdd\b[^|;&\n]*\bof=|\bpython3?\b|\bnode\b|\bruby\b|\bed\b|\bex\s)'
 # fd plumbing (2>/dev/null, 2>&1, &>/dev/null) writes no file
-c_w="$(C="$c" perl -e '$_ = $ENV{C}; s/&?\d*>>?\s*(?:&\d+|&-|\/dev\/null\b)//g; print')"
+c_w="$(perl -e 'local $/; $_ = <STDIN> // ""; s/&?\d*>>?\s*(?:&\d+|&-|\/dev\/null\b)//g; print' < "$GB_TMP/c")" \
+  || deny "command inspection redirect-stripper failed unexpectedly (exit $?)"
+printf '%s' "$c_w" > "$GB_TMP/c_w" || deny "command inspection failed to stage c_w"
 # The audit log is the record of what the agent did: rewriting, truncating or deleting it needs the human; reading is
 # free. Only the pipeline segment that names the log decides, so `tail audit.jsonl | python3 -m json.tool` stays a read
 # while `python3 -c "...audit.jsonl...write_text()"` — which needs no shell redirection at all — is asked about.
-if W="$writes" C="$c_w" perl -e '
-  my ($w, $s) = ($ENV{W}, $ENV{C});
-  my ($SQ, $DQ, $BS) = (chr(39), chr(34), chr(92));
-  # split on UNQUOTED separators only, keeping quoted text: the ; in
-  # python3 -c "from pathlib import Path; Path(...).write_text()" does not start a new command
-  my ($seg, $q, @segs, $n) = ("", "");
-  $n = length $s;
-  for (my $i = 0; $i < $n; $i++) {
-    my $ch = substr($s, $i, 1);
-    if ($q eq "") {
-      if ($ch eq $BS) { $seg .= substr($s, ++$i, 1) if $i < $n; next }
-      if ($ch eq $SQ || $ch eq $DQ) { $q = $ch; next }
-      if ($ch =~ /[|;&\n]/) { push @segs, $seg; $seg = ""; next }
-      $seg .= $ch; next;
+has_audit_write() {
+  local rc=0
+  W="$writes" perl -e '
+    local $/;
+    my ($w, $s) = ($ENV{W}, <STDIN> // "");
+    my ($SQ, $DQ, $BS) = (chr(39), chr(34), chr(92));
+    # split on UNQUOTED separators only, keeping quoted text: the ; in
+    # python3 -c "from pathlib import Path; Path(...).write_text()" does not start a new command
+    my ($seg, $q, @segs, $n) = ("", "");
+    $n = length $s;
+    for (my $i = 0; $i < $n; $i++) {
+      my $ch = substr($s, $i, 1);
+      if ($q eq "") {
+        if ($ch eq $BS) { $seg .= substr($s, ++$i, 1) if $i < $n; next }
+        if ($ch eq $SQ || $ch eq $DQ) { $q = $ch; next }
+        if ($ch =~ /[|;&\n]/) { push @segs, $seg; $seg = ""; next }
+        $seg .= $ch; next;
+      }
+      if ($ch eq $q) { $q = ""; next }
+      if ($q eq $DQ && $ch eq $BS) { $seg .= substr($s, ++$i, 1) if $i < $n; next }
+      $seg .= $ch;
     }
-    if ($ch eq $q) { $q = ""; next }
-    if ($q eq $DQ && $ch eq $BS) { $seg .= substr($s, ++$i, 1) if $i < $n; next }
-    $seg .= $ch;
-  }
-  push @segs, $seg;
-  for my $g (@segs) {
-    next unless $g =~ /audit\.jsonl/;
-    exit 0 if $g =~ /$w/ || $g =~ /\b(rm|mv|cp|truncate|shred|unlink)\b/;
-  }
-  exit 1;
-'; then
-  ask "changing or deleting the audit log (.agent/local/audit.jsonl) — read it with .agent/scripts/kit-audit: $cmd"
+    push @segs, $seg;
+    for my $g (@segs) {
+      next unless $g =~ /audit\.jsonl/;
+      exit 0 if $g =~ /$w/ || $g =~ /\b(rm|mv|cp|truncate|shred|unlink)\b/;
+    }
+    exit 1;
+  ' < "$GB_TMP/c_w" || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+    return "$rc"
+  fi
+  deny "command inspection audit-log parser failed unexpectedly (exit $rc)"
+}
+if has_audit_write; then
+  ask "changing or deleting the audit log (.agent/local/audit.jsonl) — read it with .agent/scripts/kit-audit: $cmd_disp"
 fi
 # What a command writes to: redirect targets, tee, sed/perl -i, cp/mv/install/rsync destinations, yq -i, git checkout/restore
 # paths (SUBST marks a rewrite: sed/perl -i, a copy or checkout over the file); SCRIPT for an interpreter (its target cannot be read). Heredoc bodies are data, not commands. Rough by design: it only
 # decides whether to ASK, and errs towards the path the command names.
-write_targets="$(C="$cmd" perl -e '
+write_targets="$(perl -e '
+  local $/;
+  my $raw_cmd = <STDIN> // "";
   my (@out, $hd);
   my $norm = sub {
     my $w = shift // "";
@@ -1434,7 +1537,7 @@ write_targets="$(C="$cmd" perl -e '
     $flush->();
     return @res;
   };
-  for my $l (split /\n/, $ENV{C}) {
+  for my $l (split /\n/, $raw_cmd) {
     if (defined $hd) { $hd = undef if $l =~ /^\s*\Q$hd\E\s*$/; next }
     $hd = $1 if $l =~ /<<-?\s*[\x27"]?([A-Za-z_][A-Za-z0-9_]*)/;
     (my $L = $l) =~ s/&?\d*>>?\s*(?:&\d+|&-|\/dev\/null\b)//g;
@@ -1494,39 +1597,39 @@ write_targets="$(C="$cmd" perl -e '
     }
   }
   print "$_\n" for @out;
-')"
+' < "$GB_TMP/cmd")" || deny "command inspection write-target parser failed unexpectedly (exit $?)"
 if re '(?:^|[^`A-Za-z])CONFIRMED:' "$c" && re "$writes" "$c_w"; then
   # Skip only when write_targets is non-empty and exclusively targets non-Markdown code files (e.g. TS/Java enum CONFIRMED:)
   if [ -z "$write_targets" ] || re '(?mi)(\.md$|^SCRIPT$)' "$write_targets"; then
-    ask "writing 'CONFIRMED:' from the shell — only a human confirms an assumption: $cmd"
+    ask "writing 'CONFIRMED:' from the shell — only a human confirms an assumption: $cmd_disp"
   fi
 fi
 # a task file (by path, or by its TASK-NNN-*.md name from inside .agent/tasks) rewritten from the shell: a field that drops gates
 # (size/template/type — a deleted line has no value: sed '/^template:/d'), or any in-place edit / copy over it, which can rewrite one
 if re '(?m)(^|/)\.agent/tasks/[^\n]*\.md$|(^|/)TASK-[0-9]+-[^/\n]*\.md$' "$write_targets" \
    && { re '(?:^|[^A-Za-z_])(size|template|type):' "$c" || re '(?m)^SUBST$' "$write_targets"; }; then
-  ask "changing a task file's size:, template: or type: from the shell — a smaller size, an older template or a non-feature type drops gates (plan approval, test plan); the human decides: $cmd"
+  ask "changing a task file's size:, template: or type: from the shell — a smaller size, an older template or a non-feature type drops gates (plan approval, test plan); the human decides: $cmd_disp"
 fi
 re '(?m)^SCRIPT$' "$write_targets" && re '\.agent/tasks/' "$c" && re '(?:^|[^A-Za-z_])(size|template|type):' "$c" \
-  && ask "changing a task file's size:, template: or type: from a script — it can drop gates (plan approval, test plan); the human decides: $cmd"
+  && ask "changing a task file's size:, template: or type: from a script — it can drop gates (plan approval, test plan); the human decides: $cmd_disp"
 # the gate switches (plan_gate, require_plan_approval, checkpoint_max_loc, size budgets) live in project.yaml: an Edit asks, so does the shell
 if re '(?m)(^|/)\.agent/project\.yaml$|^project\.yaml$' "$write_targets" && re '\.agent' "$c" \
    || { re '(?m)^SCRIPT$' "$write_targets" && re '\.agent/project\.yaml' "$c"; }; then
-  ask "changing .agent/project.yaml from the shell — it holds the lint/test commands, protected branches and the gate switches: $cmd"
+  ask "changing .agent/project.yaml from the shell — it holds the lint/test commands, protected branches and the gate switches: $cmd_disp"
 fi
 # MCP server configs control external tools & permissions: writing them from the shell asks
 if re '(?m)(^|/)\.mcp\.json$|(^|/)\.agent/mcp\.json$|(^|/)\.codex/config\.toml$|(^|/)\.agents/plugins/[^/\n]+/mcp_config\.json$' "$write_targets" \
    || { re '(?m)^SCRIPT$' "$write_targets" && re '(\.mcp\.json|\.agent/mcp\.json|\.codex/config\.toml|\.agents/plugins/[^/\s]+/mcp_config\.json)' "$c"; }; then
-  ask "changing MCP config from the shell — it controls external tool servers and permissions: $cmd"
+  ask "changing MCP config from the shell — it controls external tool servers and permissions: $cmd_disp"
 fi
 if re 'plan_approved:\s*[^\s\x27\x22]' "$c" && re "$writes" "$c_w"; then
   if [ -z "$write_targets" ] || re '(?mi)(\.md$|^SCRIPT$)' "$write_targets"; then
-    ask "writing 'plan_approved:' from the shell — only a human approves the plan (.agent/scripts/kit-task plan-ok <TASK-ID>): $cmd"
+    ask "writing 'plan_approved:' from the shell — only a human approves the plan (.agent/scripts/kit-task plan-ok <TASK-ID>): $cmd_disp"
   fi
 fi
 if re '(?i)status:\s*[\\"\x27]*(accepted|rejected)' "$c" && re "$writes" "$c_w"; then
   if [ -z "$write_targets" ] || re '(?mi)(\.md$|^SCRIPT$)' "$write_targets"; then
-    ask "setting an ADR status from the shell — only a human decides (.agent/scripts/kit-adr accept|reject <NNNN>): $cmd"
+    ask "setting an ADR status from the shell — only a human decides (.agent/scripts/kit-adr accept|reject <NNNN>): $cmd_disp"
   fi
 fi
 

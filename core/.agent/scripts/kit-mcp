@@ -13,6 +13,8 @@ cd "$KIT_ROOT"
 MANAGED_FILE="$KIT_DIR/local/mcp-managed.json"
 PROFILES_FILE="$KIT_DIR/local/mcp-profiles"
 SYNC_CHANGED=0
+CLAUDE_MCP_COMMITTED=0
+CLAUDE_DENY_NEXT="[]"
 LAST_SYNC_OK_TARGETS=""
 LAST_SYNC_FAIL_TARGETS=""
 
@@ -53,12 +55,14 @@ collect_plugins_raw() {
               allow_tools: ($m.allow_tools // []),
               deny_tools: ($m.deny_tools // []),
               env_required: ($m.env_required // []),
-              env_optional: ($m.env_optional // [])
+              env_optional: ($m.env_optional // []),
+              variables: ($m.variables // {})
             }
           }
         )
       ')"; then
-        die "failed to parse MCP plugin definition '$f' or '$meta_f'"
+        warn "failed to parse MCP plugin definition '$f' or '$meta_f'"
+        return 1
       fi
       plugin_jsons+=("$parsed")
     else
@@ -79,12 +83,14 @@ collect_plugins_raw() {
               allow_tools: ($m.allow_tools // []),
               deny_tools: ($m.deny_tools // []),
               env_required: ($m.env_required // []),
-              env_optional: ($m.env_optional // [])
+              env_optional: ($m.env_optional // []),
+              variables: ($m.variables // {})
             }
           }
         )
       ')"; then
-        die "failed to parse MCP plugin definition '$f'"
+        warn "failed to parse MCP plugin definition '$f'"
+        return 1
       fi
       plugin_jsons+=("$parsed")
     fi
@@ -93,7 +99,7 @@ collect_plugins_raw() {
     echo "{}"
     return 0
   fi
-  printf '%s\n' "${plugin_jsons[@]}" | jq -s 'reduce .[] as $doc ({}; . + $doc)'
+  printf '%s\n' "${plugin_jsons[@]}" | jq -s 'reduce .[] as $doc ({}; . + $doc)' || return 1
 }
 
 active_profiles_csv() {
@@ -232,8 +238,9 @@ validate_no_literal_secrets() { # validate_no_literal_secrets <filtered_raw_json
     )
   ')"
   if [ -n "$violations" ]; then
-    die "refusing to sync MCP config with literal secret(s) (require \${ENV_VAR} / env_required):
+    warn "refusing to sync MCP config with literal secret(s) (require \${ENV_VAR} / env_required):
 $violations"
+    return 1
   fi
 }
 
@@ -287,17 +294,51 @@ render_gemini_servers() { # raw_filtered → gemini mcpServers map
 }
 
 render_antigravity_servers() { # raw_filtered → antigravity mcp_config.json mcpServers map
+  # Antigravity plugin MCP configs resolve ${VAR} placeholders from each server's declared `variables` array
+  # (configured in Antigravity's Plugins UI), NOT arbitrary OS environment variables.
+  # Drop redundant stdio passthrough env entries ("X": "${X}") so stdio servers inherit X from the OS env,
+  # and declare Antigravity `variables` entries for every remaining ${VAR} placeholder in headers/url/args/env.
   printf '%s' "$1" | jq '
+    def var_refs:
+      [.. | strings | match("\\$\\{([A-Za-z_][A-Za-z0-9_]*)\\}"; "g") | .captures[0].string] | unique | sort;
     with_entries(
+      .key as $srv |
       .value.meta as $m |
       .value.config as $c |
-      .value = (
+      ($m.variables // {}) as $vmeta |
+      (
         if ($m.transport == "http") then
           { url: ($c.url // $c.httpUrl) }
           + (if ($c.headers // {} | length) > 0 then { headers: $c.headers } else {} end)
         else
           ($c | del(.type, .url, .httpUrl))
+          | if (.env | type) == "object" then
+              .env |= with_entries(
+                select(
+                  ((.value | type) != "string")
+                  or (.value != ("${" + .key + "}") and .value != ("$" + .key))
+                )
+              )
+              | if (.env | length) == 0 then del(.env) else . end
+            else . end
         end
+      ) as $base |
+      ($base | var_refs) as $refs |
+      .value = (
+        $base
+        + (if ($refs | length) > 0 then
+            {
+              variables: ($refs | map(
+                . as $vn |
+                ($vmeta[$vn] // {}) as $vd |
+                {
+                  name: $vn,
+                  title: ($vd.title // $vn),
+                  description: ($vd.description // "Value for \($vn) used by MCP server \($srv) (configure in Antigravity Plugins UI)")
+                }
+              ))
+            }
+          else {} end)
       )
     )
   '
@@ -378,52 +419,121 @@ render_codex_toml() { # raw_filtered → TOML body for [mcp_servers.*] entries
   '
 }
 
+# Single CRLF/LF-safe parser for Codex TOML managed blocks (# kit:mcp:start .. # kit:mcp:end) and [mcp_servers.*] tables.
+# Modes:
+#   list_all      print unique decoded [mcp_servers.<name>] names across the whole file
+#   list_outside  validate managed markers (0 markers or 1 ordered pair), strip managed block, print outside table names
+#   has_block     exit 0 if managed block is present OR markers are malformed (so sync runs & catches it); exit 1 if absent
+#   replace       validate managed markers and emit updated TOML to stdout (replacement text read from stdin)
+codex_toml_block() {
+  local mode="$1" file="$2"
+  MODE="$mode" perl -e '
+    use strict;
+    use warnings;
+    my ($mode, $file) = ($ENV{MODE}, $ARGV[0]);
+    my $block = "";
+    if ($mode eq "replace") {
+      local $/;
+      $block = <STDIN> // "";
+    }
+    open my $fh, "<", $file or exit 1;
+    my @lines = <$fh>;
+    close $fh;
+
+    my (@starts, @ends);
+    for (my $i = 0; $i < @lines; $i++) {
+      my $ln = $lines[$i];
+      $ln =~ s/\r?\n\z//;
+      push @starts, $i if $ln eq "# kit:mcp:start";
+      push @ends,   $i if $ln eq "# kit:mcp:end";
+    }
+
+    my ($state, $s_idx, $e_idx) = ("absent", -1, -1);
+    if (@starts == 0 && @ends == 0) {
+      $state = "absent";
+    } elsif (@starts == 1 && @ends == 1 && $starts[0] < $ends[0]) {
+      $state = "present";
+      ($s_idx, $e_idx) = ($starts[0], $ends[0]);
+    } else {
+      $state = "invalid";
+    }
+
+    if ($mode eq "has_block") {
+      exit($state eq "absent" ? 1 : 0);
+    }
+
+    if ($mode eq "list_all" || $mode eq "list_outside") {
+      my @scan = @lines;
+      if ($mode eq "list_outside") {
+        if ($state eq "invalid") {
+          print STDERR "malformed # kit:mcp:start / # kit:mcp:end markers in $file\n";
+          exit 2;
+        }
+        if ($state eq "present") {
+          splice @scan, $s_idx, ($e_idx - $s_idx + 1);
+        }
+      }
+      my %seen;
+      for my $line (@scan) {
+        $line =~ s/\r?\n\z//;
+        if ($line =~ /^\s*\[\s*mcp_servers\s*\.\s*(?:"((?:[^"\\]|\\.)*)"|\x27([^\x27]*)\x27|([A-Za-z0-9_-]+))(?:\s*\.\s*[^\]]+)?\s*\](?:\s*(?:#.*)?)?$/) {
+          my $name;
+          if (defined $1) {
+            $name = $1;
+            $name =~ s/\\(["\\])/$1/g;
+          } elsif (defined $2) {
+            $name = $2;
+          } else {
+            $name = $3;
+          }
+          if (!$seen{$name}++) {
+            print "$name\n";
+          }
+        }
+      }
+      exit 0;
+    }
+
+    if ($mode eq "replace") {
+      if ($state eq "invalid") {
+        print STDERR "malformed # kit:mcp:start / # kit:mcp:end markers in $file\n";
+        exit 2;
+      }
+      my $rep = "$block\n";
+      if ($state eq "present") {
+        splice @lines, $s_idx, ($e_idx - $s_idx + 1), $rep;
+      } else {
+        if (@lines) {
+          $lines[-1] .= "\n" unless $lines[-1] =~ /\n\z/;
+          push @lines, "\n";
+        }
+        push @lines, $rep;
+      }
+      print @lines;
+      exit 0;
+    }
+
+    exit 2;
+  ' "$file"
+}
+
 # Parse [mcp_servers.<name>] (and subtables) from a Codex TOML file.
 # Args: <toml_file> [<outside_only:0|1>]
-# Prints unique decoded server names (one per line). Fails (non-zero) on unbalanced kit:mcp markers when outside_only=1.
+# Prints unique decoded server names (one per line). Fails (non-zero) on invalid kit:mcp markers when outside_only=1.
 codex_list_tables() {
   local file="$1" outside_only="${2:-0}"
   [ -f "$file" ] || return 0
-  OUTSIDE_ONLY="$outside_only" perl -e '
-    use strict;
-    use warnings;
-    my $file = $ARGV[0];
-    open my $fh, "<", $file or exit 1;
-    local $/;
-    my $txt = <$fh>;
-    close $fh;
-    $txt //= "";
+  if [ "$outside_only" = "1" ]; then
+    codex_toml_block list_outside "$file"
+  else
+    codex_toml_block list_all "$file"
+  fi
+}
 
-    if ($ENV{OUTSIDE_ONLY}) {
-      my $has_start = ($txt =~ /^# kit:mcp:start\r?$/m) ? 1 : 0;
-      my $has_end   = ($txt =~ /^# kit:mcp:end\r?$/m)   ? 1 : 0;
-      if ($has_start != $has_end) {
-        print STDERR "unbalanced # kit:mcp:start / # kit:mcp:end markers in $file\n";
-        exit 2;
-      }
-      if ($has_start && $has_end) {
-        $txt =~ s/^# kit:mcp:start\r?\n.*?^# kit:mcp:end\r?\n?//ms;
-      }
-    }
-
-    my %seen;
-    for my $line (split /\r?\n/, $txt) {
-      if ($line =~ /^\s*\[\s*mcp_servers\s*\.\s*(?:"((?:[^"\\]|\\.)*)"|\x27([^\x27]*)\x27|([A-Za-z0-9_-]+))(?:\s*\.\s*[^\]]+)?\s*\](?:\s*(?:#.*)?)?$/) {
-        my $name;
-        if (defined $1) {
-          $name = $1;
-          $name =~ s/\\(["\\])/$1/g;
-        } elsif (defined $2) {
-          $name = $2;
-        } else {
-          $name = $3;
-        }
-        if (!$seen{$name}++) {
-          print "$name\n";
-        }
-      }
-    }
-  ' "$file"
+codex_has_managed_block() {
+  local file="$1"
+  [ -f "$file" ] || return 1
+  codex_toml_block has_block "$file"
 }
 
 # Verify that [mcp_servers.<server>] in .codex/config.toml properly forwards parent_var into child_var
@@ -596,34 +706,33 @@ sync_json_mcp_file() {
     warn "failed to create directory for '$dst'"
     return 1
   fi
-  if [ -f "$dst" ]; then
-    existed=1
+  [ -f "$dst" ] && existed=1 || true
+  tmp="$(mktemp)" || { warn "mktemp failed for '$dst'"; return 1; }
+  if [ $existed -eq 1 ]; then
+    if ! jq -n --slurpfile doc "$dst" --argjson s "$srvs" --argjson p "$prune" '
+      if ($doc | length) != 1 or ($doc[0] | type) != "object" then error("root must be a single JSON object") else $doc[0] end |
+      (.mcpServers // {}) as $cur |
+      if ($cur | type) != "object" then error("mcpServers must be a JSON object") else . end |
+      (reduce $p[] as $k ($cur; del(.[$k]))) as $cleaned |
+      .mcpServers = ($cleaned + $s)
+    ' > "$tmp" 2>/dev/null; then
+      rm -f "$tmp"
+      warn "failed to update MCP config '$dst' (invalid or empty JSON)"
+      return 1
+    fi
+    if jq -e --slurpfile a "$dst" --slurpfile b "$tmp" -n '($a | length) == 1 and ($b | length) == 1 and $a[0] == $b[0]' >/dev/null 2>&1; then
+      rm -f "$tmp"
+      return 0
+    fi
   else
-    if ! printf '{}\n' > "$dst"; then
-      warn "failed to initialize '$dst'"
+    if ! jq -n --argjson s "$srvs" '{ mcpServers: $s }' > "$tmp" 2>/dev/null; then
+      rm -f "$tmp"
+      warn "failed to render MCP config '$dst'"
       return 1
     fi
   fi
-  tmp="$(mktemp)" || { [ $existed -eq 1 ] || rm -f "$dst"; warn "mktemp failed for '$dst'"; return 1; }
-  if ! jq --argjson s "$srvs" --argjson p "$prune" '
-    if type != "object" then error("root must be a JSON object") else . end |
-    (.mcpServers // {}) as $cur |
-    if ($cur | type) != "object" then error("mcpServers must be a JSON object") else . end |
-    (reduce $p[] as $k ($cur; del(.[$k]))) as $cleaned |
-    .mcpServers = ($cleaned + $s)
-  ' "$dst" > "$tmp" 2>/dev/null; then
-    rm -f "$tmp"
-    [ $existed -eq 1 ] || rm -f "$dst"
-    warn "failed to update MCP config '$dst' (invalid JSON)"
-    return 1
-  fi
-  if [ $existed -eq 1 ] && jq -e --slurpfile a "$dst" --slurpfile b "$tmp" -n '$a[0] == $b[0]' >/dev/null 2>&1; then
-    rm -f "$tmp"
-    return 0
-  fi
   if ! mv "$tmp" "$dst"; then
     rm -f "$tmp"
-    [ $existed -eq 1 ] || rm -f "$dst"
     warn "failed to write MCP config '$dst'"
     return 1
   fi
@@ -631,14 +740,23 @@ sync_json_mcp_file() {
   return 0
 }
 
-# sync_claude_target <dst_mcp> <dst_local> <servers_json> <prune_keys_json> <desired_deny_json> <prune_deny_json>
-# Syncs .mcp.json AND enforces meta.deny_tools via .claude/settings.local.json permissions.deny atomically per target.
-# Returns 0 on success (SYNC_CHANGED=1 if either file changed, 0 if unchanged), 1 on error (leaving files unmodified on validation error).
+# sync_claude_target <dst_mcp> <dst_local> <servers_json> <prune_keys_json> <desired_deny_json> <prune_deny_json> <prev_owned_deny_json>
+# Syncs .mcp.json AND enforces meta.deny_tools via .claude/settings.local.json permissions.deny safely:
+#   - Validates both existing files as exactly one JSON object before writing anything.
+#   - Preserves pre-existing user deny rules (tracks kit ownership only for rules kit inserted or already owned).
+#   - Two-phase commit: applies new deny additions before publishing .mcp.json, and defers old deny removals
+#     until AFTER .mcp.json replacement succeeds; rolls back (or records for reconciliation) on commit failure.
+# Sets SYNC_CHANGED, CLAUDE_MCP_COMMITTED, and CLAUDE_DENY_NEXT.
 sync_claude_target() {
-  local dst="$1" local_dst="$2" srvs="$3" prune="${4:-[]}" desired_deny="${5:-[]}" prune_deny="${6:-[]}"
-  local tmp_mcp="" tmp_local="" mcp_existed=0 local_existed=0 need_local=0 mcp_changed=0 local_changed=0
-  local d_len p_len srvs_len
+  local dst="$1" local_dst="$2" srvs="$3" prune="${4:-[]}" desired_deny="${5:-[]}" prune_deny="${6:-[]}" prev_owned_deny="${7:-[]}"
+  local tmp_mcp="" tmp_local_add="" tmp_local_final="" bak_local=""
+  local mcp_existed=0 local_existed=0 need_local=0 mcp_changed=0
+  local d_len p_len srvs_len add_len=0 rem_len=0
+  local cur_deny="[]" added_deny="[]" removed_deny="[]"
   SYNC_CHANGED=0
+  CLAUDE_MCP_COMMITTED=0
+  CLAUDE_DENY_NEXT="$prev_owned_deny"
+
   srvs_len="$(printf '%s' "$srvs" | jq 'length')"
   d_len="$(printf '%s' "$desired_deny" | jq 'length')"
   p_len="$(printf '%s' "$prune_deny" | jq 'length')"
@@ -646,7 +764,7 @@ sync_claude_target() {
     need_local=1
   fi
 
-  # 1. Stage .mcp.json (skip creating an empty file when only pruning a nonexistent .mcp.json)
+  # 1. Validate & stage .mcp.json (skip creating an empty file when only pruning a nonexistent .mcp.json)
   [ -f "$dst" ] && mcp_existed=1 || true
   if [ "$mcp_existed" -eq 1 ] || [ "$srvs_len" -gt 0 ]; then
     if ! mkdir -p "$(dirname "$dst")"; then
@@ -655,18 +773,18 @@ sync_claude_target() {
     fi
     tmp_mcp="$(mktemp)" || { warn "mktemp failed for '$dst'"; return 1; }
     if [ "$mcp_existed" -eq 1 ]; then
-      if ! jq --argjson s "$srvs" --argjson p "$prune" '
-        if type != "object" then error("root must be a JSON object") else . end |
+      if ! jq -n --slurpfile doc "$dst" --argjson s "$srvs" --argjson p "$prune" '
+        if ($doc | length) != 1 or ($doc[0] | type) != "object" then error("root must be a single JSON object") else $doc[0] end |
         (.mcpServers // {}) as $cur |
         if ($cur | type) != "object" then error("mcpServers must be a JSON object") else . end |
         (reduce $p[] as $k ($cur; del(.[$k]))) as $cleaned |
         .mcpServers = ($cleaned + $s)
-      ' "$dst" > "$tmp_mcp" 2>/dev/null; then
+      ' > "$tmp_mcp" 2>/dev/null; then
         rm -f "$tmp_mcp"
-        warn "failed to update Claude MCP config '$dst' (invalid JSON)"
+        warn "failed to update Claude MCP config '$dst' (invalid or empty JSON)"
         return 1
       fi
-      if ! jq -e --slurpfile a "$dst" --slurpfile b "$tmp_mcp" -n '$a[0] == $b[0]' >/dev/null 2>&1; then
+      if ! jq -e --slurpfile a "$dst" --slurpfile b "$tmp_mcp" -n '($a | length) == 1 and ($b | length) == 1 and $a[0] == $b[0]' >/dev/null 2>&1; then
         mcp_changed=1
       fi
     else
@@ -679,7 +797,7 @@ sync_claude_target() {
     fi
   fi
 
-  # 2. Stage .claude/settings.local.json (if any deny_tools need adding or pruning)
+  # 2. Validate .claude/settings.local.json and stage Phase A (additions only) + Phase C (removals after .mcp.json)
   if [ "$need_local" -eq 1 ]; then
     if ! mkdir -p "$(dirname "$local_dst")"; then
       rm -f "$tmp_mcp"
@@ -687,64 +805,139 @@ sync_claude_target() {
       return 1
     fi
     [ -f "$local_dst" ] && local_existed=1 || true
-    tmp_local="$(mktemp)" || { rm -f "$tmp_mcp"; warn "mktemp failed for '$local_dst'"; return 1; }
     if [ "$local_existed" -eq 1 ]; then
-      if ! jq --argjson add "$desired_deny" --argjson del "$prune_deny" '
-        if type != "object" then error("root must be a JSON object") else . end |
+      if ! cur_deny="$(jq -cn --slurpfile doc "$local_dst" '
+        if ($doc | length) != 1 or ($doc[0] | type) != "object" then error("root must be a single JSON object") else $doc[0] end |
         (.permissions // {}) as $perm |
         if ($perm | type) != "object" then error("permissions must be a JSON object") else . end |
         ($perm.deny // []) as $cur |
-        if ($cur | type) != "array" then error("permissions.deny must be an array") else . end |
+        if ($cur | type) != "array" then error("permissions.deny must be an array") else $cur end
+      ' 2>/dev/null)"; then
+        rm -f "$tmp_mcp"
+        warn "failed to update Claude MCP deny rules in '$local_dst' (invalid or empty JSON)"
+        return 1
+      fi
+    fi
+
+    # Only rules absent from cur_deny are newly inserted by kit; pre-existing user rules stay user-owned.
+    added_deny="$(jq -cn --argjson dd "$desired_deny" --argjson cd "$cur_deny" '$dd | map(select(. as $x | ($cd | index($x)) == null)) | unique | sort')"
+    removed_deny="$(jq -cn --argjson pd "$prune_deny" --argjson cd "$cur_deny" '$pd | map(select(. as $x | ($cd | index($x)) != null)) | unique | sort')"
+    add_len="$(printf '%s' "$added_deny" | jq 'length')"
+    rem_len="$(printf '%s' "$removed_deny" | jq 'length')"
+
+    if [ "$add_len" -gt 0 ]; then
+      tmp_local_add="$(mktemp)" || { rm -f "$tmp_mcp"; warn "mktemp failed for '$local_dst'"; return 1; }
+      if [ "$local_existed" -eq 1 ]; then
+        bak_local="$(mktemp)" || { rm -f "$tmp_mcp" "$tmp_local_add"; warn "mktemp failed for '$local_dst'"; return 1; }
+        if ! cp "$local_dst" "$bak_local"; then
+          rm -f "$tmp_mcp" "$tmp_local_add" "$bak_local"
+          warn "failed to snapshot '$local_dst' before update"
+          return 1
+        fi
+        if ! jq -n --slurpfile doc "$local_dst" --argjson add "$added_deny" '
+          $doc[0] |
+          (.permissions // {}) as $perm |
+          ($perm.deny // []) as $cur |
+          .permissions = ($perm + { deny: ($cur + $add) })
+        ' > "$tmp_local_add" 2>/dev/null; then
+          rm -f "$tmp_mcp" "$tmp_local_add" "$bak_local"
+          warn "failed to stage Claude MCP deny additions for '$local_dst'"
+          return 1
+        fi
+      else
+        if ! jq -n --argjson add "$added_deny" '{ permissions: { deny: $add } }' > "$tmp_local_add" 2>/dev/null; then
+          rm -f "$tmp_mcp" "$tmp_local_add"
+          warn "failed to render Claude MCP deny rules for '$local_dst'"
+          return 1
+        fi
+      fi
+    fi
+
+    if [ "$rem_len" -gt 0 ]; then
+      tmp_local_final="$(mktemp)" || { rm -f "$tmp_mcp" "$tmp_local_add" "$bak_local"; warn "mktemp failed for '$local_dst'"; return 1; }
+      if ! jq -n --slurpfile doc "$local_dst" --argjson add "$added_deny" --argjson del "$prune_deny" '
+        $doc[0] |
+        (.permissions // {}) as $perm |
+        ($perm.deny // []) as $cur |
         ($cur | map(select(. as $x | ($del | index($x)) == null))) as $kept |
-        ($kept + ($add | map(select(. as $x | ($kept | index($x)) == null)))) as $next |
-        .permissions = ($perm + { deny: $next })
-      ' "$local_dst" > "$tmp_local" 2>/dev/null; then
-        rm -f "$tmp_mcp" "$tmp_local"
-        warn "failed to update Claude MCP deny rules in '$local_dst' (invalid JSON)"
+        .permissions = ($perm + { deny: ($kept + $add) })
+      ' > "$tmp_local_final" 2>/dev/null; then
+        rm -f "$tmp_mcp" "$tmp_local_add" "$tmp_local_final" "$bak_local"
+        warn "failed to stage Claude MCP deny removals for '$local_dst'"
         return 1
       fi
-      if ! jq -e --slurpfile a "$local_dst" --slurpfile b "$tmp_local" -n '$a[0] == $b[0]' >/dev/null 2>&1; then
-        local_changed=1
-      fi
-    else
-      if ! jq -n --argjson add "$desired_deny" '{ permissions: { deny: $add } }' > "$tmp_local" 2>/dev/null; then
-        rm -f "$tmp_mcp" "$tmp_local"
-        warn "failed to render Claude MCP deny rules for '$local_dst'"
-        return 1
-      fi
-      local_changed=1
     fi
   fi
 
-  # 3. Commit staged writes (deny rules first so tools are never exposed before deny rules land)
-  if [ "$local_changed" -eq 1 ]; then
-    if ! mv "$tmp_local" "$local_dst"; then
-      rm -f "$tmp_mcp" "$tmp_local"
+  # 3a. Phase A: apply new deny additions BEFORE publishing .mcp.json so new tools are never exposed without denies
+  local phase_a_written=0
+  if [ "$add_len" -gt 0 ]; then
+    if ! mv "$tmp_local_add" "$local_dst"; then
+      rm -f "$tmp_mcp" "$tmp_local_add" "$tmp_local_final" "$bak_local"
       warn "failed to write Claude MCP deny rules '$local_dst'"
       return 1
     fi
+    phase_a_written=1
     SYNC_CHANGED=1
-  elif [ -n "$tmp_local" ]; then
-    rm -f "$tmp_local"
   fi
 
+  # 3b. Phase B: publish .mcp.json (old denies remain intact on disk until this succeeds)
   if [ "$mcp_changed" -eq 1 ]; then
     if ! mv "$tmp_mcp" "$dst"; then
-      rm -f "$tmp_mcp"
+      rm -f "$tmp_mcp" "$tmp_local_final"
       warn "failed to write Claude MCP config '$dst'"
+      if [ "$phase_a_written" -eq 1 ]; then
+        local rolled_back=0
+        if [ "$local_existed" -eq 1 ]; then
+          if [ -n "$bak_local" ] && { mv "$bak_local" "$local_dst" 2>/dev/null || cp "$bak_local" "$local_dst" 2>/dev/null; }; then
+            rolled_back=1
+          fi
+        else
+          if rm -f "$local_dst" 2>/dev/null && [ ! -e "$local_dst" ]; then
+            rolled_back=1
+          fi
+        fi
+        rm -f "$bak_local"
+        if [ "$rolled_back" -eq 1 ]; then
+          SYNC_CHANGED=0
+          CLAUDE_DENY_NEXT="$prev_owned_deny"
+        else
+          CLAUDE_DENY_NEXT="$(jq -cn --argjson po "$prev_owned_deny" --argjson ad "$added_deny" '($po + $ad) | unique | sort')"
+          warn "failed to roll back Claude MCP deny additions in '$local_dst'; recorded added rules for next sync"
+        fi
+      else
+        rm -f "$bak_local"
+      fi
       return 1
     fi
     SYNC_CHANGED=1
   elif [ -n "$tmp_mcp" ]; then
     rm -f "$tmp_mcp"
   fi
+  CLAUDE_MCP_COMMITTED=1
+  rm -f "$bak_local"
+
+  # 3c. Phase C: remove stale denies ONLY AFTER .mcp.json replacement succeeded
+  if [ "$rem_len" -gt 0 ]; then
+    if ! mv "$tmp_local_final" "$local_dst"; then
+      rm -f "$tmp_local_final"
+      warn "failed to prune stale Claude MCP deny rules in '$local_dst'"
+      CLAUDE_DENY_NEXT="$(jq -cn --argjson po "$prev_owned_deny" --argjson ad "$added_deny" '($po + $ad) | unique | sort')"
+      return 1
+    fi
+    SYNC_CHANGED=1
+  elif [ -n "$tmp_local_final" ]; then
+    rm -f "$tmp_local_final"
+  fi
+
+  CLAUDE_DENY_NEXT="$(jq -cn --argjson po "$prev_owned_deny" --argjson pr "$prune_deny" --argjson ad "$added_deny" '(($po - $pr) + $ad) | unique | sort')"
   return 0
 }
 
 # sync_codex_toml <dest_toml> <toml_body>
 # Returns 0 on success (sets SYNC_CHANGED=1 if written, 0 if unchanged), 1 on error.
 sync_codex_toml() {
-  local dst="$1" body="$2" tmp block has_start=0 has_end=0
+  local dst="$1" body="$2" tmp block
   SYNC_CHANGED=0
   if ! mkdir -p "$(dirname "$dst")"; then
     warn "failed to create directory for '$dst'"
@@ -757,14 +950,7 @@ sync_codex_toml() {
   fi
   tmp="$(mktemp)" || { warn "mktemp failed for '$dst'"; return 1; }
   if [ -f "$dst" ]; then
-    grep -q '^# kit:mcp:start$' "$dst" && has_start=1 || true
-    grep -q '^# kit:mcp:end$' "$dst" && has_end=1 || true
-    if [ "$has_start" -ne "$has_end" ]; then
-      rm -f "$tmp"
-      warn "malformed # kit:mcp:start / # kit:mcp:end markers in '$dst'"
-      return 1
-    fi
-    # Defense-in-depth: refuse to write duplicate [mcp_servers.<k>] tables colliding with manual outside entries
+    # Defense-in-depth: validate markers & refuse duplicate [mcp_servers.<k>] tables colliding with manual outside entries
     if [ -n "$body" ]; then
       local outside_t body_tmp body_t dup=""
       if ! outside_t="$(codex_list_tables "$dst" 1)"; then
@@ -792,26 +978,10 @@ sync_codex_toml() {
       fi
     fi
 
-    if [ "$has_start" -eq 1 ] && [ "$has_end" -eq 1 ]; then
-      if ! BLOCK="$block" perl -0777 -pe 's/^# kit:mcp:start\n.*?^# kit:mcp:end\n?/$ENV{BLOCK}\n/ms' "$dst" > "$tmp"; then
-        rm -f "$tmp"
-        warn "failed to update managed block in '$dst'"
-        return 1
-      fi
-    else
-      if ! cat "$dst" > "$tmp"; then
-        rm -f "$tmp"
-        warn "failed to read '$dst'"
-        return 1
-      fi
-      # ensure trailing newline before managed block
-      [ ! -s "$tmp" ] || [ "$(tail -c 1 "$tmp" | wc -l)" -gt 0 ] || printf '\n' >> "$tmp"
-      [ ! -s "$tmp" ] || printf '\n' >> "$tmp"
-      if ! printf '%s\n' "$block" >> "$tmp"; then
-        rm -f "$tmp"
-        warn "failed to append managed block for '$dst'"
-        return 1
-      fi
+    if ! printf '%s' "$block" | codex_toml_block replace "$dst" > "$tmp"; then
+      rm -f "$tmp"
+      warn "failed to update managed block in '$dst'"
+      return 1
     fi
     if cmp -s "$dst" "$tmp"; then
       rm -f "$tmp"
@@ -855,7 +1025,7 @@ write_canonical() { # write_canonical <servers_json>
     warn "failed to render canonical MCP registry '$dst'"
     return 1
   fi
-  if [ -f "$dst" ] && jq -e --slurpfile a "$dst" --slurpfile b "$tmp" -n '$a[0] == $b[0]' >/dev/null 2>&1; then
+  if [ -f "$dst" ] && jq -e --slurpfile a "$dst" --slurpfile b "$tmp" -n '($a | length) == 1 and ($b | length) == 1 and $a[0] == $b[0]' >/dev/null 2>&1; then
     rm -f "$tmp"
     return 0
   fi
@@ -905,7 +1075,7 @@ cmd_status() {
   command -v jq >/dev/null 2>&1 || die "jq is required for kit-mcp"
   local raw active_raw harness_active_raw profs keys k prof trn act cmd url req_env miss_env avail detail active_count=0
   local har unsynced=0
-  raw="$(collect_plugins_raw)"
+  raw="$(collect_plugins_raw)" || exit 1
   keys="$(printf '%s' "$raw" | jq -r 'keys[]?' || true)"
   if [ -z "$keys" ]; then
     info "no MCP plugins installed (.agent/plugins/*/mcp.json)"
@@ -1061,7 +1231,7 @@ cmd_status() {
       if [ ! -f "$KIT_ROOT/.agents/plugins/agent-kit-mcp/mcp_config.json" ] \
         || ! jq -e --argjson ks "$active_keys" --argjson exp "$(render_antigravity_servers "$harness_active_raw")" '
           (.mcpServers // {}) as $m |
-          $ks | all(.[]; ($m[.] != null) and (($m[.].headers // {}) == ($exp[.].headers // {})))
+          $ks | all(.[]; ($m[.] != null) and (($m[.].headers // {}) == ($exp[.].headers // {})) and (($m[.].variables // []) == ($exp[.].variables // [])))
         ' "$KIT_ROOT/.agents/plugins/agent-kit-mcp/mcp_config.json" >/dev/null 2>&1; then
         unsynced=1
       fi
@@ -1090,25 +1260,42 @@ cmd_sync() {
   esac
 
   local raw profs active_raw sync_raw harness_sync_raw all_plugin_keys active_keys
-  raw="$(collect_plugins_raw)"
+  if ! raw="$(collect_plugins_raw)"; then
+    LAST_SYNC_FAIL_TARGETS="plugins"
+    return 1
+  fi
+  if ! printf '%s' "$raw" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    warn "failed to collect MCP plugin definitions"
+    LAST_SYNC_FAIL_TARGETS="plugins"
+    return 1
+  fi
   profs="${profile_ovr:-$(active_profiles_csv)}"
-  active_raw="$(filter_raw "$raw" "$profs")"
-  sync_raw="$(filter_raw "$raw" "$profs" "$server")"
+  active_raw="$(filter_raw "$raw" "$profs")" || { LAST_SYNC_FAIL_TARGETS="plugins"; return 1; }
+  sync_raw="$(filter_raw "$raw" "$profs" "$server")" || { LAST_SYNC_FAIL_TARGETS="plugins"; return 1; }
 
   # Refuse to sync if any target server embeds literal secrets (validate before optional-header stripping)
   if [ "$(printf '%s' "$active_raw" | jq 'length')" -gt 0 ]; then
-    validate_no_literal_secrets "$active_raw"
+    if ! validate_no_literal_secrets "$active_raw"; then
+      LAST_SYNC_FAIL_TARGETS="secrets"
+      return 1
+    fi
   fi
   if [ -n "$server" ] && [ "$(printf '%s' "$sync_raw" | jq 'length')" -gt 0 ]; then
-    validate_no_literal_secrets "$sync_raw"
+    if ! validate_no_literal_secrets "$sync_raw"; then
+      LAST_SYNC_FAIL_TARGETS="secrets"
+      return 1
+    fi
   fi
 
-  harness_sync_raw="$(resolve_optional_headers "$sync_raw")"
+  harness_sync_raw="$(resolve_optional_headers "$sync_raw")" || { LAST_SYNC_FAIL_TARGETS="plugins"; return 1; }
 
   local total_plugins
-  total_plugins="$(printf '%s' "$raw" | jq 'length')"
+  total_plugins="$(printf '%s' "$raw" | jq 'length')" || { LAST_SYNC_FAIL_TARGETS="plugins"; return 1; }
   if [ "$total_plugins" -gt 0 ]; then
-    write_canonical "$(render_canonical "$active_raw")" || return 1
+    if ! write_canonical "$(render_canonical "$active_raw")"; then
+      LAST_SYNC_FAIL_TARGETS="canonical"
+      return 1
+    fi
   elif [ -f "$KIT_DIR/mcp.json" ]; then
     rm -f "$KIT_DIR/mcp.json"
     info "removed stale .agent/mcp.json (no MCP plugins installed)"
@@ -1188,20 +1375,29 @@ cmd_sync() {
     if [ "$sync_len" -gt 0 ] || [ "$(printf '%s' "$prune_c" | jq 'length')" -gt 0 ] || [ "$(printf '%s' "$prune_deny" | jq 'length')" -gt 0 ]; then
       any_target_ran=1
       local rendered_c=""
+      CLAUDE_MCP_COMMITTED=0
+      CLAUDE_DENY_NEXT="$prev_claude_deny"
       if rendered_c="$(render_claude "$harness_sync_raw")" \
-        && sync_claude_target "$KIT_ROOT/.mcp.json" "$KIT_ROOT/.claude/settings.local.json" "$rendered_c" "$prune_c" "$desired_deny" "$prune_deny"; then
+        && sync_claude_target "$KIT_ROOT/.mcp.json" "$KIT_ROOT/.claude/settings.local.json" "$rendered_c" "$prune_c" "$desired_deny" "$prune_deny" "$prev_claude_deny"; then
         [ "$SYNC_CHANGED" -eq 1 ] && info "MCP synced → .mcp.json"
         LAST_SYNC_OK_TARGETS="${LAST_SYNC_OK_TARGETS:+$LAST_SYNC_OK_TARGETS }claude"
         if [ "$prune" -eq 1 ] && [ -z "$server" ]; then
           new_claude="$active_keys"
-          new_claude_deny="$desired_deny"
         else
           new_claude="$(jq -cn --argjson pm "$prev_claude" --argjson ak "$active_keys" '($pm + $ak) | unique | sort')"
-          new_claude_deny="$(jq -cn --argjson pd "$prev_claude_deny" --argjson pr "$prune_deny" --argjson dd "$desired_deny" '(($pd - $pr) + $dd) | unique | sort')"
         fi
+        new_claude_deny="$CLAUDE_DENY_NEXT"
       else
         sync_failed=1
         LAST_SYNC_FAIL_TARGETS="${LAST_SYNC_FAIL_TARGETS:+$LAST_SYNC_FAIL_TARGETS }claude"
+        if [ "$CLAUDE_MCP_COMMITTED" -eq 1 ]; then
+          if [ "$prune" -eq 1 ] && [ -z "$server" ]; then
+            new_claude="$active_keys"
+          else
+            new_claude="$(jq -cn --argjson pm "$prev_claude" --argjson ak "$active_keys" '($pm + $ak) | unique | sort')"
+          fi
+        fi
+        new_claude_deny="$CLAUDE_DENY_NEXT"
       fi
     fi
   fi
@@ -1247,7 +1443,7 @@ cmd_sync() {
     fi
     local codex_len
     codex_len="$(printf '%s' "$codex_raw" | jq 'length')"
-    if [ "$codex_len" -gt 0 ] || [ "$(printf '%s' "$prune_x" | jq 'length')" -gt 0 ] || { [ "$prune" -eq 1 ] && [ -f "$KIT_ROOT/.codex/config.toml" ] && grep -q '^# kit:mcp:start$' "$KIT_ROOT/.codex/config.toml" 2>/dev/null; }; then
+    if [ "$codex_len" -gt 0 ] || [ "$(printf '%s' "$prune_x" | jq 'length')" -gt 0 ] || { [ "$prune" -eq 1 ] && codex_has_managed_block "$KIT_ROOT/.codex/config.toml"; }; then
       any_target_ran=1
       local outside_tables="" codex_eff_raw="$codex_raw" codex_ok=1
       if [ -f "$KIT_ROOT/.codex/config.toml" ]; then
@@ -1285,11 +1481,15 @@ cmd_sync() {
     fi
     if [ "$sync_len" -gt 0 ] || [ "$(printf '%s' "$prune_a" | jq 'length')" -gt 0 ]; then
       any_target_ran=1
-      local rendered_a=""
+      local rendered_a="" agy_vars=""
       if ensure_antigravity_plugin \
         && rendered_a="$(render_antigravity_servers "$harness_sync_raw")" \
         && sync_json_mcp_file "$KIT_ROOT/.agents/plugins/agent-kit-mcp/mcp_config.json" "$rendered_a" "$prune_a"; then
         [ "$SYNC_CHANGED" -eq 1 ] && info "MCP synced → .agents/plugins/agent-kit-mcp/mcp_config.json"
+        agy_vars="$(printf '%s' "$rendered_a" | jq -r '[.[] | .variables[]?.name] | unique | join(", ")')"
+        if [ "$SYNC_CHANGED" -eq 1 ] && [ -n "$agy_vars" ]; then
+          info "Antigravity plugin 'agent-kit-mcp' declares variable(s): $agy_vars — fill them on the plugin's page in Antigravity Customizations/Plugins and enable the plugin (plugin headers resolve declared variables, not OS env vars)"
+        fi
         LAST_SYNC_OK_TARGETS="${LAST_SYNC_OK_TARGETS:+$LAST_SYNC_OK_TARGETS }antigravity"
         if [ "$prune" -eq 1 ] && [ -z "$server" ]; then
           new_agy="$active_keys"
@@ -1348,7 +1548,7 @@ cmd_profile() {
   case "$action" in
     list)
       local raw profs all_p p srvs act
-      raw="$(collect_plugins_raw)"
+      raw="$(collect_plugins_raw)" || exit 1
       profs="$(active_profiles_csv)"
       printf '%-12s %-8s %s\n' PROFILE ACTIVE SERVERS
       all_p="$(printf '%s' "$raw" | jq -r '
