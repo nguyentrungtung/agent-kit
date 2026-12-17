@@ -54,16 +54,19 @@ fi
 
 case "$tool" in
   Edit|Write|MultiEdit|NotebookEdit)
-    if re '(?i)^(\.agent/hooks(?:/|$)|\.agent/githooks(?:/|$)|\.githooks(?:/|$)|\.git(?:/|$)|\.claude/settings(\.local)?\.json$)' "$rel"; then
+    if re '(?i)^(\.agent/hooks(?:/|$)|\.agent/githooks(?:/|$)|\.agent/scripts(?:/|$)|\.githooks(?:/|$)|\.git(?:/|$)|\.claude/settings(\.local)?\.json$|\.agents/hooks\.json$|\.codex/hooks\.json$|\.gemini/settings\.json$)' "$rel"; then
       deny "guardrail file '$rel' is read-only for the agent" "describe the change; a human applies it"
     fi
     if re '(?i)^\.agent/local/audit\.jsonl' "$rel"; then
       deny "the audit log '$rel' is the record of what the agent did — it is append-only for the kit" "read it with .agent/scripts/kit-audit"
     fi
-    if re '(?i)^\.github/workflows/' "$rel"; then
+    if re '(?i)^(\.mcp\.json|\.agent/mcp\.json|\.codex/config\.toml|\.agents/plugins/[^/]+/mcp_config\.json)$' "$rel"; then
+      ask "editing MCP config '$rel' (controls external tool servers and permissions)"
+    fi
+    if re '(?i)^(\.github/workflows/|\.gitlab-ci[^/]*\.ya?ml$|\.gitlab/ci/)' "$rel"; then
       ask "editing CI workflow '$rel' (can weaken quality gates)"
     fi
-    if re '(?i)(^|/)(\.php-cs-fixer(\.dist)?\.php|phpstan\.neon(\.dist)?|deptrac\.ya?ml|pint\.json|eslint\.config\.[cm]?[jt]s|\.eslintrc[^/]*|\.prettierrc[^/]*|\.dependency-cruiser\.[cm]?js|ruff\.toml|mypy\.ini|\.importlinter|\.golangci\.ya?ml|rustfmt\.toml|clippy\.toml|deny\.toml|\.editorconfig|Directory\.Build\.props|checkstyle[^/]*\.xml)$' "$rel"; then
+    if re '(?i)(^|/)(\.php-cs-fixer(\.dist)?\.php|phpstan\.neon(\.dist)?|deptrac\.ya?ml|pint\.json|eslint\.config\.[cm]?[jt]s|\.eslintrc[^/]*|\.prettierrc[^/]*|\.dependency-cruiser\.[cm]?js|ruff\.toml|mypy\.ini|\.importlinter|\.golangci\.ya?ml|rustfmt\.toml|clippy\.toml|deny\.toml|\.editorconfig|Directory\.Build\.props|checkstyle[^/]*\.xml|pmd[^/]*\.xml|spotbugs[^/]*\.xml|pom\.xml|tsconfig[^/]*\.json|vite\.config\.[cm]?[jt]s|vitest\.config\.[cm]?[jt]s|package\.json)$' "$rel"; then
       ask "editing quality-tool config '$rel' (must not weaken rules — needs an ADR if relaxing)"
     fi
     for rf in "$PROJECT_DIR"/.agent/plugins/*/guard-files.rules; do
@@ -128,27 +131,35 @@ case "$tool" in
         }
         return \%cnt;
       };
-      my ($oc, $nc) = ($confirmed->($old), $confirmed->($new));
-      for my $k (keys %$nc) {
-        if (($nc->{$k} // 0) > ($oc->{$k} // 0)) { print "confirm\n"; last }
+      if ($ENV{REL} =~ /\.md$/i) {
+        my ($oc, $nc) = ($confirmed->($old), $confirmed->($new));
+        for my $k (keys %$nc) {
+          if (($nc->{$k} // 0) > ($oc->{$k} // 0)) { print "confirm\n"; last }
+        }
       }
       # the plan approval belongs to the human too (kit-task plan-ok writes it): a new or changed value asks
       my $pa = qr/^plan_approved:[ \t]*(\S.*?)\s*$/m;
       if ($new =~ $pa) { my $v = $1; print "plan\n" unless $old =~ /^plan_approved:[ \t]*\Q$v\E\s*$/m }
       # a task file whose size gets smaller or whose template gets older loses gates (plan approval, sub-sections): the human decides
-      if ($ENV{REL} =~ m{(^|/)\.agent/tasks/[^/]+\.md$}i && $old ne "") {
-        my %rank = (S => 1, M => 2, L => 3);
-        my ($os) = $old =~ /^size:[ \t]*([SML])\b/mi; my ($ns) = $new =~ /^size:[ \t]*([SML])\b/mi;
-        print "lower size\n" if defined $os && (!defined $ns || $rank{uc $ns} < $rank{uc $os});
-        my ($ot) = $old =~ /^template:[ \t]*([0-9]+)/m; my ($nt) = $new =~ /^template:[ \t]*([0-9]+)/m;
-        print "lower template\n" if defined $ot && (!defined $nt || $nt < $ot);
-        # feature, fix, refactor … carry plan approval, the full §3 and a test plan; docs/chore/spike do not
-        my $fl = qr/^(?:feature|feat|bugfix|fix|hotfix|refactor)$/i;
-        # read as kit-task task_type reads it: no "# comment", no quotes, case-insensitive — "Feature " stays a feature
-        my $ty = sub { my ($v) = $_[0] =~ /^type:[ \t]*([^\n]*)$/m; return undef unless defined $v;
-                       $v =~ s/\s+#.*$//; $v =~ s/^["\x27]//; $v =~ s/["\x27]\s*$//; $v =~ s/\s+$//; return lc $v };
-        my ($oy, $ny) = ($ty->($old), $ty->($new));
-        print "lower type\n" if defined $oy && $oy =~ $fl && !(defined $ny && $ny =~ $fl);
+      if ($ENV{REL} =~ m{(^|/)\.agent/tasks/[^/]+\.md$}i) {
+        if ($old ne "") {
+          my %rank = (S => 1, M => 2, L => 3);
+          my ($os) = $old =~ /^size:[ \t]*([SML])\b/mi; my ($ns) = $new =~ /^size:[ \t]*([SML])\b/mi;
+          print "lower size\n" if defined $os && (!defined $ns || $rank{uc $ns} < $rank{uc $os});
+          my ($ot) = $old =~ /^template:[ \t]*([0-9]+)/m; my ($nt) = $new =~ /^template:[ \t]*([0-9]+)/m;
+          print "lower template\n" if defined $ot && (!defined $nt || $nt < $ot);
+          # feature, fix, refactor … carry plan approval, the full §3 and a test plan; docs/chore/spike do not
+          my $fl = qr/^(?:feature|feat|bugfix|fix|hotfix|refactor)$/i;
+          # read as kit-task task_type reads it: no "# comment", no quotes, case-insensitive — "Feature " stays a feature
+          my $ty = sub { my ($v) = $_[0] =~ /^type:[ \t]*([^\n]*)$/m; return undef unless defined $v;
+                         $v =~ s/\s+#.*$//; $v =~ s/^["\x27]//; $v =~ s/["\x27]\s*$//; $v =~ s/\s+$//; return lc $v };
+          my ($oy, $ny) = ($ty->($old), $ty->($new));
+          print "lower type\n" if defined $oy && $oy =~ $fl && !(defined $ny && $ny =~ $fl);
+        } elsif ($ENV{REL} =~ m{(^|/)\.agent/tasks/TASK-[0-9]+[^/]*\.md$}i) {
+          # a brand-new task file written directly (bypassing kit-new / kit-task new) with missing or downgraded template (< 4) drops gates
+          my ($nt) = $new =~ /^template:[ \t]*([0-9]+)/m;
+          print "lower template\n" if !defined $nt || $nt < 4;
+        }
       }
       my $dec = qr/^status:[ \t]*["\x27]?(accepted|rejected)\b/mi;
       if ($ENV{REL} =~ m{(^|/)docs/adr/[^/]+\.md$}i && $new =~ $dec) { my $s = lc $1; print "adr $s\n" unless $old =~ /^status:[ \t]*["\x27]?\Q$s\E\b/mi }
