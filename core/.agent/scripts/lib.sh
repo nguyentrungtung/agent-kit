@@ -48,7 +48,7 @@ protected_branches() { printf '%s %s %s %s\n' "$(main_branch)" "$(develop_branch
 #   release/vX.Y.Z  from develop → main (+ back-merge to develop) · hotfix/…  from main → main (+ back-merge to develop) · support/…  old majors
 branch_types() { cfg branch_types 'feature feat bugfix fix hotfix release support refactor chore docs test ci perf build style revert'; }
 # branches created by tools (dependency bots, GitHub's revert button, merge queues) follow their own naming: never checked
-branch_exempt() { printf '%s' "$1" | grep -Eq "$(cfg branch_exempt_regex '^(dependabot/|renovate/|snyk-|revert-[0-9]+-|gh-readonly-queue/)')"; }
+branch_exempt() { printf '%s' "$1" | grep -Eq "$(cfg branch_exempt_regex '^(dependabot/|renovate/|snyk-|revert-[0-9a-f]+(-|$)|gh-readonly-queue/)')"; }
 gitflow_mode() { cfg gitflow_enforce block; }   # block = CI fails · warn = CI only warns (kit upgrade writes warn for projects from < 0.14)
 branch_name_problem() { # branch_name_problem <branch> — prints why the name breaks the convention (nothing = fine)
   local b="$1" t rest max ver='v?[0-9]+([.][0-9]+){1,2}'
@@ -178,14 +178,356 @@ task_view() { # task_view <repo-relative task path> → freshest content: its br
   for b in "$(develop_branch)" "$(main_branch)"; do git cat-file -e "$b:$rel" 2>/dev/null && { git show "$b:$rel"; return; }; done
   return 0
 }
-branch_merged() { # branch_merged <branch> → tip contained in develop or main
-  local tip; tip="$(git rev-parse -q --verify "$1" 2>/dev/null || true)"; [ -n "$tip" ] || return 1
-  git merge-base --is-ancestor "$tip" "$(develop_branch)" 2>/dev/null || git merge-base --is-ancestor "$tip" "$(main_branch)" 2>/dev/null
+branch_merged() { # branch_merged <branch> [task-id] → merged into develop/main (local or remote), tagged kit/<id>/merged, or squash-merged commit matching TASK-NNN
+  local br="${1:-}" id="${2:-}" rem dev mn tip="" t targets=() tref since subj
+  [ -n "$id" ] || id="$(printf '%s' "$br" | grep -oE 'TASK-[0-9]+' | head -n1 || true)"
+  rem="${KIT_REMOTE:-origin}"; dev="$(develop_branch)"; mn="$(main_branch)"
+  if [ -n "$id" ] && git rev-parse -q --verify "refs/tags/kit/$id/merged^{commit}" >/dev/null 2>&1; then
+    return 0
+  fi
+  for t in "refs/heads/$dev" "refs/heads/$mn" "refs/remotes/$rem/$dev" "refs/remotes/$rem/$mn"; do
+    git rev-parse -q --verify "${t}^{commit}" >/dev/null 2>&1 && targets+=("$t")
+  done
+  [ ${#targets[@]} -gt 0 ] || return 1
+  if [ -n "$br" ]; then
+    tip="$(git rev-parse -q --verify "refs/heads/$br^{commit}" 2>/dev/null \
+      || git rev-parse -q --verify "refs/remotes/$rem/$br^{commit}" 2>/dev/null \
+      || git rev-parse -q --verify "$br^{commit}" 2>/dev/null || true)"
+    if [ -n "$tip" ]; then
+      for tref in "${targets[@]}"; do
+        git merge-base --is-ancestor "$tip" "$tref" 2>/dev/null && return 0
+      done
+    fi
+  fi
+  if [ -n "$id" ]; then
+    local base_tag=""
+    base_tag="$(git rev-parse -q --verify "refs/tags/kit/$id/base^{commit}" 2>/dev/null || true)"
+    for tref in "${targets[@]}"; do
+      since=""
+      if [ -n "$tip" ]; then
+        since="$(git merge-base "$tip" "$tref" 2>/dev/null || true)"
+      elif [ -n "$base_tag" ] && git merge-base --is-ancestor "$base_tag" "$tref" 2>/dev/null; then
+        since="$base_tag"
+      fi
+      while IFS= read -r subj; do
+        [ -n "$subj" ] || continue
+        case "$subj" in Revert\ *|revert\ *) continue ;; esac
+        if printf '%s' "$subj" | grep -Eq "(^|[^A-Za-z0-9])${id}([^0-9]|$)"; then
+          return 0
+        fi
+      done < <(git log --first-parent --fixed-strings --grep="$id" --format=%s "${since:+$since..}$tref" 2>/dev/null || true)
+    done
+  fi
+  return 1
 }
 task_effective_status() { # task_effective_status "<content>" → status, review+merged → done
-  local st br; st="$(fmv "$1" status)"; br="$(fmv "$1" branch)"
-  if [ "$st" = review ] && [ -n "$br" ] && branch_merged "$br"; then st=done; fi
+  local st br id; st="$(fmv "$1" status)"; br="$(fmv "$1" branch)"; id="$(fmv "$1" id)"
+  if [ "$st" = review ] && { [ -n "$br" ] || [ -n "$id" ]; } && branch_merged "$br" "$id"; then st=done; fi
   printf '%s' "${st:-todo}"
+}
+
+# kit_tasks_meta_tsv [--active-only] [--no-dirty] — 1-pass Perl collector over all tasks (working tree, archive, branches).
+# Outputs 16 tab-separated fields per task:
+#   id status priority type title branch worktree issue goal_ref depends_on started done checkpoints dirty file tags
+kit_tasks_meta_tsv() {
+  local active_only=0 no_dirty=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --active-only) active_only=1 ;;
+      --no-dirty) no_dirty=1 ;;
+    esac
+    shift
+  done
+  KIT_META_ROOT="$KIT_ROOT" KIT_META_TASKS="$KIT_TASKS" \
+  KIT_META_DEV="$(develop_branch)" KIT_META_MAIN="$(main_branch)" \
+  KIT_META_REM="${KIT_REMOTE:-origin}" \
+  KIT_META_ACTIVE="$active_only" KIT_META_NODIRTY="$no_dirty" \
+  perl -CSD -e '
+    use strict; use warnings;
+    use Encode qw(decode_utf8 encode_utf8);
+    use IPC::Open2 qw(open2);
+    use File::Find qw(find);
+
+    sub B { my $s = shift; return utf8::is_utf8($s) ? encode_utf8($s) : $s; }
+    my $root        = decode_utf8($ENV{KIT_META_ROOT} // "");
+    my $tasks_dir   = decode_utf8($ENV{KIT_META_TASKS} // "");
+    my $dev         = decode_utf8($ENV{KIT_META_DEV} // "develop");
+    my $mn          = decode_utf8($ENV{KIT_META_MAIN} // "main");
+    my $rem         = decode_utf8($ENV{KIT_META_REM} // "origin");
+    my $active_only = $ENV{KIT_META_ACTIVE} ? 1 : 0;
+    my $no_dirty    = $ENV{KIT_META_NODIRTY} ? 1 : 0;
+
+    sub run_git_lines {
+      my ($dir, @args) = @_;
+      my $pid = open my $fh, "-|";
+      return () unless defined $pid;
+      if ($pid == 0) {
+        open STDERR, ">", "/dev/null";
+        exec("git", "-C", B($dir), map { B($_) } @args) or exit 127;
+      }
+      binmode($fh, ":raw");
+      my @out;
+      while (my $l = <$fh>) { chomp $l; push @out, decode_utf8($l); }
+      close $fh;
+      return @out;
+    }
+
+    my (%local_sha, %remote_sha, %tb_local, %tb_local_full, %tb_remote, %tb_remote_full);
+    my (%cp_cnt, %merged_tag, %base_tag);
+    my @refs = run_git_lines($root, "for-each-ref", "--format=%(refname)\t%(objectname)", "refs/heads", "refs/remotes", "refs/tags/kit");
+    for my $line (@refs) {
+      my ($ref, $sha) = split /\t/, $line, 2;
+      next unless defined $sha;
+      if ($ref =~ m{^refs/heads/(.+)$}) {
+        my $sh = $1;
+        next if $sh =~ m{^backup/};
+        $local_sha{$sh} = $sha;
+        if ($sh =~ m{^[^/]+/(TASK-[0-9]+)-}) {
+          $tb_local{$1} //= $sh;
+          $tb_local_full{$1} //= $ref;
+        }
+      } elsif ($ref =~ m{^refs/remotes/(.+)$}) {
+        my $sh = $1;
+        next if $sh =~ m{/backup/};
+        $remote_sha{$sh} = $sha;
+        if ($sh =~ m{^[^/]+/[^/]+/(TASK-[0-9]+)-}) {
+          $tb_remote{$1} //= $sh;
+          $tb_remote_full{$1} //= $ref;
+        }
+      } elsif ($ref =~ m{^refs/tags/kit/(TASK-[0-9]+)/(.+)$}) {
+        my ($tid, $kind) = ($1, $2);
+        if ($kind =~ /^cp-/) { $cp_cnt{$tid}++; }
+        elsif ($kind eq "merged") { $merged_tag{$tid} = $sha; }
+        elsif ($kind eq "base")   { $base_tag{$tid}   = $sha; }
+      }
+    }
+
+    my @targets;
+    for my $t ("refs/heads/$dev", "refs/heads/$mn", "refs/remotes/$rem/$dev", "refs/remotes/$rem/$mn") {
+      if ($t =~ m{^refs/heads/(.+)$} && exists $local_sha{$1}) { push @targets, $t; }
+      elsif ($t =~ m{^refs/remotes/(.+)$} && exists $remote_sha{$1}) { push @targets, $t; }
+    }
+
+    # Persistent git cat-file --batch process for zero-fork tree/blob reads
+    my ($cf_r, $cf_w, $cf_pid);
+    if (@refs) {
+      eval { $cf_pid = open2($cf_r, $cf_w, "git", "-C", B($root), "cat-file", "--batch"); };
+      if ($cf_w) { binmode($cf_r); binmode($cf_w); my $old = select($cf_w); $| = 1; select($old); }
+    }
+    sub cat_batch {
+      my ($spec) = @_;
+      return (undef, undef) unless $cf_pid && $cf_w && $cf_r;
+      print $cf_w encode_utf8("$spec\n") or return (undef, undef);
+      my $hdr = <$cf_r>;
+      return (undef, undef) unless defined $hdr;
+      $hdr =~ s/\r?\n\z//;
+      return (undef, undef) if $hdr =~ / missing$/;
+      my ($sha, $type, $size) = split / /, $hdr;
+      return (undef, undef) unless defined $size && $size =~ /^\d+$/;
+      my $buf = "";
+      my $rem_bytes = $size;
+      while ($rem_bytes > 0) {
+        my $n = read($cf_r, my $chunk, $rem_bytes);
+        last unless $n;
+        $buf .= $chunk;
+        $rem_bytes -= $n;
+      }
+      read($cf_r, my $nl, 1);
+      return ($type, $buf);
+    }
+
+    # Load .issues map once (disk first, develop fallback)
+    my (%iss_disk, %iss_dev);
+    if (open my $ih, "<:encoding(UTF-8)", B("$tasks_dir/.issues")) {
+      while (my $l = <$ih>) { chomp $l; $l =~ s/\r$//; $iss_disk{$1} = $2 if $l =~ /^(TASK-[0-9]+)=(.+)$/; }
+      close $ih;
+    }
+    if (exists $local_sha{$dev}) {
+      my ($t, $b) = cat_batch("refs/heads/$dev:.agent/tasks/.issues");
+      if (defined $t && $t eq "blob") {
+        for my $l (split /\r?\n/, decode_utf8($b)) { $iss_dev{$1} = $2 if $l =~ /^(TASK-[0-9]+)=(.+)$/; }
+      }
+    }
+
+    # Discover task files in task_names_all order: active disk, archive disk, local branches
+    my (%seen_base, @rels);
+    if (opendir my $dh, B($tasks_dir)) {
+      for my $raw_e (sort readdir $dh) {
+        my $e = decode_utf8($raw_e);
+        next unless $e =~ /^TASK-[0-9]+.*\.md$/ && -f B("$tasks_dir/$e");
+        next if $seen_base{$e}++;
+        push @rels, ".agent/tasks/$e";
+      }
+      closedir $dh;
+    }
+    if (!$active_only && -d B("$tasks_dir/archive")) {
+      my @arch;
+      find({ no_chdir => 1, wanted => sub {
+        return unless -f $_ && /\/TASK-[^\/]*\.md$/;
+        my $p = decode_utf8($_);
+        $p =~ s{^\Q$root\E/}{};
+        push @arch, $p;
+      } }, B("$tasks_dir/archive"));
+      for my $rel (sort @arch) {
+        (my $base = $rel) =~ s{.*/}{};
+        next if $seen_base{$base}++;
+        push @rels, $rel;
+      }
+    }
+    for my $br (sort keys %local_sha) {
+      my ($t, $b) = cat_batch("refs/heads/$br:.agent/tasks");
+      next unless defined $t && $t eq "tree";
+      while ($b =~ /\G[0-7]+ ([^\0]+)\0(.{20})/sg) {
+        my $entry = decode_utf8($1);
+        next unless $entry =~ /^TASK-[0-9]+[^\/]*\.md$/;
+        next if $seen_base{$entry}++;
+        push @rels, ".agent/tasks/$entry";
+      }
+    }
+
+    sub read_file_raw {
+      my ($p) = @_;
+      open my $fh, "<:raw", encode_utf8($p) or return undef;
+      local $/; my $raw = <$fh>; close $fh;
+      return $raw;
+    }
+    sub is_ancestor {
+      my ($a, $b) = @_;
+      my $pid = fork();
+      return 0 unless defined $pid;
+      if ($pid == 0) {
+        open STDOUT, ">", "/dev/null";
+        open STDERR, ">", "/dev/null";
+        exec("git", "-C", B($root), "merge-base", "--is-ancestor", B($a), B($b)) or exit 127;
+      }
+      waitpid($pid, 0);
+      return ($? == 0) ? 1 : 0;
+    }
+    my %squash_cache;
+    sub squash_commits_for {
+      my ($tref) = @_;
+      return $squash_cache{$tref} if exists $squash_cache{$tref};
+      my @rows;
+      for my $line (run_git_lines($root, "log", "--first-parent", "--fixed-strings", "--grep=TASK-", "--format=%H\t%s", $tref)) {
+        my ($sha, $s) = split /\t/, $line, 2;
+        next unless defined $s;
+        next if $s =~ /^revert\s/i;
+        push @rows, [$sha, $s];
+      }
+      $squash_cache{$tref} = \@rows;
+      return $squash_cache{$tref};
+    }
+    sub is_merged_fast {
+      my ($br, $id) = @_;
+      return 1 if $id ne "" && exists $merged_tag{$id};
+      return 0 unless @targets;
+      my $tip = "";
+      if ($br ne "") {
+        $tip = $local_sha{$br} // $remote_sha{"$rem/$br"} // "";
+        if ($tip eq "") {
+          my ($sha) = run_git_lines($root, "rev-parse", "-q", "--verify", "$br^{commit}");
+          $tip = $sha // "";
+        }
+        if ($tip ne "") {
+          for my $tref (@targets) { return 1 if is_ancestor($tip, $tref); }
+        }
+      }
+      if ($id ne "") {
+        my $btag = $base_tag{$id} // "";
+        for my $tref (@targets) {
+          my $rows = squash_commits_for($tref);
+          my @hits = grep { $_->[1] =~ /(?:^|[^A-Za-z0-9])\Q$id\E(?:[^0-9]|$)/ } @$rows;
+          next unless @hits;
+          my $since = "";
+          if ($tip ne "") {
+            my ($mb) = run_git_lines($root, "merge-base", $tip, $tref);
+            $since = $mb // "";
+          } elsif ($btag ne "" && is_ancestor($btag, $tref)) {
+            $since = $btag;
+          }
+          for my $h (@hits) {
+            return 1 if $since eq "" || !is_ancestor($h->[0], $since);
+          }
+        }
+      }
+      return 0;
+    }
+    sub clean_val { my $v = shift // ""; $v =~ s/[\r\t\n]+/ /g; $v =~ s/\s+$//; return $v; }
+    sub clean_list {
+      my $v = shift // "";
+      $v =~ s/(?:^|\s+)#.*$//;
+      $v =~ tr/\r\t[]"'\'' //d;
+      return $v;
+    }
+
+    for my $rel (@rels) {
+      (my $base = $rel) =~ s{.*/}{};
+      my ($fid) = $base =~ /^(TASK-[0-9]+)/;
+      $fid //= "";
+      my $raw;
+      if ($rel =~ m{/archive/}) {
+        $raw = read_file_raw("$root/$rel");
+      } else {
+        my $ref = $tb_local_full{$fid} // $tb_remote_full{$fid} // "";
+        if ($ref ne "") {
+          my ($t, $b) = cat_batch("$ref:$rel");
+          $raw = $b if defined $t && $t eq "blob";
+        }
+        if (!defined $raw && -f encode_utf8("$root/$rel")) {
+          $raw = read_file_raw("$root/$rel");
+        }
+        if (!defined $raw) {
+          for my $tb ($dev, $mn) {
+            next unless exists $local_sha{$tb};
+            my ($t, $b) = cat_batch("refs/heads/$tb:$rel");
+            if (defined $t && $t eq "blob") { $raw = $b; last; }
+          }
+        }
+      }
+      next unless defined $raw && length $raw;
+      my $txt = decode_utf8($raw);
+      my %fm;
+      my $in_fm = 0;
+      my $nlines = 0;
+      for my $l (split /\r?\n/, $txt) {
+        $nlines++;
+        if ($nlines == 1 && $l =~ /^---\s*$/) { $in_fm = 1; next; }
+        last if $in_fm && $l =~ /^---\s*$/;
+        last if !$in_fm && $nlines > 35;
+        if ($l =~ /^([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(.*)$/) {
+          $fm{$1} //= $2;
+        }
+      }
+      my $id = clean_val($fm{id});
+      next unless length $id;
+      my $st = clean_val($fm{status}) || "todo";
+      my $br = clean_val($fm{branch});
+      if ($st eq "review" && ($br ne "" || $id ne "") && is_merged_fast($br, $id)) {
+        $st = "done";
+      }
+      $br = $tb_local{$id} // $tb_remote{$id} // "" if $br eq "";
+      my $wt = clean_val($fm{worktree});
+      my $dirty = "";
+      if ($wt ne "" && -d encode_utf8("$root/$wt")) {
+        if (!$no_dirty) {
+          my @st_lines = run_git_lines("$root/$wt", "status", "--porcelain");
+          $dirty = scalar(@st_lines);
+        }
+      } else {
+        $wt = "";
+      }
+      my $issue = clean_val($fm{issue});
+      $issue = $iss_disk{$id} // $iss_dev{$id} // "" if $issue eq "";
+      my $pts = $cp_cnt{$id} // 0;
+      my @row = (
+        $id, $st, clean_val($fm{priority}), clean_val($fm{type}), clean_val($fm{title}),
+        $br, $wt, $issue, clean_val($fm{goal_ref}), clean_list($fm{depends_on}),
+        clean_val($fm{started}), clean_val($fm{done}), $pts, $dirty, $rel, clean_list($fm{tags})
+      );
+      print join("\t", @row), "\n";
+    }
+    if ($cf_pid) { close $cf_w; close $cf_r; waitpid($cf_pid, 0); }
+  '
 }
 # GitHub issue link: front matter `issue:` or the mapping file .agent/tasks/.issues (TASK-NNN=<n>, written by sync-gh;
 # kept outside task files so task branches never conflict with it)

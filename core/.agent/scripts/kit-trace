@@ -6,6 +6,7 @@
 # Errors   (E)  an id is referenced but defined nowhere: UC-NN, US-NN, BR-NN, FR-NN, NFR-NN, ADR-NNNN  (= invented facts)
 # Warnings (W)  story without use case / acceptance criteria / negative AC · use case without story · FR without story
 #               · module drift between .agent/rules/project/modules.md and folders on disk · unconfirmed ASSUMPTION: lines
+#               · Flyway/SQL migration tables missing from docs/architecture/data-model.md · cited paths missing on disk · RTM status drift
 # Where ids are defined: docs/ba/**/use-cases/UC-NN-*.md, docs/ba/**/stories/US-NN-*.md, a heading "### US-NN …" or a filled
 # table row "| BR-NN | text |" anywhere under docs/ba/ (a template row with a `<placeholder>` cell or empty cells defines nothing), docs/adr/NNNN-*.md.
 # A human confirms an assumption by rewriting it as `CONFIRMED: <answer> (who, date)`.
@@ -163,6 +164,131 @@ if (-f $mm) {
     closedir $d;
   }
 }
+
+# ---- Flyway / SQL migration tables ↔ docs/architecture/data-model.md ----
+if (-f 'docs/architecture/data-model.md') {
+  my @migs;
+  find({ no_chdir => 1, wanted => sub {
+    if (-d $_ && m{(?:^|/)(?:\.git|node_modules|target|build|vendor|dist)$}) { $File::Find::prune = 1; return }
+    my $n = rel($File::Find::name);
+    push @migs, $n if -f $File::Find::name && $n =~ m{(?:^|/)db/migration/V[^/]*\.sql$};
+  } }, '.');
+  if (@migs) {
+    my $ver_key = sub {
+      my ($p) = @_;
+      my ($v) = $p =~ m{/V([0-9][0-9._]*)__};
+      $v //= ($p =~ m{^V([0-9][0-9._]*)__})[0] // '0';
+      return join('.', map { sprintf('%012d', 0 + $_) } split /[._]+/, $v) . "\t$p";
+    };
+    @migs = sort { $ver_key->($a) cmp $ver_key->($b) } @migs;
+    my %tables;
+    for my $mf (@migs) {
+      my $sql = rd($mf);
+      $sql =~ s{/\*.*?\*/}{ }gs;
+      $sql =~ s{--[^\n]*}{}g;
+      while ($sql =~ /\b(CREATE\s+(?:(?:GLOBAL\s+|LOCAL\s+)?TEMP(?:ORARY)?\s+|UNLOGGED\s+)?TABLE|DROP\s+TABLE)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?\.)?["`\[]?([A-Za-z_][A-Za-z0-9_]*)["`\]]?/gi) {
+        my ($op, $tbl) = (uc($1), $2);
+        if ($op =~ /^DROP/) { delete $tables{lc $tbl}; }
+        else { $tables{lc $tbl} = [$tbl, $mf]; }
+      }
+    }
+    if (%tables) {
+      my $dm = nocomments(rd('docs/architecture/data-model.md'));
+      for my $k (sort keys %tables) {
+        my ($tbl, $mf) = @{$tables{$k}};
+        emit('W', 'docs/architecture/data-model.md', "table '$tbl' created in $mf is missing from docs/architecture/data-model.md")
+          unless $dm =~ /(?<![A-Za-z0-9_])\Q$tbl\E(?![A-Za-z0-9_])/i;
+      }
+    }
+  }
+}
+
+# ---- cited file paths in §3 Touches and docs/modules/*.md ----
+my $EXT_RE = qr{\.(?:java|kt|kts|ts|tsx|js|jsx|mjs|cjs|py|go|rs|php|cs|rb|sql|ya?ml|json|md|mdx|xml|sh|toml|html|css|scss|graphql|proto)$}i;
+my $check_cited_line = sub {
+  my ($file, $ln, $line) = @_;
+  return if $line =~ /(?:\((?:new|mới|tạo mới|deleted|removed|xóa|to be created|planned)\)|→\s*deleted)/i;
+  my %seen_p;
+  for my $tok ($line =~ /`([^`]+)`/g) {
+    (my $p = $tok) =~ s/^\s+|\s+$//g;
+    next unless length $p;
+    next if $p =~ m{^(?:/|https?://|-)} || $p =~ /[\s<>{}*?\$|&;]|(?:\.\.\.|…)/;
+    $p =~ s{^\./}{};
+    $p =~ s{::[^/]+$}{};
+    $p =~ s{:L?\d+(?:-L?\d+)?$}{};
+    next unless $p =~ m{/} && $p =~ $EXT_RE;
+    next if $seen_p{$p}++;
+    emit('W', "$file:$ln", "cited file path '$p' does not exist on disk") unless -e $p;
+  }
+};
+for my $tf (sort map { rel($_) } glob('.agent/tasks/TASK-*.md')) {
+  my ($in_s3, $in_touches, $ln) = (0, 0, 0);
+  for my $l (split /\n/, blank(rd($tf)), -1) {
+    $ln++;
+    if ($l =~ /^## /) { $in_s3 = ($l =~ /^## 3\. Solution/) ? 1 : 0; $in_touches = 0; next; }
+    if ($in_s3 && $l =~ /^### /) { $in_touches = ($l =~ /^### Touches\b/) ? 1 : 0; next; }
+    $check_cited_line->($tf, $ln, $l) if $in_s3 && $in_touches;
+  }
+}
+if (-d 'docs/modules') {
+  for my $mf (md_under('docs/modules')) {
+    next if $mf =~ m{(?:^|/)(?:README|_TEMPLATE)\.md$}i;
+    my $ln = 0;
+    for my $l (split /\n/, blank(rd($mf)), -1) {
+      $ln++;
+      $check_cited_line->($mf, $ln, $l);
+    }
+  }
+}
+
+# ---- docs/ba/RTM.md status consistency against done tasks ----
+if (-f 'docs/ba/RTM.md') {
+  my %task_st;
+  my @all_tasks = (glob('.agent/tasks/TASK-*.md'), glob('.agent/tasks/archive/*/TASK-*.md'));
+  for my $tf (@all_tasks) {
+    next unless -f $tf;
+    my $raw = rd($tf);
+    my ($id) = $raw =~ /^id:[ \t]*(\S+)/m;
+    my ($st) = $raw =~ /^status:[ \t]*(\S+)/m;
+    next unless defined $id && defined $st;
+    $task_st{$id} = lc $st;
+  }
+  if (%task_st) {
+    my @lines = split /\n/, blank(rd('docs/ba/RTM.md')), -1;
+    my ($ti, $si, $in_tbl) = (undef, undef, 0);
+    for (my $i = 0; $i < @lines; $i++) {
+      my $l = $lines[$i];
+      if ($l !~ /^\s*\|/) { ($ti, $si, $in_tbl) = (undef, undef, 0); next; }
+      next if $l =~ /^\s*\|[\s:|-]+\|?\s*$/;
+      my @c = map { s/^\s+|\s+$//gr } split /\|/, $l, -1;
+      if (!$in_tbl) {
+        for my $idx (1 .. $#c) {
+          $ti = $idx if !defined $ti && $c[$idx] =~ /^tasks?\b/i;
+          $si = $idx if !defined $si && $c[$idx] =~ /^status\b/i;
+        }
+        $in_tbl = (defined $ti && defined $si && $ti != $si) ? 1 : 0;
+        next;
+      }
+      my ($tcell, $scell) = ($c[$ti] // '', $c[$si] // '');
+      my @tids = ($tcell =~ /\b(TASK-\d+)\b/g);
+      next unless @tids && length $scell;
+      my @known = grep { exists $task_st{$_} } @tids;
+      next unless @known;
+      my $done_word = ($scell =~ /\b(?:done|verified|released|completed?|passed|shipped|closed)\b|hoàn thành|xong/i) ? 1 : 0;
+      if (scalar(@known) == scalar(@tids) && !grep { $task_st{$_} ne 'done' } @known) {
+        emit('W', 'docs/ba/RTM.md:' . ($i + 1), "RTM status for " . join(', ', @tids) . " is '$scell' but task(s) are already done")
+          unless $done_word;
+      } elsif ($done_word) {
+        for my $tid (@known) {
+          if ($task_st{$tid} eq 'todo' || $task_st{$tid} eq 'abandoned') {
+            emit('W', 'docs/ba/RTM.md:' . ($i + 1), "RTM marks $tid as '$scell' but task status is '$task_st{$tid}'");
+          }
+        }
+      }
+    }
+  }
+}
+
 print "$_\n" for @out;
 PERL
 

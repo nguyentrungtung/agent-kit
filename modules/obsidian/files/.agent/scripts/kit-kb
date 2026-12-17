@@ -56,7 +56,8 @@ note_path() { case "$1" in /*) echo "$1" ;; *) if [ -f "$1" ]; then echo "$PWD/$
 PERL_SCREEN='
 use utf8;
 our @SECRET = (
-  qr/AKIA[0-9A-Z]{16}/, qr/-----BEGIN ([A-Z ]+ )?PRIVATE KEY-----/, qr/gh[pousr]_[A-Za-z0-9]{36,}/, qr/xox[baprs]-[A-Za-z0-9-]{10,}/,
+  qr/AKIA[0-9A-Z]{16}/, qr/-----BEGIN ([A-Z ]+ )?PRIVATE KEY-----/, qr/gh[pousr]_[A-Za-z0-9]{36,}/,
+  qr/gl(?:pat|rt|dt|cbt|ptt|oas|soat|ft|imt|agent)-[A-Za-z0-9_-]{20,}/, qr/xox[baprs]-[A-Za-z0-9-]{10,}/,
   qr/sk-(ant-|proj-)?[A-Za-z0-9_-]{20,}/, qr/AIza[0-9A-Za-z_-]{35}/, qr{(postgres|mysql|mongodb(\+srv)?|redis|amqp)://[^:/ ]+:[^@/ ]{3,}@},
   qr/(?i)(password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret)["\x27]?\s*[:=]\s*["\x27][^"\x27\$\{ ]{8,}["\x27]/,
 );
@@ -129,21 +130,60 @@ cmd_search() {
   [ -n "${terms// /}" ] || die "usage: kit-kb search <tags|words> [--limit N] [--paths]"
   need_vault
   VAULT="$VAULT" KNOW="$KNOW" perl -CSA -e "$PERL_FM"'
-    use strict; use warnings; no warnings "utf8";
+    use strict; use warnings; no warnings "utf8"; use Unicode::Normalize qw(NFD);
     my ($limit, $paths, $q) = @ARGV; my $v = $V;
-    my @t = grep { length } map { lc s/^#|\\//gr } split /[\s,|\[\]"\x27]+/, $q;
+    sub fold_text {
+      my $s = shift // "";
+      $s =~ tr/\x{0111}\x{0110}/dD/;
+      $s = NFD($s);
+      $s =~ s/\p{Mn}//g;
+      return lc $s;
+    }
+    my @ALIAS_GROUPS = (
+      [qw(spring spring-boot java-maven java)],
+      [qw(auth authentication authorization security)],
+      [qw(postgres postgresql pg)],
+      [qw(typescript ts)],
+      [qw(k8s kubernetes)],
+      [qw(docker compose)],
+    );
+    my %alias_map;
+    for my $grp (@ALIAS_GROUPS) {
+      for my $a (@$grp) {
+        push @{$alias_map{$a}}, grep { $_ ne $a } @$grp;
+      }
+    }
+    my @direct = grep { length } map { fold_text(s/^#|\\//gr) } split /[\s,|\[\]"\x27]+/, $q;
+    my %dir_set = map { $_ => 1 } @direct;
+    my (%alias_seen, @aliases);
+    for my $t (@direct) {
+      for my $al (@{$alias_map{$t} // []}) {
+        next if $dir_set{$al} || $alias_seen{$al}++;
+        push @aliases, $al;
+      }
+    }
     my @hits;
     for my $p (notes_under("$v/$K")) {
       my ($f, $body) = fm(read_note($p)); next unless defined $body;
-      my @tags = map { lc s/^#//r } list_of($f->{tags});
-      my $title = $f->{title} // ($p =~ s{.*/|\.md$}{}gr); my $name = lc(($p =~ s{.*/}{}r) . " " . $title);
+      my @raw_tags = map { lc s/^#//r } list_of($f->{tags});
+      my @tags = map { fold_text($_) } @raw_tags;
+      my $title = $f->{title} // ($p =~ s{.*/|\.md$}{}gr);
+      my $name = fold_text(($p =~ s{.*/}{}r) . " " . $title);
+      my $fbody = fold_text($body);
       my $score = 0;
-      for my $t (@t) { my $hit = 0;
+      for my $t (@direct) {
+        my $hit = 0;
         if (grep { $_ eq $t } @tags) { $score += 3; $hit = 1 } elsif (grep { index($_, $t) >= 0 } @tags) { $score += 2; $hit = 1 }
-        if (index($name, $t) >= 0) { $score += 2; $hit = 1 } elsif (!$hit && index(lc $body, $t) >= 0) { $score += 1 } }
+        if (index($name, $t) >= 0) { $score += 2; $hit = 1 } elsif (!$hit && index($fbody, $t) >= 0) { $score += 1 }
+      }
+      for my $a (@aliases) {
+        my $hit = 0;
+        if (grep { $_ eq $a } @tags) { $score += 2; $hit = 1 } elsif (grep { index($_, $a) >= 0 } @tags) { $score += 1; $hit = 1 }
+        if (!$hit && index($name, $a) >= 0) { $score += 1 }
+      }
       next unless $score;
       my $ver = $f->{last_verified} // $f->{updated} // $f->{created} // "";
-      push @hits, [$score, $ver, $p, $title, join(", ", @tags)];
+      push @hits, [$score, $ver, $p, $title, join(", ", @raw_tags)];
     }
     @hits = sort { $b->[0] <=> $a->[0] || $b->[1] cmp $a->[1] || $a->[2] cmp $b->[2] } @hits;
     splice @hits, $limit if @hits > $limit;
@@ -156,23 +196,95 @@ cmd_search() {
 
 # ------------------------------------------------------------------------------------------------ harvest
 # harvest_repo <repo> emit|mark|dry: print an inbox section (## repo + items) for lessons / accepted ADRs not seen yet.
+#   Reads from origin/<develop_branch> when available (so stale local checkouts/worktrees still harvest merged lessons & ADRs),
+#   falling back to the working tree. Hashes ADR content and extracts a 1-line Decision summary.
 #   emit: their keys go to <seen>.pending — cmd_harvest adds them to <seen> only once the inbox is written (nothing lost)
 #   mark: their keys go straight to <seen> (register --from-now) · dry: nothing is recorded
 seen_file() { printf '%s/%s.seen' "$STATE_DIR" "$(repo_key "$1")"; }
 harvest_repo() {
-  local r="$1" mode="${2:-emit}" name sha seen
-  name="$(basename "$r")"; sha="$(git -C "$r" rev-parse --short HEAD 2>/dev/null || echo nogit)"
+  local r="$1" mode="${2:-emit}" name dev_br src_ref="" sha seen
+  name="$(basename "$r")"
+  dev_br=""
+  if [ -f "$r/.agent/project.yaml" ]; then
+    dev_br="$(sed -n 's/^develop_branch:[[:space:]]*//p' "$r/.agent/project.yaml" | head -n1 | sed -E 's/(^|[[:space:]]+)#.*$//; s/[[:space:]]+$//')"
+  fi
+  dev_br="${dev_br:-develop}"
+  if git -C "$r" rev-parse -q --verify "refs/remotes/origin/$dev_br^{commit}" >/dev/null 2>&1; then
+    src_ref="origin/$dev_br"
+    sha="$(git -C "$r" rev-parse --short "$src_ref" 2>/dev/null || echo nogit)"
+  else
+    sha="$(git -C "$r" rev-parse --short HEAD 2>/dev/null || echo nogit)"
+  fi
   mkdir -p "$STATE_DIR"; seen="$(seen_file "$r")"; touch "$seen"; rm -f "$seen.pending"
   perl -CSA -e "$PERL_SCREEN$PERL_FM"'
     use strict; use warnings; no warnings "utf8"; use Digest::SHA qw(sha256_hex); use File::Glob qw(bsd_glob);
-    my ($r, $name, $sha, $seen, $redact, $mode, $hhmm) = @ARGV; load_redact($redact);
+    my ($r, $name, $sha, $seen, $redact, $mode, $hhmm, $src_ref) = @ARGV; load_redact($redact);
     $name = mask($name);                                           # a repo can be named after its client
     my %seen; if (open my $h, "<", $seen) { while (<$h>) { chomp; $seen{$_} = 1 } close $h }
     my (@out, @new);
     my $id = sub { sha256_hex(encode_utf8($_[0])) };
-    my $L = "$r/.agent/memory/LESSONS.md";
-    if (-f B($L)) {
-      my $s = read_note($L) // die "cannot read $L: $!\n";
+
+    sub git_show_text {
+      my ($repo, $spec) = @_;
+      my $pid = open my $fh, "-|";
+      return undef unless defined $pid;
+      if ($pid == 0) {
+        open STDERR, ">", "/dev/null";
+        exec("git", "-C", B($repo), "show", B($spec)) or exit 127;
+      }
+      binmode($fh, ":raw");
+      local $/; my $raw = <$fh>;
+      close $fh;
+      return ($? == 0 && defined $raw) ? decode_utf8($raw) : undef;
+    }
+    sub git_ls_adr {
+      my ($repo, $ref) = @_;
+      my $pid = open my $fh, "-|";
+      return () unless defined $pid;
+      if ($pid == 0) {
+        open STDERR, ">", "/dev/null";
+        exec("git", "-C", B($repo), "-c", "core.quotePath=false", "ls-tree", "--name-only", B($ref), "docs/adr/") or exit 127;
+      }
+      binmode($fh, ":raw");
+      my @files;
+      while (my $l = <$fh>) {
+        chomp $l; $l = decode_utf8($l);
+        push @files, $l if $l =~ m{^docs/adr/[0-9][^/]*\.md$};
+      }
+      close $fh;
+      return ($? == 0) ? sort(@files) : ();
+    }
+    sub extract_decision {
+      my ($body) = @_;
+      return "" unless defined $body;
+      my $b = $body;
+      $b =~ s/\r\n?/\n/g;
+      $b =~ s/<!--.*?-->//gs;
+      if ($b =~ /^##\s+(?:Decision|Quyết định)[^\n]*\n(.*?)(?=^##\s|\z)/ims) {
+        my $sec = $1;
+        for my $line (split /\n/, $sec) {
+          $line =~ s/^\s*[-*>#]+\s*//;
+          $line =~ s/\s+/ /g;
+          $line =~ s/^\s+|\s+$//g;
+          next unless length $line;
+          return length($line) > 160 ? substr($line, 0, 157) . "..." : $line;
+        }
+      }
+      return "";
+    }
+
+    my $lessons_txt;
+    if (defined $src_ref && length $src_ref) {
+      $lessons_txt = git_show_text($r, "$src_ref:.agent/memory/LESSONS.md");
+    }
+    if (!defined $lessons_txt) {
+      my $L = "$r/.agent/memory/LESSONS.md";
+      if (-f B($L)) {
+        $lessons_txt = read_note($L) // die "cannot read $L: $!\n";
+      }
+    }
+    if (defined $lessons_txt) {
+      my $s = $lessons_txt;
       $s =~ s/<!--.*?-->/"\n" x (() = $& =~ m{\n}g)/gse;     # drop comments, keep line numbers
       my $n = 0;
       for my $l (split /\n/, $s) { $n++; $l =~ s/\r$//; next unless $l =~ /^- \S/;
@@ -181,19 +293,46 @@ harvest_repo() {
         if (has_secret($l)) { push @out, "- [ ] \x{26a0} withheld: possible secret — read it in the repo · $src" }
         else { push @out, "- [ ] " . mask(substr($l, 2)) . " · $src" } }
     }
-    for my $a (sort map { decode_utf8($_) } bsd_glob(B("$r/docs/adr/") . "[0-9]*.md")) {
-      next if $a =~ m{/0000-};
-      my ($f) = fm(read_note($a) // next); my $st = lc($f->{status} // ""); next unless $st =~ /^accepted/;
-      my $b = $a =~ s{.*/}{}r; my $k = $id->("adr\t$b"); next if $seen{$k}; push @new, $k; $b = mask($b);
-      my $t = $f->{title} // $b; my $aid = $f->{id} // ($b =~ /^(\d+)/ ? "ADR-$1" : "ADR");
+
+    my @adr_items;   # [basename, content]
+    if (defined $src_ref && length $src_ref) {
+      for my $rel (git_ls_adr($r, $src_ref)) {
+        next if $rel =~ m{/0000-};
+        my $txt = git_show_text($r, "$src_ref:$rel");
+        next unless defined $txt;
+        (my $b = $rel) =~ s{.*/}{};
+        push @adr_items, [$b, $txt];
+      }
+    }
+    if (!@adr_items) {
+      for my $a (sort map { decode_utf8($_) } bsd_glob(B("$r/docs/adr/") . "[0-9]*.md")) {
+        next if $a =~ m{/0000-};
+        my $txt = read_note($a) // next;
+        (my $b = $a) =~ s{.*/}{};
+        push @adr_items, [$b, $txt];
+      }
+    }
+    for my $item (@adr_items) {
+      my ($b, $raw_adr) = @$item;
+      my ($f, $body) = fm($raw_adr); my $st = lc($f->{status} // ""); next unless $st =~ /^accepted/;
+      (my $norm_adr = $raw_adr) =~ s/\r\n?/\n/g;
+      my $k = $id->("adr\t$b\t" . sha256_hex(encode_utf8($norm_adr)));
+      next if $seen{$k}; push @new, $k;
+      my $mb = mask($b);
+      my $t = $f->{title} // $mb; my $aid = $f->{id} // ($b =~ /^(\d+)/ ? "ADR-$1" : "ADR");
       my $txt = "$aid: $t"; $txt = has_secret($txt) ? "$aid: \x{26a0} title withheld (possible secret)" : mask($txt);
-      push @out, "- [ ] $txt · accepted ADR · `$name\@$sha:docs/adr/$b`";
+      my $dec = extract_decision($body);
+      if (length $dec) {
+        $dec = has_secret($dec) ? "\x{26a0} decision withheld (possible secret)" : mask($dec);
+        $txt .= " — $dec";
+      }
+      push @out, "- [ ] $txt · accepted ADR · `$name\@$sha:docs/adr/$mb`";
     }
     print "\n## $name \x{2014} $hhmm\n\n", map({ "$_\n" } @out) if @out;
     if ($mode ne "dry" && @new) {
       my $to = $mode eq "mark" ? ">>" : ">"; my $file = $mode eq "mark" ? $seen : "$seen.pending";
       open my $h, $to, B($file) or die "cannot write $file: $!\n"; print $h "$_\n" for @new; close $h }
-  ' "$r" "$name" "$sha" "$seen" "$REDACT" "$mode" "$(date +%H:%M)"
+  ' "$r" "$name" "$sha" "$seen" "$REDACT" "$mode" "$(date +%H:%M)" "$src_ref"
 }
 
 take_lock() { # one harvest at a time; a lock left by a run that died (power loss, kill -9) is taken over
@@ -472,6 +611,9 @@ cmd_status() {
   notes="$(VAULT="$VAULT" KNOW="$KNOW" perl -e "$PERL_FM"' print scalar(() = notes_under("$V/$K"))')"
   stale="$(lint_or_stale stale 180 | grep -c . || true)"
   echo "inbox: ${open:-0} item(s) to distill (/kit-kb) · knowledge: $notes note(s), $stale not verified for 180 days"
+  if [ "${open:-0}" -ge 10 ]; then
+    warn "inbox has $open unprocessed item(s) (≥ 10) — distill them with the kit-kb playbook (/kit-kb)"
+  fi
   echo "schedule: $(cmd_schedule status || true)"
   echo "redact: $(cmd_redact_check 2>&1 || true)"
 }
