@@ -1,0 +1,55 @@
+{
+  "context": {
+    "fileName": ["AGENTS.md", "GEMINI.md"]
+  },
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "run_shell_command",
+        "hooks": [
+          {
+            "name": "agent-kit-guard-bash",
+            "type": "command",
+            "command": "\"$GEMINI_PROJECT_DIR\"/.agent/hooks/harness-adapter.sh --harness gemini --event PreToolUse",
+            "description": "agent-kit shell guardrails (protected branches, secrets, dangerous commands)"
+          }
+        ]
+      },
+      {
+        "matcher": "read_file|read_many_files|write_file|replace|grep_search|glob|list_directory",
+        "hooks": [
+          {
+            "name": "agent-kit-guard-files",
+            "type": "command",
+            "command": "\"$GEMINI_PROJECT_DIR\"/.agent/hooks/harness-adapter.sh --harness gemini --event PreToolUse",
+            "description": "agent-kit file guardrails (secrets, read-only guardrails, human decisions, plan gate)"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "name": "agent-kit-guard-mcp",
+            "type": "command",
+            "command": "\"$GEMINI_PROJECT_DIR\"/.agent/hooks/harness-adapter.sh --harness gemini --event PreToolUse",
+            "description": "agent-kit MCP guardrails (read-only enforcement, secrets, local DB only)"
+          }
+        ]
+      }
+    ],
+    "AfterTool": [
+      {
+        "matcher": "write_file|replace",
+        "hooks": [
+          {
+            "name": "agent-kit-post-edit",
+            "type": "command",
+            "command": "\"$GEMINI_PROJECT_DIR\"/.agent/hooks/harness-adapter.sh --harness gemini --event PostToolUse",
+            "description": "agent-kit per-file lint/format check after edits"
+          }
+        ]
+      }
+    ]
+  }
+}

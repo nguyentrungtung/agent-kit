@@ -76,8 +76,12 @@
       "Read(./secrets/**)",
       "Edit(./.agent/hooks/**)",
       "Edit(./.agent/githooks/**)",
+      "Edit(./.agent/scripts/**)",
       "Edit(./.githooks/**)",
-      "Edit(./.claude/settings.json)"
+      "Edit(./.claude/settings.json)",
+      "Edit(./.agents/hooks.json)",
+      "Edit(./.codex/hooks.json)",
+      "Edit(./.gemini/settings.json)"
     ]
   },
   "hooks": {
@@ -107,6 +111,15 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/.agent/hooks/guard-files.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.agent/hooks/guard-mcp.sh"
           }
         ]
       }

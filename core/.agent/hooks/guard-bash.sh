@@ -69,6 +69,7 @@ is_trusted_kit_cmd() {
     my $norm = $c; $norm =~ s/\\//g; $norm =~ s/\$[\x27\x22]|[\x27\x22]//g;
     exit 1 if $first =~ m{/kit-run$} && $norm =~ /\b(up|down|restart|ops)\b/;
     exit 1 if $first =~ m{/kit-adr$} && $c !~ m{^\s*(?:\./|\S+/)?kit-adr(?:\s+(?:list(?:\s+--json)?|-h|--help|help))?\s*$};
+    exit 1 if $first =~ m{/kit-kb$} && $norm =~ /\bpromote\b/;
     if ($dir ne ".agent/scripts") {
       my $pdir = realpath($ENV{PDIR}) // $ENV{PDIR};
       my $target = ($dir =~ m{^/}) ? $dir : "$pdir/$dir";
@@ -114,10 +115,26 @@ if C="$c" perl -e '
 '; then
   ask "approving a task plan (kit-task plan-ok) — Allow = YOU approve the plan, after reading §1–§4 of the task file. Deny if you have not said yes to it: $cmd"
 fi
+# promoting to the personal Obsidian vault requires human approval (kit-kb promote)
+if C="$c_cmd" CODE="$c_code" perl -e '
+  my $q = $ENV{C};
+  exit 0 if $ENV{CODE} =~ /[\x27\x22]\s*(?:\S*\/)?kit-kb\b[^\n]*\bpromote\b|\bkit-kb\s+promote\b/;
+  $q =~ s/\\//g;
+  $q =~ s/\$[\x27\x22]|[\x27\x22]//g;
+  $q =~ s/&?\d*>>?\s*(?:&\d+|&-|\/dev\/null\b)//g;
+  for my $seg (split /[;&|\n()\x60]+/, $q) {
+    next unless $seg =~ /\bkit-kb\b/;
+    next if $seg =~ /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:cat|less|more|head|tail|ls|grep|egrep|rg|wc|file|stat|diff|bat|echo|printf|sed\s+-n)\b/;
+    exit 0 if $seg =~ /(?:^|[\s\/])kit-kb\s+promote(?:\s|$)/;
+  }
+  exit 1;
+'; then
+  ask "promoting a note to the personal knowledge vault (kit-kb promote) — write to the vault only with the human'\''s OK: $cmd"
+fi
 is_trusted_kit_cmd && exit 0
 
-# Unquoted view of $c (character-level state machine so \" / \'\'' outside quotes never mask shell ops)
-unquoted_c="$(C="$c" perl -e '
+# Unquoted view of $c_cmd (character-level state machine so \" / \'\'' outside quotes never mask shell ops; heredoc data excluded)
+unquoted_c="$(C="$c_cmd" perl -e '
   my $s = $ENV{C};
   my ($u, $q, $len) = ("", "", length($s));
   for (my $i = 0; $i < $len; $i++) {
@@ -138,11 +155,11 @@ unquoted_c="$(C="$c" perl -e '
 ')"
 
 has_guard_redir() {
-  C="$c" perl -e '
+  C="$c_cmd" perl -e '
     my $s = $ENV{C};
     my ($q, $len) = ("", length($s));
     my ($cur, $has, $expect) = ("", 0, 0);
-    my $guard = qr{(?i)(\.agent/hooks|\.agent/githooks|\.githooks|\.claude/settings[^ ]*\.json)};
+    my $guard = qr{(?i)(\.agent/hooks|\.agent/githooks|\.agent/scripts|\.githooks|\.claude/settings[^ ]*\.json|\.agents/hooks\.json|\.codex/hooks\.json|\.gemini/settings\.json)};
     my $norm = sub {
       my $w = shift;
       1 while $w =~ s{/(?:\./)+}{/}g;
@@ -188,20 +205,63 @@ has_guard_redir() {
 }
 
 # 1) Never bypass hooks / guardrails
-re '--no-verify\b' "$c" && deny "--no-verify bypasses quality/secret hooks" "fix the reported problem, then commit normally"
-re 'core\.hooksPath' "$c" && deny "changing core.hooksPath disables git hooks"
-re '\b(HUSKY|KIT_SKIP[A-Z_]*|KIT_ALLOW[A-Z_]*|KIT_RELEASE_PREP|SKIP)=' "$c" && deny "skipping hooks via env vars is not allowed"
-guard='(?i)(\.agent/hooks|\.agent/githooks|\.githooks|\.claude/settings[^ ]*\.json)'
-if re "$guard" "$c" && { re '\b(rm|mv|cp|chmod|truncate|ln|tee|install)\b|\bsed\s+(-\S+\s+)*-i' "$unquoted_c" || has_guard_redir; }; then
+re '--no-verify\b' "$c_cmd" && deny "--no-verify bypasses quality/secret hooks" "fix the reported problem, then commit normally"
+re 'core\.hooksPath' "$c_cmd" && deny "changing core.hooksPath disables git hooks"
+re '\b(HUSKY|KIT_SKIP[A-Z_]*|KIT_ALLOW[A-Z_]*|KIT_RELEASE_PREP|SKIP)=' "$c_cmd" && deny "skipping hooks via env vars is not allowed"
+has_guard_mut() {
+  C="$c_cmd" CODE="$c_code" perl -e '
+    my $guard = qr{(?i)(\.agent/hooks|\.agent/githooks|\.agent/scripts|\.githooks|\.claude/settings[^ \x27"\n]*\.json|\.agents/hooks\.json|\.codex/hooks\.json|\.gemini/settings\.json)};
+    my $mut = qr{(?:^|[\s;&|()])(?:rm|mv|cp|chmod|truncate|ln|tee|install|sponge|dd|shred|unlink)\b|(?:^|[\s;&|()])g?(?:sed|perl)\s+(?:-\S+\s+)*(?:-[A-Za-z]*i|--in-place\b)|(?:^|[\s;&|()])[gm]?awk\s+(?:-\S+\s+)*-i\s*inplace\b};
+    if ($ENV{CODE} =~ $guard && $ENV{CODE} =~ /\b(open|write|unlink|remove|rename|chmod|rmtree|replace|write_text|write_bytes|copy|move|Path)\b/i) {
+      exit 0;
+    }
+    my $s = $ENV{C};
+    my ($seg, $q, $n) = ("", "", length($s));
+    my @segs;
+    for (my $i = 0; $i < $n; $i++) {
+      my $ch = substr($s, $i, 1);
+      if ($q eq "") {
+        if ($ch eq "\\") { $seg .= substr($s, $i, 2); $i++ if $i + 1 < $n; next }
+        if ($ch eq "\x27" || $ch eq "\"") { $q = $ch; $seg .= $ch; next }
+        if ($ch =~ /[;|&()\n]/) { push @segs, $seg if $seg =~ /\S/; $seg = ""; next }
+        $seg .= $ch; next;
+      }
+      $seg .= $ch;
+      if ($q eq "\"" && $ch eq "\\") { $seg .= substr($s, ++$i, 1) if $i + 1 < $n; next }
+      $q = "" if $ch eq $q;
+    }
+    push @segs, $seg if $seg =~ /\S/;
+    for my $g (@segs) {
+      next unless $g =~ $guard;
+      if ($g =~ $mut) {
+        # allow running .agent/scripts/kit-* when it is merely argv[0], not a target of a mutator
+        my @w = ($g =~ /(\S+)/g);
+        shift @w while @w && $w[0] =~ /^(?:[A-Za-z_][A-Za-z0-9_]*=.*|env|command|exec|nohup|time)$/;
+        next if @w && $w[0] =~ m{(?:^|/)\.agent/scripts/kit-[a-z-]+$};
+        exit 0;
+      }
+    }
+    exit 1;
+  '
+}
+if has_guard_redir || has_guard_mut; then
   deny "guardrail files can only be changed by a human"
 fi
 
-# 2) Protected branches: no push, no force, no history rewrite (wrapper/subshell/global-flag aware git parser)
-git_info="$(CMD="$cmd" perl -e '
+# 2) Protected branches: no push, no force, no history rewrite (wrapper/subshell/cd/global-flag aware git parser; heredoc data excluded)
+git_info="$(CMD="$c_cmd" perl -e '
   my %needs_arg = map { $_ => 1 } qw(-c -C --git-dir --work-tree --namespace --super-prefix --config-env --exec-path);
+  sub join_dir {
+    my ($base, $add) = @_;
+    return $base if !defined $add || $add eq "";
+    return $add if $add =~ m{^/} || !defined $base || $base eq "";
+    return "$base/$add";
+  }
   sub scan_shell {
-    my ($s, $depth) = @_;
+    my ($s, $depth, $init_dir) = @_;
     return if $depth > 5;
+    my $cur_dir = $init_dir // "";
+    my @dir_stack;
     my (@cmds, $cur, $q) = ();
     $cur = ""; $q = "";
     my $len = length($s);
@@ -229,7 +289,7 @@ git_info="$(CMD="$cmd" perl -e '
             }
             $j++;
           }
-          scan_shell($sub, $depth + 1) if $sub =~ /\S/;
+          push @cmds, ["SUB", $sub] if $sub =~ /\S/;
           $cur .= " __SUB__ ";
           $i = $j;
           next;
@@ -242,7 +302,7 @@ git_info="$(CMD="$cmd" perl -e '
             last if $c2 eq "`";
             $sub .= $c2; $j++;
           }
-          scan_shell($sub, $depth + 1) if $sub =~ /\S/;
+          push @cmds, ["SUB", $sub] if $sub =~ /\S/;
           $cur .= " __SUB__ ";
           $i = $j;
           next;
@@ -252,7 +312,9 @@ git_info="$(CMD="$cmd" perl -e '
         if (substr($s, $i, 2) eq "\$'\''") { $q = "\$'\''"; $cur .= "\$'\''"; $i++; }
         elsif ($ch eq "'\''" || $ch eq "\"") { $q = $ch; $cur .= $ch; }
         elsif ($ch eq "\\") { $cur .= substr($s, $i, 2); $i++ if $i + 1 < $len; }
-        elsif ($ch =~ /[\r\n;|&()]/) { push @cmds, $cur if $cur =~ /\S/; $cur = ""; }
+        elsif ($ch eq "(") { push @cmds, ["CMD", $cur] if $cur =~ /\S/; $cur = ""; push @cmds, ["LP"]; }
+        elsif ($ch eq ")") { push @cmds, ["CMD", $cur] if $cur =~ /\S/; $cur = ""; push @cmds, ["RP"]; }
+        elsif ($ch =~ /[\r\n;|&]/) { push @cmds, ["CMD", $cur] if $cur =~ /\S/; $cur = ""; }
         elsif ($ch eq "#" && ($cur eq "" || $cur =~ /\s$/)) { $i++ while $i + 1 < $len && substr($s, $i + 1, 1) ne "\n"; }
         else { $cur .= $ch; }
       } elsif ($q eq "'\''") {
@@ -263,9 +325,14 @@ git_info="$(CMD="$cmd" perl -e '
         elsif ($ch eq ($q eq "\"" ? "\"" : "'\''")) { $q = ""; }
       }
     }
-    push @cmds, $cur if $cur =~ /\S/;
+    push @cmds, ["CMD", $cur] if $cur =~ /\S/;
 
-    LINE: for my $line (@cmds) {
+    LINE: for my $item (@cmds) {
+      my $kind = $item->[0];
+      if ($kind eq "LP") { push @dir_stack, $cur_dir; next LINE; }
+      if ($kind eq "RP") { $cur_dir = pop(@dir_stack) // "" if @dir_stack; next LINE; }
+      if ($kind eq "SUB") { scan_shell($item->[1], $depth + 1, $cur_dir); next LINE; }
+      my $line = $item->[1];
       my (@toks, $t, $in, $tq) = ();
       $t = ""; $in = 0; $tq = "";
       my $llen = length($line);
@@ -294,18 +361,27 @@ git_info="$(CMD="$cmd" perl -e '
           $env_git_dir = $2 if $1 eq "GIT_DIR";
           shift @toks; next;
         }
+        if ($toks[0] eq "cd" || $toks[0] eq "pushd") {
+          shift @toks;
+          while (@toks && $toks[0] =~ /^-[A-Za-z]+$/) { shift @toks; }
+          shift @toks if @toks && $toks[0] eq "--";
+          if (@toks && $toks[0] ne "" && $toks[0] ne "-" && $toks[0] !~ /^[~\$]/) {
+            $cur_dir = join_dir($cur_dir, $toks[0]);
+          }
+          next LINE;
+        }
         if ($toks[0] =~ m{^(?:.*/)?env$}) {
           shift @toks;
           while (@toks) {
             if ($toks[0] eq "--") { shift @toks; last; }
             if ($toks[0] eq "-C" && @toks > 1) {
               shift @toks; my $d = shift @toks;
-              $wrap_dir = ($d =~ m{^/} || $wrap_dir eq "") ? $d : "$wrap_dir/$d";
+              $wrap_dir = join_dir($wrap_dir, $d);
               next;
             }
             if ($toks[0] =~ /^--chdir=(.+)$/) {
               my $d = $1; shift @toks;
-              $wrap_dir = ($d =~ m{^/} || $wrap_dir eq "") ? $d : "$wrap_dir/$d";
+              $wrap_dir = join_dir($wrap_dir, $d);
               next;
             }
             if ($toks[0] eq "-u" && @toks > 1) { splice @toks, 0, 2; next; }
@@ -357,14 +433,14 @@ git_info="$(CMD="$cmd" perl -e '
         }
         if ($toks[0] eq "eval") {
           shift @toks;
-          scan_shell(join(" ", @toks), $depth + 1) if @toks;
+          scan_shell(join(" ", @toks), $depth + 1, $cur_dir) if @toks;
           next LINE;
         }
         if ($toks[0] =~ m{^(?:.*/)?(?:ba|z|da|k|a)?sh$}) {
           shift @toks;
           while (@toks) {
             my $f = shift @toks;
-            if ($f =~ /^-[A-Za-z]*c$/ && @toks) { scan_shell($toks[0], $depth + 1); next LINE; }
+            if ($f =~ /^-[A-Za-z]*c$/ && @toks) { scan_shell($toks[0], $depth + 1, $cur_dir); next LINE; }
             last unless $f =~ /^-/;
           }
           next LINE;
@@ -373,7 +449,7 @@ git_info="$(CMD="$cmd" perl -e '
       }
       next unless @toks && ($toks[0] eq "git" || $toks[0] =~ m{/git$});
       shift @toks;
-      my $gdir = $wrap_dir;
+      my $gdir = join_dir($cur_dir, $wrap_dir);
       my $git_dir = $env_git_dir;
       while (@toks && $toks[0] =~ /^-/) {
         my $fl = shift @toks;
@@ -385,7 +461,7 @@ git_info="$(CMD="$cmd" perl -e '
         elsif ($fl =~ /^--git-dir=(.+)$/) { $git_dir = $1; }
         elsif ($needs_arg{$fl} && @toks) { shift @toks; }
         if ($add_c ne "") {
-          $gdir = ($add_c =~ m{^/} || $gdir eq "") ? $add_c : "$gdir/$add_c";
+          $gdir = join_dir($gdir, $add_c);
         }
       }
       next unless @toks;
@@ -393,7 +469,7 @@ git_info="$(CMD="$cmd" perl -e '
       print "$sub\x1f$gdir\x1f$git_dir\x1f" . join(" ", @toks) . "\n";
     }
   }
-  scan_shell($ENV{CMD}, 0);
+  scan_shell($ENV{CMD}, 0, "");
 ')"
 
 while IFS=$'\x1f' read -r gsub gdir gitdir gargs; do
@@ -432,32 +508,119 @@ done <<< "$git_info"
 # 3) Secrets: never read, print, copy or stage env/key files
 envfile='(^|[\s/"'"'"'=])\.env(\.(?!([A-Za-z0-9_-]+\.)?(example|sample|template|dist)(?=$|[\s"'"'"';|&)]))[A-Za-z0-9_.-]+)?(?=$|[\s"'"'"';|&)])'
 keyfile='\.(pem|key|p12|pfx|jks|keystore)\b|\bid_(rsa|ed25519|ecdsa|dsa)\b|\.aws/credentials|\.ssh/|\.kube/config|\.npmrc|\.pypirc|\.netrc|\.docker/config\.json'
+# Filter out non-file prose in quoted commit/tag messages (-m "...") and pure echo/printf literals (without redirects/pipes to shells),
+# while keeping actual file arguments (cat ".env", cp ".env" x, python open(".env")) and env-var prints ($SECRET) strictly blocked.
+c_sec="$(C="$c_cmd" perl -e '
+  my $s = $ENV{C};
+  # split on unquoted command separators so each segment is evaluated on its own
+  my ($seg, $q, $n) = ("", "", length($s));
+  my @segs;
+  for (my $i = 0; $i < $n; $i++) {
+    my $ch = substr($s, $i, 1);
+    if ($q eq "") {
+      if ($ch eq "\\") { $seg .= substr($s, $i, 2); $i++ if $i + 1 < $n; next }
+      if ($ch eq "\x27" || $ch eq "\"") { $q = $ch; $seg .= $ch; next }
+      if ($ch =~ /[;&|\n()]/) { push @segs, $seg; $seg = ""; next }
+      $seg .= $ch; next;
+    }
+    $seg .= $ch;
+    if ($q eq "\"" && $ch eq "\\") { $seg .= substr($s, ++$i, 1) if $i + 1 < $n; next }
+    $q = "" if $ch eq $q;
+  }
+  push @segs, $seg;
+  my @out;
+  for my $g (@segs) {
+    my $t = $g;
+    if ($t =~ /^\s*(?:git(?:\s+-\S+(?:\s+\S+)?)*\s+(?:commit|tag))\b/) {
+      $t =~ s/(?:^|\s)(?:-m|--message)(?:=|\s+)(?:"(?:[^"\\]|\\.)*"|\x27[^\x27]*\x27)/ /g;
+    } elsif ($t =~ /^\s*(?:echo|printf)\b/ && $t !~ /[<>`]/ && $t !~ /\$\(/) {
+      $t =~ s/\x27[^\x27]*\x27/ /g;
+      $t =~ s/"(?:[^"\\]|\\.)*"/ /g;
+    }
+    push @out, $t;
+  }
+  print join(" ; ", @out);
+')"
 # an interpreter body (python3 - <<'EOF') gets the same file rules as a command: open(".env"), os.system("cat .env | head")
-if re "$envfile" "$c_cmd" || re "$keyfile" "$c_cmd" || re "$envfile" "$c_code" || re "$keyfile" "$c_code"; then
-  re '\bgit\s+(rm\s+--cached|check-ignore)\b' "$c" || \
+if re "$envfile" "$c_sec" || re "$keyfile" "$c_sec" || re "$envfile" "$c_code" || re "$keyfile" "$c_code"; then
+  re '\bgit\s+(rm\s+--cached|check-ignore)\b' "$c_cmd" || \
   deny "commands touching secret files (.env, keys, credentials) are blocked" "reference variable NAMES from .env.example; ask the human to set values"
 fi
-re '^\s*(printenv|env|set|export\s+-p|declare\s+-x)\s*($|[|;&>])' "$c" && deny "dumping environment variables can leak secrets"
-re '(?i)echo\s+.*\$\{?[A-Z_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE)' "$c" && deny "printing secret env vars is not allowed"
-re '\bgit\s+add\s+(-\S*f\b|--force)' "$c" && deny "git add --force can stage ignored secret files"
+re '^\s*(printenv|env|set|export\s+-p|declare\s+-x)\s*($|[|;&>])' "$c_cmd" && deny "dumping environment variables can leak secrets"
+re '(?i)echo\s+.*\$\{?[A-Z_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE)' "$c_cmd" && deny "printing secret env vars is not allowed"
+re '\bgit\s+add\s+(-\S*f\b|--force)' "$c_cmd" && deny "git add --force can stage ignored secret files"
 
-# 4) Dangerous shell
-re '\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b' "$c" && deny "piping downloads into a shell is not allowed"
-re '\brm\s+(-\S*\s+)*-\S*[rR]\S*\s+(-\S+\s+)*("|'"'"')?(/|~|\$HOME|\.|\.\.|\*|\.git|\.agent)("|'"'"')?(\s|/?$|/\*)' "$c" \
+# 4) Dangerous shell (evaluated on $c_cmd — heredoc data stripped; sudo checked in command position, not quoted echo/commit prose)
+re '\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b' "$c_cmd" && deny "piping downloads into a shell is not allowed"
+re '\brm\s+(-\S*\s+)*-\S*[rR]\S*\s+(-\S+\s+)*("|'"'"')?(/|~|\$HOME|\.|\.\.|\*|\.git|\.agent)("|'"'"')?(\s|/?$|/\*)' "$c_cmd" \
   && deny "recursive delete of a critical path" "delete specific files/dirs by name"
-# in an interpreter body: sudo as a command — a list item ['sudo', …], the start of a string or after a shell operator, or
-# followed by an option / a command name ("sudo -u x", "sudo rm") — not the word in prose ("không dùng sudo;")
-{ re '\bsudo\b' "$c_cmd" || re '(?:^|[\s\x27"\x60;&|(\[,])sudo(?:[\x27"\x60]|\s+[-A-Za-z0-9_./$])' "$c_code"; } && deny "sudo is not allowed for the agent"
-re '\bchmod\s+(-R\s+)?777\b' "$c" && deny "chmod 777 is insecure"
+# sudo as a command: command position in $c_cmd (also inside $(...) / `...` / bash -c) or in $c_code — not inside quoted echo/commit prose
+has_sudo_cmd() {
+  C="$c_cmd" perl -e '
+    sub check_s {
+      my ($s, $d) = @_; return 0 if $d > 4;
+      my ($seg, $q, $n) = ("", "", length($s));
+      my @segs;
+      for (my $i = 0; $i < $n; $i++) {
+        my $ch = substr($s, $i, 1);
+        if ($q eq "" || $q eq "\"") {
+          if (substr($s, $i, 2) eq "\$(") {
+            my ($j, $pd, $sub) = ($i + 2, 1, "");
+            while ($j < $n && $pd > 0) {
+              my $c2 = substr($s, $j, 1);
+              $pd++ if $c2 eq "("; $pd-- if $c2 eq ")";
+              last if $pd == 0; $sub .= $c2; $j++;
+            }
+            return 1 if check_s($sub, $d + 1);
+            $i = $j; next;
+          }
+          if ($ch eq "`") {
+            my ($j, $sub) = ($i + 1, "");
+            while ($j < $n && substr($s, $j, 1) ne "`") { $sub .= substr($s, $j++, 1); }
+            return 1 if check_s($sub, $d + 1);
+            $i = $j; next;
+          }
+        }
+        if ($q eq "") {
+          if ($ch eq "\\") { $seg .= substr($s, $i, 2); $i++ if $i + 1 < $n; next }
+          if ($ch eq "\x27" || $ch eq "\"") { $q = $ch; $seg .= $ch; next }
+          if ($ch =~ /[;&|\n()]/) { push @segs, $seg; $seg = ""; next }
+          $seg .= $ch; next;
+        }
+        $seg .= $ch;
+        if ($q eq "\"" && $ch eq "\\") { $seg .= substr($s, ++$i, 1) if $i + 1 < $n; next }
+        $q = "" if $ch eq $q;
+      }
+      push @segs, $seg;
+      for my $g (@segs) {
+        $g =~ s/^\s+//;
+        next if $g eq "";
+        # strip leading wrappers / env assignments
+        1 while $g =~ s/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|\x27[^\x27]*\x27|\S*)\s+|(?:!|then|do|else|elif|nohup|command|exec|time|env(?:\s+-\S+(?:\s+\S+)?)*|timeout\s+\S+|xargs(?:\s+-\S+)*)\s+)//;
+        return 1 if $g =~ m{^(?:[\x27"]?(?:\/[^\s\x27"]*\/)?sudo[\x27"]?)(?:\s|$)};
+        if ($g =~ m{^(?:\/[^\s]*\/)?(?:ba|z|da|k|a)?sh\s+-[A-Za-z]*c\s+(?:"((?:[^"\\]|\\.)*)"|\x27([^\x27]*)\x27)}) {
+          return 1 if check_s($1 // $2, $d + 1);
+        }
+        if ($g =~ /^eval\s+(.*)$/) { return 1 if check_s($1, $d + 1); }
+      }
+      return 0;
+    }
+    exit(check_s($ENV{C}, 0) ? 0 : 1);
+  '
+}
+{ has_sudo_cmd || re '(?:^|[\s\x27"\x60;&|(\[,])sudo(?:[\x27"\x60]|\s+[-A-Za-z0-9_./$])' "$c_code"; } && deny "sudo is not allowed for the agent"
+re '\bchmod\s+(-R\s+)?777\b' "$c_cmd" && deny "chmod 777 is insecure"
 
 # 5) Deploy / publish / infra changes → a human must approve
-deploy='\b(terraform\s+(apply|destroy|import|state\s+rm)|kubectl\s+(apply|delete|scale|rollout|patch|edit|create|replace|drain)|helm\s+(install|upgrade|uninstall|rollback)|docker\s+push|npm\s+publish|yarn\s+publish|pnpm\s+publish|mvn\s+\S*\s*deploy|gradlew?\s+\S*publish|cargo\s+publish|twine\s+upload|gh\s+release\s+create|vercel\s+.*--prod|netlify\s+deploy\s+.*--prod|firebase\s+deploy|fly(ctl)?\s+deploy|serverless\s+deploy|aws\s+\S+\s+(delete|terminate|put-secret|update-secret|rm)|gcloud\s+.*\s(delete|deploy)|az\s+.*\s(delete|deploy)|psql\s+.*(prod|production)|DROP\s+(TABLE|DATABASE)|TRUNCATE\s+TABLE)'
+# Strip quoted prose inside pure echo/printf/git commit -m so docs/commit subjects mentioning prod/DROP TABLE/deploy do not false-ask
+c_exec="$c_sec"
+deploy='\b(terraform\s+(apply|destroy|import|state\s+rm)|kubectl\s+(apply|delete|scale|rollout|patch|edit|create|replace|drain)|helm\s+(install|upgrade|uninstall|rollback)|docker\s+push|npm\s+publish|yarn\s+publish|pnpm\s+publish|mvn\s+\S*\s*deploy|gradlew?\s+\S*publish|cargo\s+publish|twine\s+upload|gh\s+release\s+create|glab\s+release\s+create|vercel\s+.*--prod|netlify\s+deploy\s+.*--prod|firebase\s+deploy|fly(ctl)?\s+deploy|serverless\s+deploy|aws\s+\S+\s+(delete|terminate|put-secret|update-secret|rm)|gcloud\s+.*\s(delete|deploy)|az\s+.*\s(delete|deploy)|psql\s+.*(prod|production)|DROP\s+(TABLE|DATABASE)|TRUNCATE\s+TABLE)'
 # 6) Data: production targets/warehouses need a human
-re '(--target[= ]+(prod|production)\b|\b(dbt|sqlmesh)\b.*\bprod(uction)?\b|airflow\s+(dags\s+(trigger|backfill|delete)|tasks\s+clear))' "$c" \
+re '(--target[= ]+(prod|production)\b|\b(dbt|sqlmesh)\b.*\bprod(uction)?\b|airflow\s+(dags\s+(trigger|backfill|delete)|tasks\s+clear))' "$c_exec" \
   && ask "data command against production / scheduler state: $cmd"
 
 # 7) Local docker is fine via kit-run/kit-compose (dev); staging/prod mutations or destroying data/images need a human
-norm_c="$(printf '%s' "$c" | tr -d "\"'\\\\")"   # tr gets "'\\ — a lone trailing \ makes GNU tr warn on stderr
+norm_c="$(printf '%s' "$c_exec" | tr -d "\"'\\\\")"   # tr gets "'\\ — a lone trailing \ makes GNU tr warn on stderr
 def_cenv="$(cfg_hook compose_default_env)"; def_cenv="${def_cenv:-dev}"
 if re '\b(kit-compose|docker(-compose|\s+compose))\b.*\b(up|down|restart|stop|rm|exec|pull|create|start|kill|build|run)\b' "$norm_c"; then
   # -p / --project-name / COMPOSE_PROJECT_NAME select the stack exactly as --env does, and the rename warning in
@@ -475,8 +638,8 @@ fi
 re '\b(kit-compose|docker(-compose|\s+compose)?)\b.*\bdown\b.*\s(-v|--volumes)\b|\bdocker\s+(volume\s+(rm|prune)|system\s+prune|image\s+prune|rmi)\b' "$norm_c" \
   && ask "destroys local Docker data/images: $cmd"
 extra="$(cfg_hook ask_commands_extra)"
-re "(?i)$deploy" "$c" && ask "deploy/publish/infra/destructive-data command: $cmd"
-[ -n "$extra" ] && re "$extra" "$c" && ask "project rule (ask_commands_extra): $cmd"
+re "(?i)$deploy" "$c_exec" && ask "deploy/publish/infra/destructive-data command: $cmd"
+[ -n "$extra" ] && re "$extra" "$c_exec" && ask "project rule (ask_commands_extra): $cmd"
 
 # 8) Decisions belong to the human — the same rule guard-files applies to Edit/Write, for writes from the shell
 writes='(>|\btee\b|\bsed\b[^|;&\n]*\s(-[0-9a-zA-Z]*i|--in-place\b)|\bperl\b[^|;&\n]*\s(-[0-9a-zA-Z]*i|--in-place\b)|\b[gm]?awk\b[^|;&\n]*\s-i\s*inplace\b|\bsponge\b|\bdd\b[^|;&\n]*\bof=|\bpython3?\b|\bnode\b|\bruby\b|\bed\b|\bex\s)'
@@ -513,12 +676,10 @@ if W="$writes" C="$c_w" perl -e '
 '; then
   ask "changing or deleting the audit log (.agent/local/audit.jsonl) — read it with .agent/scripts/kit-audit: $cmd"
 fi
-re '(?:^|[^`A-Za-z])CONFIRMED:' "$c" && re "$writes" "$c_w" \
-  && ask "writing 'CONFIRMED:' from the shell — only a human confirms an assumption: $cmd"
 # What a command writes to: redirect targets, tee, sed/perl -i, cp/mv/install/rsync destinations, yq -i, git checkout/restore
 # paths (SUBST marks a rewrite: sed/perl -i, a copy or checkout over the file); SCRIPT for an interpreter (its target cannot be read). Heredoc bodies are data, not commands. Rough by design: it only
 # decides whether to ASK, and errs towards the path the command names.
-write_targets="$(C="$c" perl -e '
+write_targets="$(C="$cmd" perl -e '
   my (@out, $hd);
   for my $l (split /\n/, $ENV{C}) {
     if (defined $hd) { $hd = undef if $l =~ /^\s*\Q$hd\E\s*$/; next }
@@ -541,6 +702,12 @@ write_targets="$(C="$c" perl -e '
   }
   print "$_\n" for @out;
 ')"
+if re '(?:^|[^`A-Za-z])CONFIRMED:' "$c" && re "$writes" "$c_w"; then
+  # Skip only when write_targets is non-empty and exclusively targets non-Markdown code files (e.g. TS/Java enum CONFIRMED:)
+  if [ -z "$write_targets" ] || re '(?mi)(\.md$|^SCRIPT$)' "$write_targets"; then
+    ask "writing 'CONFIRMED:' from the shell — only a human confirms an assumption: $cmd"
+  fi
+fi
 # a task file (by path, or by its TASK-NNN-*.md name from inside .agent/tasks) rewritten from the shell: a field that drops gates
 # (size/template/type — a deleted line has no value: sed '/^template:/d'), or any in-place edit / copy over it, which can rewrite one
 if re '(?m)(^|/)\.agent/tasks/[^\n]*\.md$|(^|/)TASK-[0-9]+-[^/\n]*\.md$' "$write_targets" \
@@ -554,9 +721,16 @@ if re '(?m)(^|/)\.agent/project\.yaml$|^project\.yaml$' "$write_targets" && re '
    || { re '(?m)^SCRIPT$' "$write_targets" && re '\.agent/project\.yaml' "$c"; }; then
   ask "changing .agent/project.yaml from the shell — it holds the lint/test commands, protected branches and the gate switches: $cmd"
 fi
-re 'plan_approved:\s*[^\s\x27\x22]' "$c" && re "$writes" "$c_w" \
-  && ask "writing 'plan_approved:' from the shell — only a human approves the plan (.agent/scripts/kit-task plan-ok <TASK-ID>): $cmd"
-re '(?i)status:\s*[\\"\x27]*(accepted|rejected)' "$c" && re "$writes" "$c_w" \
-  && ask "setting an ADR status from the shell — only a human decides (.agent/scripts/kit-adr accept|reject <NNNN>): $cmd"
+# MCP server configs control external tools & permissions: writing them from the shell asks
+if re '(?m)(^|/)\.mcp\.json$|(^|/)\.agent/mcp\.json$|(^|/)\.codex/config\.toml$|(^|/)\.agents/plugins/[^/\n]+/mcp_config\.json$' "$write_targets" \
+   || { re '(?m)^SCRIPT$' "$write_targets" && re '(\.mcp\.json|\.agent/mcp\.json|\.codex/config\.toml|\.agents/plugins/[^/\s]+/mcp_config\.json)' "$c"; }; then
+  ask "changing MCP config from the shell — it controls external tool servers and permissions: $cmd"
+fi
+if { re 'plan_approved:\s*[^\s\x27\x22]' "$c_cmd" || re 'plan_approved:\s*[^\s\x27\x22]' "$c_code"; } && re "$writes" "$c_w"; then
+  ask "writing 'plan_approved:' from the shell — only a human approves the plan (.agent/scripts/kit-task plan-ok <TASK-ID>): $cmd"
+fi
+if { re '(?i)status:\s*[\\"\x27]*(accepted|rejected)' "$c_cmd" || re '(?i)status:\s*[\\"\x27]*(accepted|rejected)' "$c_code"; } && re "$writes" "$c_w"; then
+  ask "setting an ADR status from the shell — only a human decides (.agent/scripts/kit-adr accept|reject <NNNN>): $cmd"
+fi
 
 exit 0

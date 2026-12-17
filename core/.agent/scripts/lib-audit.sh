@@ -27,12 +27,14 @@ audit_event() {
   f="$(audit_file "$root")"
   mkdir -p "${f%/*}" 2>/dev/null || return 0
   br="$(git -C "$root" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-  AUDIT_FILE="$f" AUDIT_EV="$ev" AUDIT_BR="$br" perl -MJSON::PP -MPOSIX=strftime -MFcntl=:flock -e '
-    my %e = (ts => strftime("%Y-%m-%dT%H:%M:%S%z", localtime), event => $ENV{AUDIT_EV});
-    my $br = $ENV{AUDIT_BR} // "";
+  AUDIT_FILE="$f" AUDIT_EV="$ev" AUDIT_BR="$br" perl -MJSON::PP -MPOSIX=strftime -MFcntl=:flock -MEncode=decode_utf8 -e '
+    my $dec = sub { my $x = shift // ""; return decode_utf8($x, Encode::FB_DEFAULT); };
+    my %e = (ts => strftime("%Y-%m-%dT%H:%M:%S%z", localtime), event => $dec->($ENV{AUDIT_EV}));
+    my $br = $dec->($ENV{AUDIT_BR});
     $e{branch} = $br if $br ne "" && $br ne "HEAD";
     $e{task} = $1 if $br =~ /(TASK-[0-9]+)/;
-    for my $kv (@ARGV) {
+    for my $raw_kv (@ARGV) {
+      my $kv = $dec->($raw_kv);
       my ($k, $v) = split /=/, $kv, 2;
       next unless defined $v && $k =~ /^[a-z_]+$/ && $k ne "ts" && $k ne "event";
       $v =~ s/[\r\n\t]+/ /g;
@@ -60,9 +62,9 @@ audit_event() {
       my $sid = qr/(?=[A-Za-z0-9_-]*[_-])[A-Za-z0-9_-]*(?:secret|token|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|private[_-]?key|credential)[A-Za-z0-9_-]*/i;
       $v =~ s/\b($sid\s+)(["\x27])(?:(?!\2).)*\2/$1$2\[REDACTED]$2/gi;
       $v =~ s/\b($sid\s+)(?!-)[^\s"\x27&;|]+/$1\[REDACTED]/gi;
-      $v =~ s/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})/[REDACTED]/g;
+      $v =~ s/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gl(?:pat|rt|dt|cbt|ptt|oas|soat|ft|imt|agent)-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})/[REDACTED]/g;
       $v =~ s{(://[^:/\s@]+:)[^@\s]+@}{$1\[REDACTED]@}g;
-      $v = substr($v, 0, 400) . "..." if length $v > 400;
+      $v = substr($v, 0, 400) . "..." if length($v) > 400;
       $e{$k} = $v;
     }
     my $f = $ENV{AUDIT_FILE};
@@ -70,7 +72,7 @@ audit_event() {
     flock($lk, LOCK_EX);
     rename $f, "$f.1" if -f $f && -s $f > 2_000_000;   # one old generation is kept
     open(my $fh, ">>", $f) or exit 0;
-    print $fh JSON::PP->new->canonical->encode(\%e), "\n";
+    print $fh JSON::PP->new->utf8->canonical->encode(\%e), "\n";
     close $fh;
     close $lk;' -- "$@" 2>/dev/null || true
   return 0
