@@ -47,14 +47,16 @@ if [ -n "$id" ]; then
       echo "… (read the full task file before working)"
     else
       max_task_lines="${KIT_CONTEXT_TASK_MAX_LINES:-150}"
+      case "$max_task_lines" in ''|0|*[!0-9]*) max_task_lines=150 ;; esac
       total_task_lines="$(wc -l < "$f" | tr -d ' ')"
       if [ "${total_task_lines:-0}" -le "$max_task_lines" ]; then
         cat "$f"
       else
         KIT_CTX_MAX="$max_task_lines" KIT_CTX_REL="${f#"$KIT_ROOT"/}" perl -CSD -e '
-          use strict; use warnings;
+          use strict; use warnings; use utf8;
           use Encode qw(decode_utf8);
-          my $max = $ENV{KIT_CTX_MAX} || 150;
+          my $max = int($ENV{KIT_CTX_MAX} || 150);
+          $max = 1 if $max < 1;
           my $rel = decode_utf8($ENV{KIT_CTX_REL} // "");
           open my $fh, "<:raw", $ARGV[0] or exit 0;
           local $/; my $raw = <$fh>; close $fh;
@@ -85,11 +87,20 @@ if [ -n "$id" ]; then
           }
           # Keep Handoff notes only if it has real lines beyond the heading
           @handoff = () unless grep { $_ !~ /^## / && $_ =~ /\S/ } @handoff;
-          splice @handoff, 25 if @handoff > 25;
           my $budget = $max - 1;
-          my $main_budget = $budget - scalar(@handoff);
-          $main_budget = 10 if $main_budget < 10;
+          $budget = 0 if $budget < 0;
+          my $main_floor = @main < 10 ? scalar(@main) : 10;
+          $main_floor = $budget if $main_floor > $budget;
+          my $handoff_max = $budget - $main_floor;
+          $handoff_max = 25 if $handoff_max > 25;
+          $handoff_max = 0 if $handoff_max < 2;
           my $truncated = 0;
+          if (@handoff > $handoff_max) {
+            splice @handoff, $handoff_max;
+            $truncated = 1;
+          }
+          my $main_budget = $budget - scalar(@handoff);
+          $main_budget = 0 if $main_budget < 0;
           if (@main > $main_budget) {
             splice @main, $main_budget;
             $truncated = 1;
@@ -152,7 +163,44 @@ if [ -x "$KIT_DIR/scripts/kit-questions" ]; then
 fi
 
 section "OPEN TASKS"
-awk -F'\t' '$2 != "done" && $2 != "abandoned" { if (c++ < 15) printf "- %s [%s] %s\n", $1, $2, $5 }' "$_ctx_meta" || true
+KIT_CTX_ROOT="$KIT_ROOT" perl -CSD -e '
+  use strict; use warnings;
+  use Encode qw(decode_utf8 encode_utf8);
+  sub B { my $s = shift; return utf8::is_utf8($s) ? encode_utf8($s) : $s; }
+  my $root = decode_utf8($ENV{KIT_CTX_ROOT} // "");
+  my $c = 0;
+  while (my $line = <STDIN>) {
+    chomp $line;
+    next unless length $line;
+    my @f = split /\t/, $line, -1;
+    my ($id, $st, $title, $rel) = ($f[0] // "", $f[1] // "", $f[4] // "", $f[14] // "");
+    if (length($rel) && $rel !~ m{/archive/} && -f B("$root/$rel")) {
+      if (open my $fh, "<:raw", B("$root/$rel")) {
+        local $/; my $raw = <$fh>; close $fh;
+        if (defined $raw) {
+          my $txt = decode_utf8($raw);
+          my ($in_fm, $nl, $lst, $ltitle) = (0, 0, "", "");
+          for my $l (split /\r?\n/, $txt) {
+            $nl++;
+            if ($nl == 1 && $l =~ /^---\s*$/) { $in_fm = 1; next; }
+            last if $in_fm && $l =~ /^---\s*$/;
+            last if !$in_fm && $nl > 35;
+            if ($l =~ /^status:[ \t]*(.*)$/) { ($lst = $1) =~ s/[\r\t\n]+/ /g; $lst =~ s/\s+$//; }
+            elsif ($l =~ /^title:[ \t]*(.*)$/) { ($ltitle = $1) =~ s/[\r\t\n]+/ /g; $ltitle =~ s/\s+$//; }
+          }
+          if (length $lst) {
+            $st = ($lst eq "review" && $st eq "done") ? "done" : $lst;
+          }
+          $title = $ltitle if length $ltitle;
+        }
+      }
+    }
+    next if $st eq "done" || $st eq "abandoned";
+    if ($c++ < 15) {
+      printf "- %s [%s] %s\n", $id, $st, $title;
+    }
+  }
+' < "$_ctx_meta" || true
 
 if [ -x "$KIT_DIR/scripts/kit-kb" ]; then
   _kb_vault="$("$KIT_DIR/scripts/kit-kb" vault 2>/dev/null || true)"

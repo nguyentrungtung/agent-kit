@@ -61,10 +61,10 @@ require_plan_approval: true     # template-3 feature/fix tasks of size M: the hu
 checkpoint_max_loc: 500         # Stop hook: more changed code lines than this since the last restore point → checkpoint now (0 = off)
 size_loc_s: 300                 # changed-line budget of a size-S task (template 3); past it the Stop hook stops the agent once per multiple (0 = off)
 size_loc_m: 2000                # … of a size-M task (one vertical slice: DB + logic + API/UI + tests; raise to 3500-4000 for full-stack monorepos); size L tasks do not start — kit-plan splits them
-size_files_m: 60                # max changed code files for a size-M task (0 = no limit)
-require_independent_review: true   # size-M feature/fix tasks reject self-review / 'by agent'-only review entries
+size_files_m: 60                # max changed code files for a size-M task (kit ≥ 0.29 tasks; 0 = no limit)
+require_independent_review: true   # size-M feature/fix tasks (kit ≥ 0.29) reject self-review / 'by agent'-only review entries
 review_shard_loc: 2500          # diffs larger than this LOC (or > 30 files) note/require a sharded fresh-context review lens (0 = off)
-max_manual_test_pct: 20         # max percentage of manual test rows in docs/qa/TASK-NNN.md unless waived by human CONFIRMED: (0 = off)
+max_manual_test_pct: 20         # max percentage of manual test rows in docs/qa/TASK-NNN.md (kit ≥ 0.29) unless waived by human CONFIRMED: (0 = off)
 size_exclude_regex: (^|/)(vendor|node_modules|dist|build|target)/|\.(lock|csv|tsv|snap|svg|min\.js|min\.css)$|-lock\.json$|(^|/)go\.sum$   # not counted by the size gate (generated / data files)
 size_test_pct: 50               # test files count at this percent of their changed lines (100 = like code, 0 = not counted)
 size_test_regex: (^|/)(tests?|__tests__|specs?|e2e|testdata)/|(^|/)test_[^/]*\.py$|[._-](test|spec)\.[A-Za-z0-9]+$|_test\.go$|(Test|Tests|IT|Spec)\.[A-Za-z]+$   # what a test file is (ERE); files marked linguist-generated in .gitattributes are never counted

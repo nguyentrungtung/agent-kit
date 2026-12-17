@@ -182,14 +182,36 @@ if (-f 'docs/architecture/data-model.md') {
     };
     @migs = sort { $ver_key->($a) cmp $ver_key->($b) } @migs;
     my %tables;
+    my $ident_re = qr/(?:["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?\.)?["`\[]?([A-Za-z_][A-Za-z0-9_]*)["`\]]?/;
     for my $mf (@migs) {
       my $sql = rd($mf);
       $sql =~ s{/\*.*?\*/}{ }gs;
       $sql =~ s{--[^\n]*}{}g;
-      while ($sql =~ /\b(CREATE\s+(?:(?:GLOBAL\s+|LOCAL\s+)?TEMP(?:ORARY)?\s+|UNLOGGED\s+)?TABLE|DROP\s+TABLE)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?\.)?["`\[]?([A-Za-z_][A-Za-z0-9_]*)["`\]]?/gi) {
-        my ($op, $tbl) = (uc($1), $2);
-        if ($op =~ /^DROP/) { delete $tables{lc $tbl}; }
-        else { $tables{lc $tbl} = [$tbl, $mf]; }
+      $sql =~ s{'(?:''|[^'])*'}{''}gs;
+      for my $stmt (split /;/, $sql) {
+        if ($stmt =~ /\bCREATE\s+(?:(?:GLOBAL\s+|LOCAL\s+)?TEMP(?:ORARY)?\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?$ident_re/i) {
+          $tables{lc $1} = [$1, $mf];
+        } elsif ($stmt =~ /\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(.+)/is) {
+          my $rest = $1;
+          $rest =~ s/\b(?:CASCADE|RESTRICT)\b.*$//is;
+          for my $part (split /,/, $rest) {
+            if ($part =~ /^\s*$ident_re/) {
+              delete $tables{lc $1};
+            }
+          }
+        } elsif ($stmt =~ /\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?$ident_re\s+RENAME\s+(?:TO|AS)\s+$ident_re/i) {
+          my ($old, $new) = ($1, $2);
+          delete $tables{lc $old};
+          $tables{lc $new} = [$new, $mf];
+        } elsif ($stmt =~ /\bRENAME\s+TABLE\s+(.+)/is) {
+          for my $pair (split /,/, $1) {
+            if ($pair =~ /^\s*$ident_re\s+TO\s+$ident_re/i) {
+              my ($old, $new) = ($1, $2);
+              delete $tables{lc $old};
+              $tables{lc $new} = [$new, $mf];
+            }
+          }
+        }
       }
     }
     if (%tables) {
@@ -274,7 +296,9 @@ if (-f 'docs/ba/RTM.md') {
       next unless @tids && length $scell;
       my @known = grep { exists $task_st{$_} } @tids;
       next unless @known;
-      my $done_word = ($scell =~ /\b(?:done|verified|released|completed?|passed|shipped|closed)\b|hoàn thành|xong/i) ? 1 : 0;
+      (my $snorm = $scell) =~ s/[`*_~]+//g;
+      $snorm =~ s/(?<![A-Za-z0-9_])(?:not(?:\s+(?:yet|fully|completely))?|never|no\s+longer|isn't|is\s+not|aren't|are\s+not|chưa|Chưa|CHƯA|chua|không|Không|KHÔNG|khong)[\s_-]+(?:done|verified|released|completed?|passed|shipped|closed|(?:hoàn|Hoàn)\s+thành|xong)(?![A-Za-z0-9_])//gi;
+      my $done_word = ($snorm =~ /\b(?:done|verified|released|completed?|passed|shipped|closed)\b|(?:hoàn|Hoàn)\s+thành|\bxong\b/i) ? 1 : 0;
       if (scalar(@known) == scalar(@tids) && !grep { $task_st{$_} ne 'done' } @known) {
         emit('W', 'docs/ba/RTM.md:' . ($i + 1), "RTM status for " . join(', ', @tids) . " is '$scell' but task(s) are already done")
           unless $done_word;

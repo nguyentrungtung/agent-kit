@@ -111,7 +111,7 @@ cmd_supersede() { # cmd_supersede <OLD> --by <NEW>
     esac
   done
   [ -n "$old_id" ] && [ -n "$new_id" ] || die "usage: kit-adr supersede <OLD> --by <NEW>"
-  local f_old f_new old_num new_num prev
+  local f_old f_new old_num new_num prev new_st
   f_old="$(adr_file "$old_id")"
   f_new="$(adr_file "$new_id")"
   old_num="$(basename "$f_old" | cut -d- -f1)"
@@ -121,6 +121,8 @@ cmd_supersede() { # cmd_supersede <OLD> --by <NEW>
   case "$prev" in
     superseded*) die "$(basename "$f_old") is already '$prev'" ;;
   esac
+  new_st="$(status_of "$f_new")"
+  [ "$new_st" = accepted ] || die "replacement $(basename "$f_new") is '${new_st:-unknown}' — accept it first (kit-adr accept $new_num)"
   NEW_ADR="ADR-$new_num" perl -0pi -e '
     my $new_adr = $ENV{NEW_ADR};
     s/\r\n?/\n/g;

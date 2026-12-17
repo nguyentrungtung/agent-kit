@@ -53,10 +53,18 @@ repo_web_url() {
   u="$(git remote get-url "${KIT_REMOTE:-origin}" 2>/dev/null || true)"
   case "$u" in
     http://*|https://*)
-      scheme="${u%%://*}"; rest="${u#*://}"; rest="${rest#*@}"; path="${rest%.git}"; path="${path%/}"
-      printf '%s://%s' "$scheme" "$path" ;;
+      scheme="${u%%://*}"; rest="${u#*://}"
+      if [ "${rest#*/}" != "$rest" ]; then
+        host="${rest%%/*}"; host="${host##*@}"
+        path="${rest#*/}"; path="${path%/}"; path="${path%.git}"; path="${path%/}"
+        printf '%s://%s/%s' "$scheme" "$host" "$path"
+      else
+        host="${rest##*@}"
+        printf '%s://%s' "$scheme" "$host"
+      fi ;;
     ssh://*)
-      rest="${u#ssh://}"; rest="${rest#*@}"; host="${rest%%/*}"; host="${host%%:*}"; path="${rest#*/}"; path="${path%.git}"; path="${path%/}"
+      rest="${u#ssh://}"; host="${rest%%/*}"; host="${host##*@}"; host="${host%%:*}"
+      path="${rest#*/}"; path="${path%/}"; path="${path%.git}"; path="${path%/}"
       printf 'https://%s/%s' "$host" "$path" ;;
     *@*:*)
       rest="${u#*@}"; host="${rest%%:*}"; path="${rest#*:}"; path="${path%.git}"; path="${path%/}"
