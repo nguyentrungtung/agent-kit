@@ -1,0 +1,8 @@
+{
+  "profile": "db",
+  "transport": "stdio",
+  "read_only": true,
+  "env_required": [
+    "KIT_DEV_DB_RO_URI"
+  ]
+}

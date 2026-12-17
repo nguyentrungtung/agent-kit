@@ -1,0 +1,1 @@
+- **PostgreSQL Diagnostics (`postgres-mcp`):** Read-only `EXPLAIN` & index/health tuning via `crystaldba/postgres-mcp --access-mode=restricted` (profile `db`, requires `KIT_DEV_DB_RO_URI` with local `kit_ai_ro` role). For quick schema/EXPLAIN with zero token overhead, prefer `.agent/scripts/kit-db`. Never use deprecated `@modelcontextprotocol/server-postgres`.

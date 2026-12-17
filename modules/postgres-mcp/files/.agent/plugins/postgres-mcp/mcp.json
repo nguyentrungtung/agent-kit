@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "postgres-mcp": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "postgres-mcp",
+        "--access-mode=restricted"
+      ],
+      "env": {
+        "DATABASE_URI": "${KIT_DEV_DB_RO_URI}"
+      }
+    }
+  }
+}

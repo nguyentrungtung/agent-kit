@@ -1,0 +1,5 @@
+title: Browser QA — low-token @playwright/cli + cmd_e2e primary workflow and on-demand chrome-devtools-mcp --slim (profile ui-debug)
+default: false
+tools_optional: npx
+setup_desc: register "chrome-devtools" (--headless --slim, profile ui-debug) via kit-mcp
+install_hint: npm install -g @playwright/cli@latest   (primary low-token CLI; chrome-devtools-mcp runs via npx)
