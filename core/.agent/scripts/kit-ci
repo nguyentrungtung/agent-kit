@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# kit-ci <prepare|guard|scope|task-gates|api> — the CI gates in ONE place. GitHub Actions (.github/workflows/ci.yml) and GitLab CI
-# (.gitlab-ci.yml / .gitlab-ci.kit.yml) only call this script, so every Git host enforces exactly the same rules.
-#   prepare      make sure the CI container has git, bash, jq, perl, curl (apt/apk when root) and try to fetch gitleaks
-#   guard        secrets + forbidden files (whole repo) · secrets in the PR/MR history · branch name · Conventional Commits · kit-trace
-#   scope        does this PR/MR change code? prints code=true|false (also to $GITHUB_OUTPUT) — false when every changed file
-#                matches ci_docs_only_regex and none matches ci_docs_code_regex: CI then skips install, lint, tests and build
-#                (guard, task gates, specs, diagrams and the security job still run). Pushes to develop/main always say true.
-#   task-gates   `kit-task verify` for the task of this branch and every task this PR/MR marks as finished (agents cannot skip the gates)
-#   api          Spectral lint · generated API client up to date (cmd_apigen) · breaking changes vs the target branch (oasdiff, needs docker)
+# kit-ci <prepare|guard|guard-integrity|scope|task-gates|api> — the CI gates in ONE place. GitHub Actions (.github/workflows/ci.yml)
+# and GitLab CI (.gitlab-ci.yml / .gitlab-ci.kit.yml / .gitlab/ci/*.yml) only call this script, so every Git host enforces the same rules.
+#   prepare          make sure the CI container has git, bash, jq, perl, curl (apt/apk when root) and try to fetch gitleaks
+#   guard-integrity  block PR/MR tampering with guardrails, hooks, scripts, CI workflows, linter configs, or task size/template/type downgrades
+#   guard            secrets + forbidden files · PR/MR history · branch name · Conventional Commits · Flyway migration order · kit-trace
+#   scope [--dotenv <file>]
+#                    does this PR/MR change code? prints code=true|false (also to $GITHUB_OUTPUT and optional dotenv file as KIT_CODE=...)
+#   task-gates       `kit-task verify` for the task of this branch and every task this PR/MR marks as finished (agents cannot skip the gates)
+#   api              Spectral lint · generated API client up to date (cmd_apigen) · breaking changes vs the target branch (oasdiff)
 # Where it runs is detected: GitHub Actions and GitLab CI are read from their own variables; by hand, set
 #   KIT_CI_HEAD=<branch>  KIT_CI_BASE=<target branch>  KIT_CI_EVENT=pr|push
 source "$(dirname "$0")/lib.sh"
@@ -27,9 +27,169 @@ fi
 
 ci_error() { if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "::error::$*"; else echo "ERROR: $*" >&2; fi; }
 ci_warn()  { if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "::warning::$*"; else echo "WARNING: $*" >&2; fi; }
-fetch_base() { # make origin/<target> available (shallow or single-branch clones do not have it)
-  if [ -n "$BASE_REF" ]; then git fetch -q origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF" 2>/dev/null || warn "could not fetch origin/$BASE_REF"; fi
+ci_section_start() {
+  local id="$1" title="$2"
+  if [ "${GITLAB_CI:-}" = true ]; then
+    printf '\033[0Ksection_start:%s:%s[collapsed=true]\r\033[0K%s\n' "$(date +%s)" "$id" "$title"
+  elif [ "${GITHUB_ACTIONS:-}" = true ]; then
+    printf '::group::%s\n' "$title"
+  fi
+}
+ci_section_end() {
+  local id="$1"
+  if [ "${GITLAB_CI:-}" = true ]; then
+    printf '\033[0Ksection_end:%s:%s\r\033[0K\n' "$(date +%s)" "$id"
+  elif [ "${GITHUB_ACTIONS:-}" = true ]; then
+    printf '::endgroup::\n'
+  fi
+}
+
+BASE_COMMIT_REF=""
+fetch_base() { # make origin/<target> available (shallow/single-branch clones) or fall back to GitLab CI_MERGE_REQUEST_DIFF_BASE_SHA
+  BASE_COMMIT_REF=""
+  if [ -n "$BASE_REF" ]; then
+    git fetch -q origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF" 2>/dev/null || true
+    if git rev-parse -q --verify "refs/remotes/origin/$BASE_REF" >/dev/null 2>&1; then
+      BASE_COMMIT_REF="origin/$BASE_REF"
+      return 0
+    fi
+  fi
+  if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ] && git rev-parse -q --verify "${CI_MERGE_REQUEST_DIFF_BASE_SHA}^{commit}" >/dev/null 2>&1; then
+    BASE_COMMIT_REF="$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+    return 0
+  fi
+  if [ -n "$BASE_REF" ]; then
+    if git rev-parse -q --verify "refs/heads/$BASE_REF" >/dev/null 2>&1; then
+      BASE_COMMIT_REF="$BASE_REF"
+      return 0
+    fi
+    warn "could not fetch origin/$BASE_REF"
+    BASE_COMMIT_REF="origin/$BASE_REF"
+  fi
   return 0
+}
+
+# Guardrail/CI integrity: catches PRs that modify hooks, scripts, CI workflows, linter configs, or downgrade task gates
+cmd_guard_integrity() {
+  [ "$EVENT" = pr ] || { info "guard-integrity runs on pull / merge requests only"; return 0; }
+  [ -n "$BASE_REF" ] || [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ] || die "kit-ci guard-integrity: needs target branch (KIT_CI_BASE)"
+  fetch_base
+  [ -n "$BASE_COMMIT_REF" ] && git rev-parse -q --verify "${BASE_COMMIT_REF}^{commit}" >/dev/null 2>&1 \
+    || die "kit-ci guard-integrity: cannot resolve base commit ($BASE_COMMIT_REF)"
+  ci_section_start kit_guard_integrity "Guardrail & task-gate integrity"
+  local files bad=0 guard_re lint_re f
+  files="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_COMMIT_REF...HEAD" 2>/dev/null || true)"
+  guard_re='^(\.agent/(hooks|githooks|scripts)/|\.githooks/|\.claude/settings(\.local)?\.json$|\.agents/hooks\.json$|\.codex/hooks\.json$|\.gemini/settings\.json$|\.github/workflows/|\.gitlab-ci(\.kit)?\.ya?ml$|\.gitlab/ci/)'
+  lint_re='(^|/)(checkstyle[^/]*\.xml|pmd[^/]*\.xml|spotbugs[^/]*\.xml|eslint\.config\.[cm]?[jt]s|\.eslintrc[^/]*|\.prettierrc[^/]*|\.dependency-cruiser\.[cm]?js|ruff\.toml|mypy\.ini|\.importlinter|\.golangci\.ya?ml|rustfmt\.toml|clippy\.toml|deny\.toml|phpstan\.neon(\.dist)?|deptrac\.ya?ml|\.php-cs-fixer(\.dist)?\.php|Directory\.Build\.props)$|^\.agent/config/(jscpd\.json|spectral\.yaml|hadolint\.yaml)$'
+  if [ "${KIT_ALLOW_GUARDRAIL_EDIT:-0}" != 1 ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      if [[ $f =~ $guard_re ]]; then
+        ci_error "guardrail/CI file modified in PR/MR: $f (set KIT_ALLOW_GUARDRAIL_EDIT=1 after human review)"
+        bad=1
+      elif [[ $f =~ $lint_re ]]; then
+        ci_error "quality/linter config modified in PR/MR: $f (set KIT_ALLOW_GUARDRAIL_EDIT=1 after human review)"
+        bad=1
+      fi
+    done <<< "$files"
+  else
+    info "KIT_ALLOW_GUARDRAIL_EDIT=1 — skipping guardrail/linter file modification block"
+  fi
+
+  # Task front-matter downgrade check (size / template / type) vs base branch — always enforced unless explicitly allowed
+  if [ "${KIT_ALLOW_GUARDRAIL_EDIT:-0}" != 1 ]; then
+    local tf old_doc new_doc dg
+    for tf in $(printf '%s\n' "$files" | grep -E '^\.agent/tasks/TASK-[0-9]+[^/]*\.md$' || true); do
+      [ -f "$tf" ] || continue
+      old_doc="$(git show "$BASE_COMMIT_REF:$tf" 2>/dev/null || true)"
+      new_doc="$(cat "$tf")"
+      dg="$(OLD_DOC="$old_doc" NEW_DOC="$new_doc" perl -e '
+        my ($old, $new) = @ENV{qw(OLD_DOC NEW_DOC)};
+        my %rank = (S => 1, M => 2, L => 3);
+        my $fl = qr/^(?:feature|feat|bugfix|fix|hotfix|refactor)$/i;
+        my $ty = sub {
+          my ($v) = $_[0] =~ /^type:[ \t]*([^\n]*)$/m; return undef unless defined $v;
+          $v =~ s/\s+#.*$//; $v =~ s/^["\x27]//; $v =~ s/["\x27]\s*$//; $v =~ s/\s+$//; return lc $v;
+        };
+        if ($old ne "") {
+          my ($os) = $old =~ /^size:[ \t]*([SML])\b/mi; my ($ns) = $new =~ /^size:[ \t]*([SML])\b/mi;
+          print "size downgraded ($os -> " . ($ns // "removed") . ")\n" if defined $os && (!defined $ns || $rank{uc $ns} < $rank{uc $os});
+          my ($ot) = $old =~ /^template:[ \t]*([0-9]+)/m; my ($nt) = $new =~ /^template:[ \t]*([0-9]+)/m;
+          print "template downgraded ($ot -> " . ($nt // "removed") . ")\n" if defined $ot && (!defined $nt || $nt < $ot);
+          my ($oy, $ny) = ($ty->($old), $ty->($new));
+          print "type downgraded ($oy -> " . ($ny // "removed") . ")\n" if defined $oy && $oy =~ $fl && !(defined $ny && $ny =~ $fl);
+        }
+      ')"
+      if [ -n "$dg" ]; then
+        while IFS= read -r line; do
+          [ -n "$line" ] && ci_error "task gate downgrade in $tf: $line"
+        done <<< "$dg"
+        bad=1
+      fi
+    done
+  fi
+  ci_section_end kit_guard_integrity
+  [ $bad -eq 0 ] && info "guard-integrity OK"
+  return $bad
+}
+
+# Flyway / versioned SQL migration order check: newly added db/migration/V*.sql must be strictly higher than max version on base
+check_migration_order() {
+  [ "$EVENT" = pr ] || return 0
+  [ -n "$BASE_COMMIT_REF" ] && git rev-parse -q --verify "${BASE_COMMIT_REF}^{commit}" >/dev/null 2>&1 || return 0
+  local added
+  added="$(git -c core.quotePath=false diff --name-only --diff-filter=A "$BASE_COMMIT_REF...HEAD" 2>/dev/null \
+    | grep -E '(^|/)db/migration/V[0-9]+([._][0-9]+)*__.*\.sql$' || true)"
+  [ -n "$added" ] || return 0
+  local dirs d base_list added_dir err bad=0
+  dirs="$(printf '%s\n' "$added" | while IFS= read -r p; do dirname "$p"; done | sort -u)"
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    base_list="$(git ls-tree -r --name-only "$BASE_COMMIT_REF" -- "$d" 2>/dev/null \
+      | grep -E '/V[0-9]+([._][0-9]+)*__.*\.sql$|^V[0-9]+([._][0-9]+)*__.*\.sql$' || true)"
+    added_dir="$(printf '%s\n' "$added" | awk -v dir="$d/" 'index($0, dir) == 1 || dir == "./"')"
+    err="$(BASE_LIST="$base_list" ADDED_LIST="$added_dir" perl -e '
+      sub ver_parts {
+        my ($path) = @_;
+        my ($v) = $path =~ m{(?:^|/)V([0-9]+(?:[._][0-9]+)*)__} or return ();
+        return map { 0 + $_ } split /[._]/, $v;
+      }
+      sub ver_cmp {
+        my ($a, $b) = @_;
+        my $n = @$a > @$b ? @$a : @$b;
+        for (my $i = 0; $i < $n; $i++) {
+          my $d = ($a->[$i] // 0) <=> ($b->[$i] // 0);
+          return $d if $d;
+        }
+        return 0;
+      }
+      my (@max_v, $max_f);
+      for my $f (split /\n/, $ENV{BASE_LIST}) {
+        next unless length $f;
+        my @v = ver_parts($f); next unless @v;
+        if (!@max_v || ver_cmp(\@v, \@max_v) > 0) { @max_v = @v; $max_f = $f; }
+      }
+      my %seen;
+      for my $f (split /\n/, $ENV{ADDED_LIST}) {
+        next unless length $f;
+        my @v = ver_parts($f); next unless @v;
+        my $k = join(".", @v);
+        if (exists $seen{$k}) {
+          print "duplicate Flyway migration version V$k: $f conflicts with $seen{$k}\n";
+        } else {
+          $seen{$k} = $f;
+        }
+        if (@max_v && ver_cmp(\@v, \@max_v) <= 0) {
+          print "out-of-order Flyway migration: $f (V$k) is <= highest base migration $max_f (V" . join(".", @max_v) . ")\n";
+        }
+      }
+    ')"
+    if [ -n "$err" ]; then
+      while IFS= read -r line; do [ -n "$line" ] && ci_error "$line"; done <<< "$err"
+      bad=1
+    fi
+  done <<< "$dirs"
+  return $bad
 }
 
 cmd_prepare() {
@@ -51,41 +211,51 @@ cmd_prepare() {
 }
 
 cmd_guard() {
+  ci_section_start kit_guard "agent-kit guard"
   "$KIT_DIR/scripts/kit-secrets-scan" --all
   if [ "$EVENT" = pr ]; then
-    [ -n "$BASE_REF" ] || die "kit-ci: a pull / merge request needs its target branch (KIT_CI_BASE)"
+    [ -n "$BASE_REF" ] || [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ] || die "kit-ci: a pull / merge request needs its target branch (KIT_CI_BASE)"
     local p gf=""   # gitflow first: cheap, and the clearest message (rules: .agent/rules/core/git-workflow.md)
     p="$(branch_name_problem "$HEAD_REF")"; [ -z "$p" ] || gf="branch '$HEAD_REF': $p"
-    p="$(merge_target_problem "$HEAD_REF" "$BASE_REF")"; [ -z "$p" ] || gf="${gf:+$gf · }gitflow: $p"
+    [ -n "$BASE_REF" ] && { p="$(merge_target_problem "$HEAD_REF" "$BASE_REF")"; [ -z "$p" ] || gf="${gf:+$gf · }gitflow: $p"; }
     if [ -n "$gf" ]; then
-      if [ "$(gitflow_mode)" = block ]; then ci_error "$gf"; return 1; fi
+      if [ "$(gitflow_mode)" = block ]; then ci_error "$gf"; ci_section_end kit_guard; return 1; fi
       ci_warn "$gf (gitflow_enforce: warn — set it to block in .agent/project.yaml once open branches follow the convention)"
     fi
     fetch_base
-    if command -v gitleaks >/dev/null 2>&1; then gitleaks detect --no-banner --redact --log-opts="origin/$BASE_REF..HEAD"
+    if command -v gitleaks >/dev/null 2>&1; then gitleaks detect --no-banner --redact --log-opts="$BASE_COMMIT_REF..HEAD"
     else warn "gitleaks not installed — history scan skipped"; fi
     local types bad=0 s; types="$(cfg commit_types 'feat|fix|chore|docs|style|refactor|perf|test|build|ci|revert|sec')"
     while IFS= read -r s; do
       case "$s" in Merge\ *|Revert\ *) continue ;; esac
       printf '%s' "$s" | grep -Eq "^(${types})(\([A-Za-z0-9._/-]+\))?!?: .{3,}" || { ci_error "bad commit subject: $s"; bad=1; }
-    done < <(git log --format=%s "origin/$BASE_REF..HEAD")
-    [ $bad -eq 0 ] || return 1
+    done < <(git log --format=%s "$BASE_COMMIT_REF..HEAD")
+    [ $bad -eq 0 ] || { ci_section_end kit_guard; return 1; }
+    check_migration_order || { ci_section_end kit_guard; return 1; }
   fi
   "$KIT_DIR/scripts/kit-trace"
   local p
   for p in "$KIT_DIR"/plugins/*/ci-guard.sh; do [ -f "$p" ] || continue; source "$p"; done
+  ci_section_end kit_guard
   return 0
 }
 
-# cmd_scope → code=true|false. Only a PR/MR can be docs-only: pushes to develop/main always run everything (the merge result is tested).
+# cmd_scope [--dotenv <file>] → code=true|false. Only a PR/MR can be docs-only: pushes to develop/main always run everything.
 # Unknown base, an empty diff or a failing git diff say true — never skip on doubt. --no-renames: a move out of src/ into docs/
 # lists the deleted src/ path too, so it counts as code. ci_docs_only_regex empty = feature off.
 cmd_scope() {
+  local dotenv="${KIT_DOTENV_OUT:-}"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dotenv) [ $# -ge 2 ] || die "kit-ci scope: --dotenv requires a file path"; dotenv="$2"; shift 2 ;;
+      *) die "kit-ci scope: unknown option '$1'" ;;
+    esac
+  done
   local code=true files re ex f
   re="$(cfg ci_docs_only_regex '')"; ex="$(cfg ci_docs_code_regex '^docs/api/')"
-  if [ "$EVENT" = pr ] && [ -n "$BASE_REF" ] && [ -n "$re" ]; then
+  if [ "$EVENT" = pr ] && { [ -n "$BASE_REF" ] || [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; } && [ -n "$re" ]; then
     fetch_base
-    if files="$(git -c core.quotePath=false diff --name-only --no-renames "origin/$BASE_REF...HEAD" 2>/dev/null)" && [ -n "$files" ]; then
+    if [ -n "$BASE_COMMIT_REF" ] && files="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_COMMIT_REF...HEAD" 2>/dev/null)" && [ -n "$files" ]; then
       code=false
       while IFS= read -r f; do
         if ! [[ $f =~ $re ]] || { [ -n "$ex" ] && [[ $f =~ $ex ]]; }; then code=true; info "scope: code change ($f)"; break; fi
@@ -94,28 +264,31 @@ cmd_scope() {
   fi
   [ "$code" = true ] || info "scope: docs-only PR — install, lint, tests and build are skipped (ci_docs_only_regex)"
   [ -n "${GITHUB_OUTPUT:-}" ] && echo "code=$code" >> "$GITHUB_OUTPUT"
+  [ -n "$dotenv" ] && echo "KIT_CODE=$code" > "$dotenv"
   echo "code=$code"
 }
 
 cmd_task_gates() {
   [ "$EVENT" = pr ] || { info "task gates run on pull / merge requests only"; return 0; }
-  [ -n "$BASE_REF" ] || die "kit-ci: a pull / merge request needs its target branch (KIT_CI_BASE)"
+  [ -n "$BASE_REF" ] || [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ] || die "kit-ci: a pull / merge request needs its target branch (KIT_CI_BASE)"
+  ci_section_start kit_task_gates "Task workflow gates"
   local id ids changed_tasks f base_st t bad=0
   id="$(printf '%s' "$HEAD_REF" | grep -oE 'TASK-[0-9]+' | head -n1 || true)"
   case "$HEAD_REF" in
     feature/*|feat/*|bugfix/*|fix/*|hotfix/*|refactor/*)
-      [ -n "$id" ] || { ci_error "code branch '$HEAD_REF' has no TASK-NNN — every code change needs a task (kit-task new / start)"; return 1; } ;;
+      [ -n "$id" ] || { ci_error "code branch '$HEAD_REF' has no TASK-NNN — every code change needs a task (kit-task new / start)"; ci_section_end kit_task_gates; return 1; } ;;
   esac
   fetch_base
+  check_migration_order || bad=1
   ids="$id"
   # a docs/chore/… branch that only names a task already review/done on the base (e.g. "docs/TASK-012-close") does not
   # re-verify it: its Docs impact table names files of the task's own PR, not of this branch
   if [ -n "$id" ]; then case "$HEAD_REF" in
     feature/*|feat/*|bugfix/*|fix/*|hotfix/*|refactor/*) ;;
-    *) f="$(git ls-tree -r --name-only "origin/$BASE_REF" -- .agent/tasks 2>/dev/null | grep -E "(^|/)$id-[^/]*\.md$" | head -n1 || true)"
+    *) f="$(git ls-tree -r --name-only "$BASE_COMMIT_REF" -- .agent/tasks 2>/dev/null | grep -E "(^|/)$id-[^/]*\.md$" | head -n1 || true)"
        if [ -n "$f" ]; then
-         case "$(git show "origin/$BASE_REF:$f" 2>/dev/null | sed -n 's/^status:[[:space:]]*//p' | head -n1 || true)" in
-           review|done) info "$id is already finished on $BASE_REF — not re-verified for branch '$HEAD_REF'"; ids="" ;;
+         case "$(git show "$BASE_COMMIT_REF:$f" 2>/dev/null | sed -n 's/^status:[[:space:]]*//p' | head -n1 || true)" in
+           review|done) info "$id is already finished on ${BASE_REF:-base} — not re-verified for branch '$HEAD_REF'"; ids="" ;;
          esac
        fi ;;
   esac; fi
@@ -123,29 +296,35 @@ cmd_task_gates() {
   # (release/revert PRs only carry tasks already verified in their own PRs)
   case "$HEAD_REF" in
     release/*|revert/*) changed_tasks="" ;;
-    *) changed_tasks="$(git diff --name-only "origin/$BASE_REF...HEAD" -- '.agent/tasks/TASK-*.md' '.agent/tasks/archive/*/TASK-*.md')" ;;
+    *) changed_tasks="$(git diff --name-only "$BASE_COMMIT_REF...HEAD" -- '.agent/tasks/TASK-*.md' '.agent/tasks/archive/*/TASK-*.md')" ;;
   esac
   for f in $changed_tasks; do
     [ -f "$f" ] || continue
     case "$(sed -n 's/^status:[[:space:]]*//p' "$f" | head -n1)" in review|done) ;; *) continue ;; esac
     # already review/done on the base branch (e.g. kit-task start archiving merged tasks) = verified in its own PR → skip
-    base_st="$( { git show "origin/$BASE_REF:$f" 2>/dev/null || git show "origin/$BASE_REF:.agent/tasks/$(basename "$f")" 2>/dev/null || true; } | sed -n 's/^status:[[:space:]]*//p' | head -n1 || true)"
+    base_st="$( { git show "$BASE_COMMIT_REF:$f" 2>/dev/null || git show "$BASE_COMMIT_REF:.agent/tasks/$(basename "$f")" 2>/dev/null || true; } | sed -n 's/^status:[[:space:]]*//p' | head -n1 || true)"
     case "$base_st" in review|done) continue ;; esac
     ids="$ids $(basename "$f" | grep -oE '^TASK-[0-9]+')"
   done
   ids="$(printf '%s\n' $ids | sort -u | tr '\n' ' ')"
-  [ -n "${ids// /}" ] || { info "no task on this branch and no task marked finished — skipped"; return 0; }
-  for t in $ids; do echo "== $t"; KIT_BASE_REF="origin/$BASE_REF" "$KIT_DIR/scripts/kit-task" verify "$t" || bad=1; done
+  if [ -z "${ids// /}" ]; then
+    info "no task on this branch and no task marked finished — skipped"
+    ci_section_end kit_task_gates
+    return $bad
+  fi
+  for t in $ids; do echo "== $t"; KIT_BASE_REF="$BASE_COMMIT_REF" "$KIT_DIR/scripts/kit-task" verify "$t" || bad=1; done
+  ci_section_end kit_task_gates
   return $bad
 }
 
 sub="${1:-}"; [ -n "$sub" ] && shift || true
 case "$sub" in
   prepare) cmd_prepare ;;
+  guard-integrity) cmd_guard_integrity ;;
   guard) cmd_guard ;;
-  scope) cmd_scope ;;
+  scope) cmd_scope "$@" ;;
   task-gates) cmd_task_gates ;;
-  "") sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  "") sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
   *)
     ran=0
     for p in "$KIT_DIR"/plugins/*/ci-"$sub".sh; do

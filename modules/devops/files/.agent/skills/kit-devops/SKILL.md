@@ -30,10 +30,10 @@ Record every Q and A in `docs/platform/PLATFORM.md` › *Clarifications Q&A* as 
 - Compose environments: base + `dev` / `staging` / `prod` overlays wired through `.agent/scripts/kit-compose` (following **kit-docker**).
 - IaC in `infra/` (Terraform modules per environment, remote state with locking, no secrets in state outputs) — plan only.
 - K8s manifests/Helm in `deploy/` (resources, probes, PDB, security context non-root/read-only FS, NetworkPolicy).
-- CI/CD in `.github/workflows/` (pinned action versions, least-privilege `permissions:`, no untrusted input in `run:` — use env vars).
+- CI/CD in `.github/workflows/` (GitHub Actions: pinned action versions, least-privilege `permissions:`, no untrusted input in `run:` — use env vars) **or** `.gitlab-ci.yml` + `.gitlab/ci/*.yml` (GitLab Free & Self-Managed CE: inline guardrail integrity, per-component jobs with `TZ=UTC`, Testcontainers DinD or non-privileged `services:`, native JUnit/JaCoCo/Cobertura/CodeQuality MR widgets, separate registry-based `scan-images` Trivy job, Protected Tag `v*` + `when: manual` production gate, Project Deploy Token `read_registry`, and Renovate via `renovate.json`).
 - Runbooks: `.agent/scripts/kit-new runbook "<alert or operation>"` — fill prerequisites/access and the stop-and-roll-back table
   (signal, check, threshold, who decides) before anyone runs it.
-- Validate: `.agent/scripts/kit-ops-lint` (hadolint, actionlint, shellcheck, terraform fmt/validate/tflint, kubeconform, compose config).
+- Validate: `.agent/scripts/kit-ops-lint` (hadolint, actionlint, GitLab CI YAML / `glab ci lint`, shellcheck, terraform fmt/validate/tflint, kubeconform, compose config).
 
 ## 3b. Steps only a human can do
 With module eng-skills, generate an interactive script with **mp-wizard** (terraform apply, creating secrets, DNS, dashboards):

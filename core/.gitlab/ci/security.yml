@@ -1,0 +1,52 @@
+# agent-kit modular GitLab CI security stage — 100% Free-tier OSS fail-hard gates.
+# Why not GitLab's built-in Free SAST/Secret-Detection/Container-Scanning templates?
+#   On GitLab Free they default to allow_failure: true and exit 0 on findings (no MR Security Widget, no Approval Policies).
+# Why not GitLab's built-in Code-Quality.gitlab-ci.yml?
+#   Deprecated in GitLab 17.3 and scheduled for removal in GitLab 19.0. Instead we publish CodeClimate JSON directly
+#   to `artifacts:reports:codequality`, which renders in the Free MR Code Quality widget.
+
+kit-sast:
+  extends: .kit-rules
+  stage: security
+  needs: [kit-guard]
+  image:
+    name: semgrep/semgrep:1.99.0
+    entrypoint: [""]
+  script:
+    - semgrep scan --config p/default --config p/secrets --severity ERROR --error --metrics=off
+
+kit-deps:
+  extends: .kit-rules
+  stage: security
+  needs: [kit-guard]
+  image:
+    name: aquasec/trivy:0.58.1
+    entrypoint: [""]
+  variables:
+    TRIVY_CACHE_DIR: "$CI_PROJECT_DIR/.trivycache"
+  cache:
+    key: trivy-db
+    paths:
+      - .trivycache
+  script:
+    # 1. Free MR Code Quality widget report
+    - trivy fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --ignore-unfixed --format template --template "@/contrib/gitlab-codequality.tpl" -o gl-codequality-trivy.json .
+    # 2. CycloneDX SBOM + copyleft licence audit (parity with kit-sec-scan sbom)
+    - trivy fs --format cyclonedx -o sbom.cdx.json .
+    - |
+      if command -v jq >/dev/null 2>&1; then
+        copyleft="$(jq -r '[.components[]? | select(any(.licenses[]?; ((.license.id // .license.name // .expression // "") | test("GPL|AGPL|LGPL|SSPL|EUPL"; "i")))) | "\(.name)@\(.version)"] | .[]' sbom.cdx.json 2>/dev/null || true)"
+        if [ -n "$copyleft" ]; then
+          echo "WARNING: copyleft licences need approval (.agent/rules/security/supply-chain.md):" >&2
+          printf '  %s\n' $copyleft | head -n 20 >&2
+        fi
+      fi
+    # 3. Blocking gate on HIGH/CRITICAL findings with fixes
+    - trivy fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - sbom.cdx.json
+    reports:
+      codequality: gl-codequality-trivy.json

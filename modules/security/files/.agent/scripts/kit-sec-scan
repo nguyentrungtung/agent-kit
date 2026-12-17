@@ -8,13 +8,16 @@ SYFT_IMG=anchore/syft:v1.18.1
 ZAP_IMG=ghcr.io/zaproxy/zaproxy:stable
 out="$KIT_DIR/local"; mkdir -p "$out"
 have_docker() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
+in_gitlab_dind() { [ "${GITLAB_CI:-}" = true ] && [[ "${DOCKER_HOST:-}" == tcp://* ]]; }
 
 case "${1:-}" in
   sbom)
     f="$out/sbom.cdx.json"
     if command -v syft >/dev/null 2>&1; then syft scan dir:. -o cyclonedx-json="$f" -q
+    elif command -v trivy >/dev/null 2>&1; then trivy fs --format cyclonedx -o "$f" -q .
+    elif in_gitlab_dind; then die "SBOM under GitLab DinD cannot bind-mount \$KIT_ROOT via docker run -v — install syft/trivy or run the dedicated kit-deps job"
     elif have_docker; then docker run --rm -v "$KIT_ROOT:/src:ro" "$SYFT_IMG" scan dir:/src -o cyclonedx-json -q > "$f"
-    else die "SBOM needs syft or Docker"; fi
+    else die "SBOM needs syft, trivy, or Docker"; fi
     info "SBOM: ${f#"$KIT_ROOT"/} ($(grep -o '"bom-ref"' "$f" | wc -l | tr -d ' ') components)"
     if command -v jq >/dev/null 2>&1; then
       copyleft="$(jq -r '[.components[]? | select(any(.licenses[]?; ((.license.id // .license.name // .expression // "") | test("GPL|AGPL|LGPL|SSPL|EUPL"; "i")))) | "\(.name)@\(.version)"] | .[]' "$f" 2>/dev/null || true)"
@@ -23,9 +26,16 @@ case "${1:-}" in
   dast)
     url="${2:-}"; [ -n "$url" ] || die "usage: kit-sec-scan dast <url of a running local/staging app>"
     case "$url" in *localhost*|*127.0.0.1*|*host.docker.internal*|*staging*|*.local*) ;; *) die "refusing DAST against '$url' — only local or staging targets (ask a human for anything else)";; esac
-    target="$(printf '%s' "$url" | sed 's#//localhost#//host.docker.internal#; s#//127.0.0.1#//host.docker.internal#')"
-    have_docker || die "DAST needs Docker"
-    docker run --rm -v "$out:/zap/wrk:rw" -t "$ZAP_IMG" zap-baseline.py -t "$target" -r zap-baseline.html -I \
-      && info "ZAP baseline report: .agent/local/zap-baseline.html" ;;
+    if command -v zap-baseline.py >/dev/null 2>&1; then
+      zap-baseline.py -t "$url" -r "$out/zap-baseline.html" -I \
+        && info "ZAP baseline report: .agent/local/zap-baseline.html"
+    elif in_gitlab_dind; then
+      die "DAST under GitLab DinD cannot bind-mount .agent/local via docker run -v — run ghcr.io/zaproxy/zaproxy:stable directly as the CI job image"
+    else
+      target="$(printf '%s' "$url" | sed 's#//localhost#//host.docker.internal#; s#//127.0.0.1#//host.docker.internal#')"
+      have_docker || die "DAST needs zap-baseline.py or Docker"
+      docker run --rm -v "$out:/zap/wrk:rw" -t "$ZAP_IMG" zap-baseline.py -t "$target" -r zap-baseline.html -I \
+        && info "ZAP baseline report: .agent/local/zap-baseline.html"
+    fi ;;
   *) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

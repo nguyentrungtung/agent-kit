@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # kit-ops-lint — lint infrastructure & delivery files that exist in this repo:
 #   Dockerfile*      → hadolint            .github/workflows → actionlint
+#   .gitlab-ci*.yml  → glab ci lint / yamllint / YAML syntax
 #   project *.sh     → shellcheck          compose*.yaml     → docker compose config
 #   *.tf             → terraform fmt/validate + tflint      k8s manifests (deploy/, k8s/) → kubeconform
-# Uses the local tool when installed, otherwise a pinned Docker image; skips (with a warning) when neither is available.
+# Uses the local tool when installed, otherwise a pinned Docker image (skipped under GitLab DinD where docker run -v
+# mounts empty directories); skips (with a warning) when neither is available.
 # agent-kit's own scripts (.agent/, .githooks/) are not linted here.
 source "$(dirname "$0")/lib.sh"
 cd "$KIT_ROOT"
@@ -14,7 +16,8 @@ SHELLCHECK_IMG=koalaman/shellcheck:v0.10.0
 KUBECONFORM_IMG=ghcr.io/yannh/kubeconform:v0.6.7-alpine
 
 failed=(); ran=0; skipped=()
-have_docker() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
+in_gitlab_dind() { [ "${GITLAB_CI:-}" = true ] && [[ "${DOCKER_HOST:-}" == tcp://* ]]; }
+have_docker() { ! in_gitlab_dind && command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
 have_compose_cli() { command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; }
 files() { git ls-files -co --exclude-standard -- "$@" 2>/dev/null | grep -vE '(^|/)(node_modules|vendor|\.agent|\.githooks)/' || true; }
 run() { # run <name> <cmd...>
@@ -30,14 +33,52 @@ if [ -n "$df" ]; then
   hl_cfg=""; [ -f "$KIT_ROOT/.agent/config/hadolint.yaml" ] && hl_cfg="--config .agent/config/hadolint.yaml"
   if command -v hadolint >/dev/null 2>&1; then run "hadolint" hadolint $hl_cfg $df
   elif have_docker; then run "hadolint (docker)" docker run --rm -v "$KIT_ROOT:/w" -w /w "$HADOLINT_IMG" hadolint $hl_cfg $df
-  else skip "hadolint (install hadolint or Docker)"; fi
+  else skip "hadolint (install hadolint$(in_gitlab_dind && echo ' — docker run -v skipped in DinD' || echo ' or Docker'))"; fi
 fi
 
 # GitHub workflows
 if [ -n "$(files '.github/workflows/*.yml' '.github/workflows/*.yaml')" ]; then
   if command -v actionlint >/dev/null 2>&1; then run "actionlint" actionlint
   elif have_docker; then run "actionlint (docker)" docker run --rm -v "$KIT_ROOT:/repo" -w /repo "$ACTIONLINT_IMG" -color
-  else skip "actionlint (install actionlint or Docker)"; fi
+  else skip "actionlint (install actionlint$(in_gitlab_dind && echo ' — docker run -v skipped in DinD' || echo ' or Docker'))"; fi
+fi
+
+# GitLab CI files (.gitlab-ci*.yml / .gitlab/ci/*.yml)
+gl_ci="$(files '.gitlab-ci.yml' '.gitlab-ci.yaml' '.gitlab-ci.kit.yml' '.gitlab/ci/*.yml' '.gitlab/ci/*.yaml')"
+if [ -n "$gl_ci" ]; then
+  yaml_check() {
+    local f="$1"
+    if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
+      python3 -c 'import sys, yaml
+with open(sys.argv[1], encoding="utf-8") as fh:
+    doc = yaml.safe_load(fh)
+if not isinstance(doc, dict):
+    sys.stderr.write("GitLab CI YAML must be a mapping\n")
+    sys.exit(1)' "$f"
+    elif command -v ruby >/dev/null 2>&1; then
+      ruby -ryaml -e 'd = YAML.load_file(ARGV[0]); abort("GitLab CI YAML must be a mapping") unless d.is_a?(Hash)' "$f"
+    else
+      return 2
+    fi
+  }
+  if command -v yamllint >/dev/null 2>&1; then
+    run "yamllint (gitlab-ci)" yamllint -d '{extends: relaxed, rules: {line-length: disable}}' $gl_ci
+  else
+    gl_checked=0
+    for gf in $gl_ci; do
+      [ -f "$gf" ] || continue
+      if (command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null) || command -v ruby >/dev/null 2>&1; then
+        run "gitlab-ci yaml ($gf)" yaml_check "$gf"
+        gl_checked=1
+      fi
+    done
+    [ $gl_checked -eq 1 ] || skip "gitlab-ci yaml (install yamllint, python3+PyYAML, or ruby)"
+  fi
+  if [ "${KIT_OPS_ONLINE:-0}" = 1 ] && command -v glab >/dev/null 2>&1 && glab auth status >/dev/null 2>&1; then
+    for gf in .gitlab-ci.yml .gitlab-ci.kit.yml; do
+      [ -f "$gf" ] && run "glab ci lint ($gf)" glab ci lint --dry-run "$gf"
+    done
+  fi
 fi
 
 # Shell scripts of the project
@@ -45,7 +86,7 @@ sh="$(files '*.sh')"
 if [ -n "$sh" ]; then
   if command -v shellcheck >/dev/null 2>&1; then run "shellcheck" shellcheck $sh
   elif have_docker; then run "shellcheck (docker)" docker run --rm -v "$KIT_ROOT:/mnt" -w /mnt "$SHELLCHECK_IMG" $sh
-  else skip "shellcheck (install shellcheck or Docker)"; fi
+  else skip "shellcheck (install shellcheck$(in_gitlab_dind && echo ' — docker run -v skipped in DinD' || echo ' or Docker'))"; fi
 fi
 
 # Compose (supports single-file root compose & Spring-style multi-profile compose via kit-compose)
@@ -108,7 +149,7 @@ k8s="$(files 'deploy/*.yaml' 'deploy/*.yml' 'k8s/*.yaml' 'k8s/*.yml' 'deploy/**/
 if [ -n "$k8s" ]; then
   if command -v kubeconform >/dev/null 2>&1; then run "kubeconform" kubeconform -strict -summary $k8s
   elif have_docker; then run "kubeconform (docker)" docker run --rm -v "$KIT_ROOT:/w" -w /w "$KUBECONFORM_IMG" -strict -summary $k8s
-  else skip "kubeconform (install kubeconform or Docker)"; fi
+  else skip "kubeconform (install kubeconform$(in_gitlab_dind && echo ' — docker run -v skipped in DinD' || echo ' or Docker'))"; fi
 fi
 
 [ ${#failed[@]} -eq 0 ] || die "ops lint failed: ${failed[*]}"

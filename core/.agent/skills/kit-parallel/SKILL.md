@@ -45,9 +45,9 @@ When multiple parallel worktree tasks finish around the same time, integrate the
    - Reconcile shared files keeping **both** upstream and current task changes (`modules.md`, `docs/daily/YYYY-MM/YYYY-MM-DD.md` via `.agent/scripts/kit-daily`, `docs/ba/RTM.md`, `docs/api/openapi.yaml`).
    - If `docs/api/openapi.yaml` changed, run `.agent/scripts/kit-run api && .agent/scripts/kit-run apigen`.
    - For code tasks, re-run `.agent/scripts/kit-run testcov` (and `.agent/scripts/kit-run check` / `ops` as applicable), refresh `.agent/scripts/kit-task review "<summary>"` if code changed vs base, then run `.agent/scripts/kit-task finish` (which archives previously merged `status: review` tasks via `sync_done` before marking the current task `review`).
-3. **Merge commit & cleanup (never squash task PRs):**
-   - Wait for required CI checks (`gh run watch <id> --exit-status`), then merge with a merge commit (never `--squash`, so `kit-task merged` tags the merge commit and per-task branch ancestry stays intact for `is_merged()` and `kit-task revert`).
-   - Avoid interactive `gh pr merge` TTY prompts (`Delete the branch locally?`) in automated agents; prefer non-interactive REST API merge or `--delete-branch=false` after checking state.
+3. **Merge commit & cleanup (never squash task PRs/MRs):**
+   - Wait for required CI checks (`kit-forge ci-watch <branch>` — GitHub: `gh run watch <id> --exit-status`, GitLab: `glab ci status --branch <branch> --wait`), then merge with a merge commit (never `--squash`, so `kit-task merged` tags the merge commit and per-task branch ancestry stays intact for `is_merged()` and `kit-task revert`).
+   - Avoid interactive CLI prompts (`gh pr merge` local delete prompt or GitLab UI squash checkbox) in automated agents; prefer `kit-forge mr-merge <id-or-branch>` (GitHub: `gh pr merge --merge --delete-branch=false`, GitLab: `glab mr merge <iid> --auto-merge --yes` without `--squash`, or REST API v4 `PUT /merge_requests/:iid/merge` with `squash=false`).
    - From the main checkout on `develop`:
      ```bash
      git fetch origin && git merge --ff-only origin/develop

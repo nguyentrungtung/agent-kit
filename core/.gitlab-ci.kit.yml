@@ -1,16 +1,22 @@
-# agent-kit CI for GitLab (GitLab Runner) — the same gates as the GitHub workflow; the logic lives in .agent/scripts/kit-ci.
+# agent-kit CI for GitLab Free & Self-Managed CE — 100% Free-tier OSS gates, same rules as GitHub Actions.
 #
-# Make it binding: Settings > Merge requests > "Pipelines must succeed"; protect main (and develop) in Settings > Repository.
-# This file uses GitLab's built-in stages (.pre and test), so it can sit next to your own pipeline: if you already have a
-# .gitlab-ci.yml, the kit left it alone and wrote this file as .gitlab-ci.kit.yml — add at the top of yours
+# Make it binding (all FREE on GitLab.com & Self-Managed CE):
+#   Settings > Merge requests > "Pipelines must succeed" + "All discussions must be resolved" + Merge method: Merge commit
+#   Settings > Repository > Protected branches (main/master, develop) & Protected tags (v*)
+#
+# This file uses GitLab's built-in stages (.pre and test), so it can sit beside your own pipeline: if you already have a
+# .gitlab-ci.yml, the kit left it alone and wrote .gitlab-ci.kit.yml — add at the top of yours:
 #     include: [{ local: .gitlab-ci.kit.yml }]
-# (your `stages:` must contain `test`; GitLab's default does).
-# `image:` needs a Docker-executor runner; on a shell executor the tools come from the runner machine.
-# Self-hosted / offline runners: mirror the images below and let `kit-ci prepare` find gitleaks in the image (it tries github.com).
-# Merge-request pipelines must be allowed: if your `workflow: rules` only allows branch pipelines, a branch with an open MR runs no kit job
-# (see .kit-rules) and without an MR pipeline kit-ci cannot check the branch name, the commits or the task gates.
+# For multi-component repos (e.g. Java + Node) or CD, see the modular templates in .gitlab/ci/{base,guard,quality,security}.yml.
+# Note: built-in CodeClimate Code-Quality template is deprecated (removed in GitLab 19.0) and built-in Free security templates
+# exit 0 without blocking — this pipeline runs OSS tools fail-hard and publishes native Free MR widgets instead.
+
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
 
 .kit-rules:
+  interruptible: true
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
@@ -21,26 +27,69 @@
   extends: .kit-rules
   image: @@GL_IMAGE@@
   variables:
-    GIT_DEPTH: "0"               # commit messages and task gates need the history
+    GIT_DEPTH: "0"               # commit messages, migrations and task gates need full history
+    TZ: "UTC"
   before_script:
     - .agent/scripts/kit-ci prepare
 
 kit-guard:
-  extends: .kit-job
+  extends: .kit-rules
   stage: .pre
+  image: alpine:3.21
+  variables:
+    GIT_DEPTH: "0"
+    TZ: "UTC"
+  before_script:
+    - |
+      if [ "$(id -u)" = 0 ] && command -v apk >/dev/null 2>&1; then
+        apk add --no-cache bash git jq perl curl ca-certificates gitleaks >/dev/null
+      else
+        .agent/scripts/kit-ci prepare
+      fi
   script:
+    # Inline guardrail-integrity check runs BEFORE invoking .agent/scripts/kit-ci from the MR branch
+    - |
+      bash -euo pipefail -c '
+        if [ "${CI_PIPELINE_SOURCE:-}" = "merge_request_event" ] && [ "${KIT_ALLOW_GUARDRAIL_EDIT:-0}" != "1" ] && [ "${KIT_ALLOW_GUARDRAIL_EDIT:-}" != "true" ]; then
+          base="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+          if [ -z "$base" ] && [ -n "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}" ]; then
+            git fetch -q origin "+refs/heads/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}:refs/remotes/origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}" || true
+            base="origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+          fi
+          if [ -n "$base" ] && git rev-parse -q --verify "${base}^{commit}" >/dev/null 2>&1; then
+            guard_re="^(\\.agent/(hooks|githooks|scripts)/|\\.githooks/|\\.claude/settings(\\.local)?\\.json\$|\\.agents/hooks\\.json\$|\\.codex/hooks\\.json\$|\\.gemini/settings\\.json\$|\\.github/workflows/|\\.gitlab-ci(\\.kit)?\\.ya?ml\$|\\.gitlab/ci/)"
+            bad=0
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              if [[ $f =~ $guard_re ]]; then
+                echo "ERROR: MR modifies guardrail/CI file before scripts run: $f (set KIT_ALLOW_GUARDRAIL_EDIT=1 after human review)" >&2
+                bad=1
+              fi
+            done < <(git -c core.quotePath=false diff --name-only --no-renames "${base}...HEAD")
+            [ "$bad" -eq 0 ] || exit 1
+          fi
+        fi
+      '
+    - .agent/scripts/kit-ci guard-integrity
     - .agent/scripts/kit-ci guard
+    - .agent/scripts/kit-ci scope --dotenv scope.env
+  artifacts:
+    reports:
+      dotenv: scope.env
+    expire_in: 1 day
 
 kit-quality:
   extends: .kit-job
   stage: test
-  needs: [kit-guard]
+  needs:
+    - job: kit-guard
+      artifacts: true
   before_script:
     - .agent/scripts/kit-ci prepare
     # @@GL_SETUP@@
   script:
-    # a docs-only merge request (kit-ci scope, ci_docs_only_regex) skips install, lint, tests and build; the gates below still run
-    - KIT_CODE="$(.agent/scripts/kit-ci scope | sed -n 's/^code=//p')"
+    # a docs-only merge request (KIT_CODE=false from kit-guard dotenv) skips install, lint, tests and build
+    - '[ -n "${KIT_CODE:-}" ] || KIT_CODE="$(.agent/scripts/kit-ci scope | sed -n "s/^code=//p")"'
     - '[ "$KIT_CODE" = false ] || .agent/scripts/kit-run install'
     - '[ "$KIT_CODE" = false ] || .agent/scripts/kit-run format_check lint typecheck'
     - '[ "$KIT_CODE" = false ] || .agent/scripts/kit-run arch'
@@ -70,5 +119,31 @@ kit-deps:
   image:
     name: aquasec/trivy:0.58.1
     entrypoint: [""]
+  variables:
+    TRIVY_CACHE_DIR: "$CI_PROJECT_DIR/.trivycache"
+  cache:
+    key: trivy-db
+    paths:
+      - .trivycache
   script:
+    # 1. Publish Free Code Quality MR widget (replaces deprecated CodeClimate template)
+    - trivy fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --ignore-unfixed --format template --template "@/contrib/gitlab-codequality.tpl" -o gl-codequality-trivy.json .
+    # 2. Generate CycloneDX SBOM + check copyleft licences (parity with kit-sec-scan sbom)
+    - trivy fs --format cyclonedx -o sbom.cdx.json .
+    - |
+      if command -v jq >/dev/null 2>&1; then
+        copyleft="$(jq -r '[.components[]? | select(any(.licenses[]?; ((.license.id // .license.name // .expression // "") | test("GPL|AGPL|LGPL|SSPL|EUPL"; "i")))) | "\(.name)@\(.version)"] | .[]' sbom.cdx.json 2>/dev/null || true)"
+        if [ -n "$copyleft" ]; then
+          echo "WARNING: copyleft licences need approval (.agent/rules/security/supply-chain.md):" >&2
+          printf '  %s\n' $copyleft | head -n 20 >&2
+        fi
+      fi
+    # 3. Fail pipeline on unaccepted HIGH/CRITICAL issues
     - trivy fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - sbom.cdx.json
+    reports:
+      codequality: gl-codequality-trivy.json
