@@ -27,8 +27,14 @@ case "${1:-}" in
     url="${2:-}"; [ -n "$url" ] || die "usage: kit-sec-scan dast <url of a running local/staging app>"
     case "$url" in *localhost*|*127.0.0.1*|*host.docker.internal*|*staging*|*.local*) ;; *) die "refusing DAST against '$url' — only local or staging targets (ask a human for anything else)";; esac
     if command -v zap-baseline.py >/dev/null 2>&1; then
-      zap-baseline.py -t "$url" -r "$out/zap-baseline.html" -I \
-        && info "ZAP baseline report: .agent/local/zap-baseline.html"
+      zap_wrk="${KIT_ZAP_WRK:-/zap/wrk}"
+      mkdir -p "$zap_wrk" 2>/dev/null || true
+      [ -d "$zap_wrk" ] && [ -w "$zap_wrk" ] || die "DAST needs a writable $zap_wrk directory (mount or create /zap/wrk before running zap-baseline.py)"
+      zap-baseline.py -t "$url" -r zap-baseline.html -I || exit $?
+      if [ -f "$zap_wrk/zap-baseline.html" ] && ! [ "$zap_wrk/zap-baseline.html" -ef "$out/zap-baseline.html" ]; then
+        cp "$zap_wrk/zap-baseline.html" "$out/zap-baseline.html"
+      fi
+      info "ZAP baseline report: .agent/local/zap-baseline.html"
     elif in_gitlab_dind; then
       die "DAST under GitLab DinD cannot bind-mount .agent/local via docker run -v — run ghcr.io/zaproxy/zaproxy:stable directly as the CI job image"
     else

@@ -50,13 +50,22 @@ if [ -n "$gl_ci" ]; then
     local f="$1"
     if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
       python3 -c 'import sys, yaml
+class _GitLabLoader(yaml.SafeLoader):
+    pass
+def _construct_reference(loader, node):
+    if not isinstance(node, yaml.SequenceNode):
+        raise yaml.constructor.ConstructorError(
+            None, None, "expected a sequence for !reference", node.start_mark
+        )
+    return loader.construct_sequence(node)
+_GitLabLoader.add_constructor("!reference", _construct_reference)
 with open(sys.argv[1], encoding="utf-8") as fh:
-    doc = yaml.safe_load(fh)
+    doc = yaml.load(fh, Loader=_GitLabLoader)
 if not isinstance(doc, dict):
     sys.stderr.write("GitLab CI YAML must be a mapping\n")
     sys.exit(1)' "$f"
     elif command -v ruby >/dev/null 2>&1; then
-      ruby -ryaml -e 'd = YAML.load_file(ARGV[0]); abort("GitLab CI YAML must be a mapping") unless d.is_a?(Hash)' "$f"
+      ruby -ryaml -rdate -e 'd = YAML.safe_load(File.read(ARGV[0]), permitted_classes: [Date, Time], aliases: true); abort("GitLab CI YAML must be a mapping") unless d.is_a?(Hash)' "$f"
     else
       return 2
     fi
