@@ -9,9 +9,9 @@
         "serena",
         "start-mcp-server",
         "--context",
-        "ide-assistant",
+        "ide",
         "--mode",
-        "read-only",
+        "planning",
         "--project",
         "."
       ]

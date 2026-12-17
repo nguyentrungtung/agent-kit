@@ -12,6 +12,9 @@ cd "$KIT_ROOT"
 
 MANAGED_FILE="$KIT_DIR/local/mcp-managed.json"
 PROFILES_FILE="$KIT_DIR/local/mcp-profiles"
+SYNC_CHANGED=0
+LAST_SYNC_OK_TARGETS=""
+LAST_SYNC_FAIL_TARGETS=""
 
 usage() {
   sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
@@ -19,15 +22,19 @@ usage() {
 
 # collect_plugins_raw → JSON object:
 #   { "<server>": { "config": <server_obj_without__kit>, "meta": { profile, transport, read_only, allow_tools, deny_tools, env_required, env_optional } } }
+# Fails immediately if any installed plugin's mcp.json or mcp.meta.json is malformed.
 collect_plugins_raw() {
-  local pdir f meta_f plugin_jsons=()
+  local pdir f meta_f parsed plugin_jsons=()
   for f in "$KIT_DIR"/plugins/*/mcp.json; do
     [ -f "$f" ] || continue
     pdir="$(dirname "$f")"
     meta_f="$pdir/mcp.meta.json"
     if [ -f "$meta_f" ]; then
-      plugin_jsons+=("$(jq -n --slurpfile doc "$f" --slurpfile meta "$meta_f" '
+      if ! parsed="$(jq -n --slurpfile doc "$f" --slurpfile meta "$meta_f" '
+        if ($doc | length) != 1 or ($doc[0] | type) != "object" then error("mcp.json must be a JSON object") else . end |
+        if ($meta | length) != 1 or ($meta[0] | type) != "object" then error("mcp.meta.json must be a JSON object") else . end |
         ($doc[0].mcpServers // {}) as $srvs |
+        if ($srvs | type) != "object" then error("mcpServers must be a JSON object") else . end |
         ($meta[0] // {}) as $mroot |
         ($mroot | del(.servers)) as $mdef |
         $srvs | with_entries(
@@ -50,10 +57,16 @@ collect_plugins_raw() {
             }
           }
         )
-      ')")
+      ')"; then
+        die "failed to parse MCP plugin definition '$f' or '$meta_f'"
+      fi
+      plugin_jsons+=("$parsed")
     else
-      plugin_jsons+=("$(jq -n --slurpfile doc "$f" '
-        ($doc[0].mcpServers // {}) | with_entries(
+      if ! parsed="$(jq -n --slurpfile doc "$f" '
+        if ($doc | length) != 1 or ($doc[0] | type) != "object" then error("mcp.json must be a JSON object") else . end |
+        ($doc[0].mcpServers // {}) as $srvs |
+        if ($srvs | type) != "object" then error("mcpServers must be a JSON object") else . end |
+        $srvs | with_entries(
           .value as $v |
           ($v._kit // {}) as $m |
           ($v | del(._kit)) as $cfg |
@@ -70,7 +83,10 @@ collect_plugins_raw() {
             }
           }
         )
-      ')")
+      ')"; then
+        die "failed to parse MCP plugin definition '$f'"
+      fi
+      plugin_jsons+=("$parsed")
     fi
   done
   if [ ${#plugin_jsons[@]} -eq 0 ]; then
@@ -106,12 +122,61 @@ filter_raw() { # filter_raw <raw_json> <profiles_csv> [<server_filter>]
   '
 }
 
+# Return JSON array of env_optional variable NAMES that are currently non-empty in the environment.
+# Never passes secret values into argv or jq.
+set_optional_env_names() { # set_optional_env_names <raw_json>
+  local raw="$1" v names=()
+  while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    case "$v" in
+      ''|*[!A-Za-z0-9_]*|[0-9]*) continue ;;
+    esac
+    if [ -n "${!v:-}" ]; then
+      names+=("$v")
+    fi
+  done < <(printf '%s' "$raw" | jq -r '[.[].meta.env_optional[]?] | unique[]')
+  if [ ${#names[@]} -eq 0 ]; then
+    echo '[]'
+  else
+    printf '%s\n' "${names[@]}" | jq -R . | jq -s .
+  fi
+}
+
+# Omit HTTP headers that reference an unset env_optional variable (not in env_required),
+# preserving anonymous usage when optional credentials are absent and keeping env-backed
+# placeholders (never literal secrets) when the optional variable is set.
+resolve_optional_headers() { # resolve_optional_headers <raw_json>
+  local raw="$1" set_opt
+  set_opt="$(set_optional_env_names "$raw")"
+  printf '%s' "$raw" | jq --argjson set_opt "$set_opt" '
+    with_entries(
+      (.value.meta.env_optional // []) as $opt |
+      (.value.meta.env_required // []) as $req |
+      if ((.value.config.headers // {}) | type) == "object" and ((.value.config.headers // {}) | length) > 0 then
+        (.value.config.headers | with_entries(
+          if (.value | type) == "string" then
+            ([.value | match("\\$\\{([A-Za-z_][A-Za-z0-9_]*)\\}"; "g") | .captures[0].string] | unique) as $refs |
+            if ($refs | any(. as $v | ($opt | index($v)) != null and ($req | index($v)) == null and ($set_opt | index($v)) == null)) then
+              empty
+            else . end
+          else . end
+        )) as $new_hdrs |
+        if ($new_hdrs | length) > 0 then
+          .value.config.headers = $new_hdrs
+        else
+          .value.config |= del(.headers)
+        end
+      else . end
+    )
+  '
+}
+
 validate_no_literal_secrets() { # validate_no_literal_secrets <filtered_raw_json>
   local raw="$1" violations
   violations="$(printf '%s' "$raw" | jq -r '
     def has_env_ref: test("\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}|^\\$[A-Za-z_][A-Za-z0-9_]*$");
     def is_secret_key: test("(?i)(secret|token|password|passwd|api[_-]?key|authorization|auth[_-]?header|credential|private[_-]?key|(^|_)(uri|dsn)$|connection[_-]?string)");
-    def is_secret_header: test("(?i)^(authorization|x-api-key|api-key|x-auth-token|cookie)$");
+    def is_secret_header: test("(?i)^(authorization|x-api-key|api-key|context7[_-]?api[_-]?key|x-auth-token|cookie)$");
     def has_url_cred:
       [capture("://[^/\\s:@]+:(?<pw>[^/\\s@]+)@")? | .pw | select(length > 0 and (has_env_ref | not))] | length > 0;
     def has_known_prefix:
@@ -196,6 +261,12 @@ render_claude() { # raw_filtered → claude mcpServers map
   '
 }
 
+render_claude_deny_rules() { # raw_filtered → JSON array of "mcp__<server>__<tool>" rules from meta.deny_tools
+  printf '%s' "$1" | jq -c '
+    [ to_entries[] | .key as $srv | (.value.meta.deny_tools // [])[] | "mcp__\($srv)__\(.)" ] | unique | sort
+  '
+}
+
 render_gemini_servers() { # raw_filtered → gemini mcpServers map
   printf '%s' "$1" | jq '
     with_entries(
@@ -236,116 +307,535 @@ render_codex_toml() { # raw_filtered → TOML body for [mcp_servers.*] entries
   printf '%s' "$1" | jq -r '
     def toml_key: if test("^[A-Za-z0-9_-]+$") then . else tojson end;
     def toml_arr: "[" + (map(tojson) | join(", ")) + "]";
+    def is_env_name: test("^[A-Za-z_][A-Za-z0-9_]*$");
+    def exact_env_ref:
+      if (type == "string") and test("^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$") then
+        sub("^\\$\\{"; "") | sub("\\}$"; "")
+      else null end;
     to_entries | sort_by(.key) | map(
       .key as $k |
       ($k | toml_key) as $tk |
       .value.meta as $m |
       .value.config as $c |
+      (($c.env // {}) | to_entries | sort_by(.key)) as $env_entries |
+      ($env_entries | map(
+        (.value | exact_env_ref) as $src |
+        select($src != null and (.key | is_env_name) and $src == .key) | $src
+      )) as $same_env_vars |
+      ($env_entries | map(
+        (.value | exact_env_ref) as $src |
+        select($src != null and (.key | is_env_name) and $src != .key) | { key: .key, src: $src }
+      )) as $remap_env |
+      ($env_entries | map(
+        (.value | exact_env_ref) as $src |
+        select($src == null or (.key | is_env_name | not))
+      )) as $lit_env |
+      (($same_env_vars + ($remap_env | map(.src))) | unique | sort) as $env_vars |
       (
         ["[mcp_servers.\($tk)]"]
         + (if ($m.transport == "http") then
+            (($c.headers // {}) | to_entries | sort_by(.key)) as $hdrs |
+            ($hdrs | map(select(.key == "Authorization" and ((.value | type) == "string") and (.value | test("^Bearer[[:space:]]+\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$"))))) as $bearer_hdr |
+            ($hdrs | map(
+              select((.key == "Authorization" and ($bearer_hdr | length) > 0) | not) |
+              (.value | exact_env_ref) as $src |
+              select($src != null) | { key: .key, src: $src }
+            )) as $env_hdrs |
+            ($hdrs | map(
+              select((.key == "Authorization" and ($bearer_hdr | length) > 0) | not) |
+              (.value | exact_env_ref) as $src |
+              select($src == null)
+            )) as $lit_hdrs |
             ["url = \((($c.url // $c.httpUrl) | tojson))"]
-            + (if (($c.headers.Authorization // "") | test("^Bearer[[:space:]]+\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$")) then
-                ["bearer_token_env_var = \((($c.headers.Authorization | sub("^Bearer[[:space:]]+\\$\\{"; "") | sub("\\}$"; "")) | tojson))"]
+            + (if ($bearer_hdr | length) > 0 then
+                ["bearer_token_env_var = \((($bearer_hdr[0].value | sub("^Bearer[[:space:]]+\\$\\{"; "") | sub("\\}$"; "")) | tojson))"]
               else [] end)
-            + (if (($c.headers // {} | del(.Authorization)) | length) > 0 then
-                ["http_headers = { " + (($c.headers | del(.Authorization) | to_entries | map("\(.key | toml_key) = \(.value | tojson)") | join(", "))) + " }"]
+            + (if ($env_hdrs | length) > 0 then
+                ["env_http_headers = { " + ($env_hdrs | map("\(.key | toml_key) = \(.src | tojson)") | join(", ")) + " }"]
+              else [] end)
+            + (if ($lit_hdrs | length) > 0 then
+                ["http_headers = { " + ($lit_hdrs | map("\(.key | toml_key) = \(.value | tojson)") | join(", ")) + " }"]
               else [] end)
           else
-            ["command = \(($c.command | tojson))"]
-            + (if ($c.args // [] | length) > 0 then ["args = \((($c.args // []) | toml_arr))"] else [] end)
+            if ($remap_env | length) > 0 then
+              (($remap_env | map("[ -z \"${\(.src)+x}\" ] || export \(.key)=\"$\(.src)\"") | join("; ")) + "; exec \"$@\"") as $wrap_cmd |
+              ["command = \"/bin/sh\""]
+              + ["args = \((["-c", $wrap_cmd, "sh", $c.command] + ($c.args // [])) | toml_arr)"]
+            else
+              ["command = \(($c.command | tojson))"]
+              + (if ($c.args // [] | length) > 0 then ["args = \((($c.args // []) | toml_arr))"] else [] end)
+            end
+            + (if ($env_vars | length) > 0 then ["env_vars = \($env_vars | toml_arr)"] else [] end)
           end)
         + (if ($m.allow_tools | length) > 0 then ["enabled_tools = \($m.allow_tools | toml_arr)"] else [] end)
         + (if ($m.deny_tools | length) > 0 then ["disabled_tools = \($m.deny_tools | toml_arr)"] else [] end)
-        + (if ($c.env // {} | length) > 0 then
+        + (if ($lit_env | length) > 0 then
             ["", "[mcp_servers.\($tk).env]"]
-            + ($c.env | to_entries | sort_by(.key) | map("\(.key | toml_key) = \(.value | tojson)"))
+            + ($lit_env | map("\(.key | toml_key) = \(.value | tojson)"))
           else [] end)
       ) | join("\n")
     ) | join("\n\n")
   '
 }
 
-read_managed_keys() { # → JSON array of previously managed server names
+# Parse [mcp_servers.<name>] (and subtables) from a Codex TOML file.
+# Args: <toml_file> [<outside_only:0|1>]
+# Prints unique decoded server names (one per line). Fails (non-zero) on unbalanced kit:mcp markers when outside_only=1.
+codex_list_tables() {
+  local file="$1" outside_only="${2:-0}"
+  [ -f "$file" ] || return 0
+  OUTSIDE_ONLY="$outside_only" perl -e '
+    use strict;
+    use warnings;
+    my $file = $ARGV[0];
+    open my $fh, "<", $file or exit 1;
+    local $/;
+    my $txt = <$fh>;
+    close $fh;
+    $txt //= "";
+
+    if ($ENV{OUTSIDE_ONLY}) {
+      my $has_start = ($txt =~ /^# kit:mcp:start\r?$/m) ? 1 : 0;
+      my $has_end   = ($txt =~ /^# kit:mcp:end\r?$/m)   ? 1 : 0;
+      if ($has_start != $has_end) {
+        print STDERR "unbalanced # kit:mcp:start / # kit:mcp:end markers in $file\n";
+        exit 2;
+      }
+      if ($has_start && $has_end) {
+        $txt =~ s/^# kit:mcp:start\r?\n.*?^# kit:mcp:end\r?\n?//ms;
+      }
+    }
+
+    my %seen;
+    for my $line (split /\r?\n/, $txt) {
+      if ($line =~ /^\s*\[\s*mcp_servers\s*\.\s*(?:"((?:[^"\\]|\\.)*)"|\x27([^\x27]*)\x27|([A-Za-z0-9_-]+))(?:\s*\.\s*[^\]]+)?\s*\](?:\s*(?:#.*)?)?$/) {
+        my $name;
+        if (defined $1) {
+          $name = $1;
+          $name =~ s/\\(["\\])/$1/g;
+        } elsif (defined $2) {
+          $name = $2;
+        } else {
+          $name = $3;
+        }
+        if (!$seen{$name}++) {
+          print "$name\n";
+        }
+      }
+    }
+  ' "$file"
+}
+
+# Verify that [mcp_servers.<server>] in .codex/config.toml properly forwards parent_var into child_var
+# (and does not leave a literal "${...}" placeholder in [mcp_servers.<server>.env]).
+codex_check_server_env() { # codex_check_server_env <toml_file> <server> <child_var> <parent_var>
+  local file="$1" srv="$2" child="$3" parent="$4"
+  [ -f "$file" ] || return 1
+  SRV="$srv" CHILD="$child" PARENT="$parent" perl -e '
+    use strict;
+    use warnings;
+    my ($srv, $child, $parent) = ($ENV{SRV}, $ENV{CHILD}, $ENV{PARENT});
+    open my $fh, "<", $ARGV[0] or exit 1;
+    my ($cur_srv, $cur_sub) = ("", "");
+    my ($found, $has_env_var, $has_remap, $has_literal_placeholder) = (0, 0, 0, 0);
+    while (my $line = <$fh>) {
+      $line =~ s/\r?\n$//;
+      if ($line =~ /^\s*\[/) {
+        ($cur_srv, $cur_sub) = ("", "");
+        if ($line =~ /^\s*\[\s*mcp_servers\s*\.\s*(?:"((?:[^"\\]|\\.)*)"|\x27([^\x27]*)\x27|([A-Za-z0-9_-]+))(?:\s*\.\s*([A-Za-z0-9_-]+))?\s*\](?:\s*(?:#.*)?)?$/) {
+          my $name = defined($1) ? do { my $x = $1; $x =~ s/\\(["\\])/$1/g; $x } : defined($2) ? $2 : $3;
+          my $sub = $4 // "";
+          if ($name eq $srv) {
+            $cur_srv = $name;
+            $cur_sub = $sub;
+            $found = 1 if $sub eq "";
+          }
+        }
+        next;
+      }
+      next if $cur_srv eq "";
+      if ($cur_sub eq "") {
+        if ($line =~ /^\s*env_vars\s*=\s*\[(.*)\]/) {
+          my $arr = $1;
+          while ($arr =~ /"((?:[^"\\]|\\.)*)"|\x27([^\x27]*)\x27/g) {
+            my $v = defined($1) ? $1 : $2;
+            $has_env_var = 1 if $v eq $parent;
+          }
+        }
+        if ($child ne $parent && $line =~ /^\s*args\s*=\s*\[(.*)\]/) {
+          my $arr = $1;
+          my $unesc = $arr;
+          $unesc =~ s/\\(["\\])/$1/g;
+          $has_remap = 1 if $unesc =~ /\bexport\s+\Q$child\E="\$\Q$parent\E"/;
+        }
+      } elsif ($cur_sub eq "env") {
+        if ($line =~ /^\s*(?:"\Q$child\E"|\x27\Q$child\E\x27|\Q$child\E)\s*=\s*(?:"([^"]*)"|\x27([^\x27]*)\x27)/) {
+          my $val = defined($1) ? $1 : $2;
+          $has_literal_placeholder = 1 if $val =~ /\$\{[A-Za-z_][A-Za-z0-9_]*\}/;
+        }
+      }
+    }
+    close $fh;
+    exit 1 unless $found && $has_env_var && !$has_literal_placeholder;
+    exit 1 if $child ne $parent && !$has_remap;
+    exit 0;
+  ' "$file"
+}
+
+# Verify that [mcp_servers.<server>] in .codex/config.toml matches expected bearer_token_env_var ("" if none expected).
+codex_check_bearer_env() { # codex_check_bearer_env <toml_file> <server> <expected_var_or_empty>
+  local file="$1" srv="$2" expect="$3"
+  [ -f "$file" ] || return 1
+  SRV="$srv" EXPECT="$expect" perl -e '
+    use strict;
+    use warnings;
+    my ($srv, $expect) = ($ENV{SRV}, $ENV{EXPECT});
+    open my $fh, "<", $ARGV[0] or exit 1;
+    my ($in_srv, $actual) = (0, "");
+    while (my $line = <$fh>) {
+      $line =~ s/\r?\n$//;
+      if ($line =~ /^\s*\[/) {
+        $in_srv = 0;
+        if ($line =~ /^\s*\[\s*mcp_servers\s*\.\s*(?:"((?:[^"\\]|\\.)*)"|\x27([^\x27]*)\x27|([A-Za-z0-9_-]+))\s*\](?:\s*(?:#.*)?)?$/) {
+          my $name = defined($1) ? do { my $x = $1; $x =~ s/\\(["\\])/$1/g; $x } : defined($2) ? $2 : $3;
+          $in_srv = 1 if $name eq $srv;
+        }
+        next;
+      }
+      next unless $in_srv;
+      if ($line =~ /^\s*bearer_token_env_var\s*=\s*(?:"((?:[^"\\]|\\.)*)"|\x27([^\x27]*)\x27)/) {
+        $actual = defined($1) ? $1 : $2;
+      }
+    }
+    close $fh;
+    exit($actual eq $expect ? 0 : 1);
+  ' "$file"
+}
+
+read_managed_state() { # → normalized per-target ownership JSON object
   if [ -f "$MANAGED_FILE" ]; then
-    jq -c 'if type == "object" then (.managed // []) elif type == "array" then . else [] end' "$MANAGED_FILE" 2>/dev/null || echo '[]'
+    jq -c '
+      if type == "object" and has("targets") then
+        {
+          targets: {
+            claude: ((.targets.claude // []) | unique | sort),
+            gemini: ((.targets.gemini // []) | unique | sort),
+            codex: ((.targets.codex // []) | unique | sort),
+            antigravity: ((.targets.antigravity // []) | unique | sort)
+          },
+          claude_deny: ((.claude_deny // []) | unique | sort),
+          managed: ((.managed // []) | unique | sort)
+        }
+      elif type == "object" then
+        ((.managed // []) | unique | sort) as $m |
+        {
+          targets: { claude: $m, gemini: $m, codex: $m, antigravity: $m },
+          claude_deny: [],
+          managed: $m
+        }
+      elif type == "array" then
+        (. | unique | sort) as $m |
+        {
+          targets: { claude: $m, gemini: $m, codex: $m, antigravity: $m },
+          claude_deny: [],
+          managed: $m
+        }
+      else
+        error("invalid managed registry")
+      end
+    ' "$MANAGED_FILE" 2>/dev/null || echo '{"targets":{"claude":[],"gemini":[],"codex":[],"antigravity":[]},"claude_deny":[],"managed":[]}'
   else
-    echo '[]'
+    echo '{"targets":{"claude":[],"gemini":[],"codex":[],"antigravity":[]},"claude_deny":[],"managed":[]}'
   fi
 }
 
-write_managed_keys() { # write_managed_keys <json_array>
-  local arr="$1" tmp
+write_managed_state() { # write_managed_state <claude_arr> <gemini_arr> <codex_arr> <agy_arr> <claude_deny_arr>
+  local c="$1" g="$2" x="$3" a="$4" cd="$5" tmp
   mkdir -p "$(dirname "$MANAGED_FILE")"
   tmp="$(mktemp)"
-  if jq -n --argjson m "$arr" '{ managed: ($m | unique | sort) }' > "$tmp" 2>/dev/null; then
-    mv "$tmp" "$MANAGED_FILE"
-  else
+  if ! jq -n \
+    --argjson c "$c" \
+    --argjson g "$g" \
+    --argjson x "$x" \
+    --argjson a "$a" \
+    --argjson cd "$cd" '
+    {
+      targets: {
+        claude: ($c | unique | sort),
+        gemini: ($g | unique | sort),
+        codex: ($x | unique | sort),
+        antigravity: ($a | unique | sort)
+      },
+      claude_deny: ($cd | unique | sort),
+      managed: (($c + $g + $x + $a) | unique | sort)
+    }
+  ' > "$tmp" 2>/dev/null; then
     rm -f "$tmp"
+    warn "failed to render MCP managed registry '$MANAGED_FILE'"
+    return 1
   fi
+  if ! mv "$tmp" "$MANAGED_FILE"; then
+    rm -f "$tmp"
+    warn "failed to write MCP managed registry '$MANAGED_FILE'"
+    return 1
+  fi
+  return 0
 }
 
 # sync_json_mcp_file <dest_json> <servers_json> <prune_keys_json>
 # Updates managed servers (plugin definitions win over stale entries), prunes listed keys, preserves user servers & non-MCP keys.
+# Returns 0 on success (sets SYNC_CHANGED=1 if written, 0 if unchanged), 1 on parse/write error.
 sync_json_mcp_file() {
-  local dst="$1" srvs="$2" prune="${3:-[]}" tmp existed=0
-  mkdir -p "$(dirname "$dst")"
+  local dst="$1" srvs="$2" prune="${3:-[]}" tmp existed=0 srvs_len
+  SYNC_CHANGED=0
+  srvs_len="$(printf '%s' "$srvs" | jq 'length')"
+  if [ ! -f "$dst" ] && [ "$srvs_len" -eq 0 ]; then
+    return 0
+  fi
+  if ! mkdir -p "$(dirname "$dst")"; then
+    warn "failed to create directory for '$dst'"
+    return 1
+  fi
   if [ -f "$dst" ]; then
     existed=1
   else
-    echo '{}' > "$dst"
+    if ! printf '{}\n' > "$dst"; then
+      warn "failed to initialize '$dst'"
+      return 1
+    fi
   fi
-  tmp="$(mktemp)"
+  tmp="$(mktemp)" || { [ $existed -eq 1 ] || rm -f "$dst"; warn "mktemp failed for '$dst'"; return 1; }
   if ! jq --argjson s "$srvs" --argjson p "$prune" '
+    if type != "object" then error("root must be a JSON object") else . end |
     (.mcpServers // {}) as $cur |
+    if ($cur | type) != "object" then error("mcpServers must be a JSON object") else . end |
     (reduce $p[] as $k ($cur; del(.[$k]))) as $cleaned |
     .mcpServers = ($cleaned + $s)
   ' "$dst" > "$tmp" 2>/dev/null; then
     rm -f "$tmp"
     [ $existed -eq 1 ] || rm -f "$dst"
+    warn "failed to update MCP config '$dst' (invalid JSON)"
     return 1
   fi
   if [ $existed -eq 1 ] && jq -e --slurpfile a "$dst" --slurpfile b "$tmp" -n '$a[0] == $b[0]' >/dev/null 2>&1; then
     rm -f "$tmp"
+    return 0
+  fi
+  if ! mv "$tmp" "$dst"; then
+    rm -f "$tmp"
+    [ $existed -eq 1 ] || rm -f "$dst"
+    warn "failed to write MCP config '$dst'"
     return 1
   fi
-  mv "$tmp" "$dst"
+  SYNC_CHANGED=1
   return 0
 }
 
-sync_codex_toml() { # sync_codex_toml <dest_toml> <toml_body>
-  local dst="$1" body="$2" tmp block
-  mkdir -p "$(dirname "$dst")"
+# sync_claude_target <dst_mcp> <dst_local> <servers_json> <prune_keys_json> <desired_deny_json> <prune_deny_json>
+# Syncs .mcp.json AND enforces meta.deny_tools via .claude/settings.local.json permissions.deny atomically per target.
+# Returns 0 on success (SYNC_CHANGED=1 if either file changed, 0 if unchanged), 1 on error (leaving files unmodified on validation error).
+sync_claude_target() {
+  local dst="$1" local_dst="$2" srvs="$3" prune="${4:-[]}" desired_deny="${5:-[]}" prune_deny="${6:-[]}"
+  local tmp_mcp="" tmp_local="" mcp_existed=0 local_existed=0 need_local=0 mcp_changed=0 local_changed=0
+  local d_len p_len srvs_len
+  SYNC_CHANGED=0
+  srvs_len="$(printf '%s' "$srvs" | jq 'length')"
+  d_len="$(printf '%s' "$desired_deny" | jq 'length')"
+  p_len="$(printf '%s' "$prune_deny" | jq 'length')"
+  if [ "$d_len" -gt 0 ] || { [ "$p_len" -gt 0 ] && [ -f "$local_dst" ]; }; then
+    need_local=1
+  fi
+
+  # 1. Stage .mcp.json (skip creating an empty file when only pruning a nonexistent .mcp.json)
+  [ -f "$dst" ] && mcp_existed=1 || true
+  if [ "$mcp_existed" -eq 1 ] || [ "$srvs_len" -gt 0 ]; then
+    if ! mkdir -p "$(dirname "$dst")"; then
+      warn "failed to create directory for '$dst'"
+      return 1
+    fi
+    tmp_mcp="$(mktemp)" || { warn "mktemp failed for '$dst'"; return 1; }
+    if [ "$mcp_existed" -eq 1 ]; then
+      if ! jq --argjson s "$srvs" --argjson p "$prune" '
+        if type != "object" then error("root must be a JSON object") else . end |
+        (.mcpServers // {}) as $cur |
+        if ($cur | type) != "object" then error("mcpServers must be a JSON object") else . end |
+        (reduce $p[] as $k ($cur; del(.[$k]))) as $cleaned |
+        .mcpServers = ($cleaned + $s)
+      ' "$dst" > "$tmp_mcp" 2>/dev/null; then
+        rm -f "$tmp_mcp"
+        warn "failed to update Claude MCP config '$dst' (invalid JSON)"
+        return 1
+      fi
+      if ! jq -e --slurpfile a "$dst" --slurpfile b "$tmp_mcp" -n '$a[0] == $b[0]' >/dev/null 2>&1; then
+        mcp_changed=1
+      fi
+    else
+      if ! jq -n --argjson s "$srvs" '{ mcpServers: $s }' > "$tmp_mcp" 2>/dev/null; then
+        rm -f "$tmp_mcp"
+        warn "failed to render Claude MCP config '$dst'"
+        return 1
+      fi
+      mcp_changed=1
+    fi
+  fi
+
+  # 2. Stage .claude/settings.local.json (if any deny_tools need adding or pruning)
+  if [ "$need_local" -eq 1 ]; then
+    if ! mkdir -p "$(dirname "$local_dst")"; then
+      rm -f "$tmp_mcp"
+      warn "failed to create directory for '$local_dst'"
+      return 1
+    fi
+    [ -f "$local_dst" ] && local_existed=1 || true
+    tmp_local="$(mktemp)" || { rm -f "$tmp_mcp"; warn "mktemp failed for '$local_dst'"; return 1; }
+    if [ "$local_existed" -eq 1 ]; then
+      if ! jq --argjson add "$desired_deny" --argjson del "$prune_deny" '
+        if type != "object" then error("root must be a JSON object") else . end |
+        (.permissions // {}) as $perm |
+        if ($perm | type) != "object" then error("permissions must be a JSON object") else . end |
+        ($perm.deny // []) as $cur |
+        if ($cur | type) != "array" then error("permissions.deny must be an array") else . end |
+        ($cur | map(select(. as $x | ($del | index($x)) == null))) as $kept |
+        ($kept + ($add | map(select(. as $x | ($kept | index($x)) == null)))) as $next |
+        .permissions = ($perm + { deny: $next })
+      ' "$local_dst" > "$tmp_local" 2>/dev/null; then
+        rm -f "$tmp_mcp" "$tmp_local"
+        warn "failed to update Claude MCP deny rules in '$local_dst' (invalid JSON)"
+        return 1
+      fi
+      if ! jq -e --slurpfile a "$local_dst" --slurpfile b "$tmp_local" -n '$a[0] == $b[0]' >/dev/null 2>&1; then
+        local_changed=1
+      fi
+    else
+      if ! jq -n --argjson add "$desired_deny" '{ permissions: { deny: $add } }' > "$tmp_local" 2>/dev/null; then
+        rm -f "$tmp_mcp" "$tmp_local"
+        warn "failed to render Claude MCP deny rules for '$local_dst'"
+        return 1
+      fi
+      local_changed=1
+    fi
+  fi
+
+  # 3. Commit staged writes (deny rules first so tools are never exposed before deny rules land)
+  if [ "$local_changed" -eq 1 ]; then
+    if ! mv "$tmp_local" "$local_dst"; then
+      rm -f "$tmp_mcp" "$tmp_local"
+      warn "failed to write Claude MCP deny rules '$local_dst'"
+      return 1
+    fi
+    SYNC_CHANGED=1
+  elif [ -n "$tmp_local" ]; then
+    rm -f "$tmp_local"
+  fi
+
+  if [ "$mcp_changed" -eq 1 ]; then
+    if ! mv "$tmp_mcp" "$dst"; then
+      rm -f "$tmp_mcp"
+      warn "failed to write Claude MCP config '$dst'"
+      return 1
+    fi
+    SYNC_CHANGED=1
+  elif [ -n "$tmp_mcp" ]; then
+    rm -f "$tmp_mcp"
+  fi
+  return 0
+}
+
+# sync_codex_toml <dest_toml> <toml_body>
+# Returns 0 on success (sets SYNC_CHANGED=1 if written, 0 if unchanged), 1 on error.
+sync_codex_toml() {
+  local dst="$1" body="$2" tmp block has_start=0 has_end=0
+  SYNC_CHANGED=0
+  if ! mkdir -p "$(dirname "$dst")"; then
+    warn "failed to create directory for '$dst'"
+    return 1
+  fi
   if [ -n "$body" ]; then
     block="$(printf '# kit:mcp:start\n%s\n# kit:mcp:end' "$body")"
   else
     block="$(printf '# kit:mcp:start\n# kit:mcp:end')"
   fi
-  tmp="$(mktemp)"
+  tmp="$(mktemp)" || { warn "mktemp failed for '$dst'"; return 1; }
   if [ -f "$dst" ]; then
-    if grep -q '^# kit:mcp:start$' "$dst" && grep -q '^# kit:mcp:end$' "$dst"; then
-      BLOCK="$block" perl -0777 -pe 's/^# kit:mcp:start\n.*?^# kit:mcp:end\n?/$ENV{BLOCK}\n/ms' "$dst" > "$tmp"
+    grep -q '^# kit:mcp:start$' "$dst" && has_start=1 || true
+    grep -q '^# kit:mcp:end$' "$dst" && has_end=1 || true
+    if [ "$has_start" -ne "$has_end" ]; then
+      rm -f "$tmp"
+      warn "malformed # kit:mcp:start / # kit:mcp:end markers in '$dst'"
+      return 1
+    fi
+    # Defense-in-depth: refuse to write duplicate [mcp_servers.<k>] tables colliding with manual outside entries
+    if [ -n "$body" ]; then
+      local outside_t body_tmp body_t dup=""
+      if ! outside_t="$(codex_list_tables "$dst" 1)"; then
+        rm -f "$tmp"
+        warn "failed to inspect manual tables in '$dst'"
+        return 1
+      fi
+      body_tmp="$(mktemp)" || { rm -f "$tmp"; return 1; }
+      printf '%s\n' "$body" > "$body_tmp"
+      body_t="$(codex_list_tables "$body_tmp" 0)" || { rm -f "$tmp" "$body_tmp"; return 1; }
+      rm -f "$body_tmp"
+      if [ -n "$outside_t" ] && [ -n "$body_t" ]; then
+        local bt
+        while IFS= read -r bt; do
+          [ -n "$bt" ] || continue
+          if printf '%s\n' "$outside_t" | grep -Fxq -- "$bt"; then
+            dup="${dup:+$dup, }$bt"
+          fi
+        done <<< "$body_t"
+        if [ -n "$dup" ]; then
+          rm -f "$tmp"
+          warn "refusing to create duplicate Codex [mcp_servers.*] table(s): $dup"
+          return 1
+        fi
+      fi
+    fi
+
+    if [ "$has_start" -eq 1 ] && [ "$has_end" -eq 1 ]; then
+      if ! BLOCK="$block" perl -0777 -pe 's/^# kit:mcp:start\n.*?^# kit:mcp:end\n?/$ENV{BLOCK}\n/ms' "$dst" > "$tmp"; then
+        rm -f "$tmp"
+        warn "failed to update managed block in '$dst'"
+        return 1
+      fi
     else
-      cat "$dst" > "$tmp"
+      if ! cat "$dst" > "$tmp"; then
+        rm -f "$tmp"
+        warn "failed to read '$dst'"
+        return 1
+      fi
       # ensure trailing newline before managed block
       [ ! -s "$tmp" ] || [ "$(tail -c 1 "$tmp" | wc -l)" -gt 0 ] || printf '\n' >> "$tmp"
       [ ! -s "$tmp" ] || printf '\n' >> "$tmp"
-      printf '%s\n' "$block" >> "$tmp"
+      if ! printf '%s\n' "$block" >> "$tmp"; then
+        rm -f "$tmp"
+        warn "failed to append managed block for '$dst'"
+        return 1
+      fi
     fi
     if cmp -s "$dst" "$tmp"; then
       rm -f "$tmp"
-      return 1
+      return 0
     fi
   else
-    printf '%s\n' "$block" > "$tmp"
+    if ! printf '%s\n' "$block" > "$tmp"; then
+      rm -f "$tmp"
+      warn "failed to render '$dst'"
+      return 1
+    fi
   fi
-  mv "$tmp" "$dst"
+  if ! mv "$tmp" "$dst"; then
+    rm -f "$tmp"
+    warn "failed to write '$dst'"
+    return 1
+  fi
+  SYNC_CHANGED=1
   return 0
 }
 
 ensure_antigravity_plugin() { # ensure .agents/plugins/agent-kit-mcp/plugin.json exists
   local pdir="$KIT_ROOT/.agents/plugins/agent-kit-mcp"
-  mkdir -p "$pdir"
+  mkdir -p "$pdir" || return 1
   if [ ! -f "$pdir/plugin.json" ]; then
     cat > "$pdir/plugin.json" <<'EOF'
 {
@@ -358,17 +848,23 @@ EOF
 
 write_canonical() { # write_canonical <servers_json>
   local srvs="$1" dst="$KIT_DIR/mcp.json" tmp
-  mkdir -p "$KIT_DIR"
-  tmp="$(mktemp)"
+  mkdir -p "$KIT_DIR" || return 1
+  tmp="$(mktemp)" || return 1
   if ! jq -n --argjson s "$srvs" '{ mcpServers: $s }' > "$tmp"; then
     rm -f "$tmp"
+    warn "failed to render canonical MCP registry '$dst'"
     return 1
   fi
   if [ -f "$dst" ] && jq -e --slurpfile a "$dst" --slurpfile b "$tmp" -n '$a[0] == $b[0]' >/dev/null 2>&1; then
     rm -f "$tmp"
-  else
-    mv "$tmp" "$dst"
+    return 0
   fi
+  if ! mv "$tmp" "$dst"; then
+    rm -f "$tmp"
+    warn "failed to write canonical MCP registry '$dst'"
+    return 1
+  fi
+  return 0
 }
 
 enabled_harnesses() {
@@ -386,6 +882,9 @@ check_env_vars_set() { # check_env_vars_set <json_array_of_names> → prints mis
   local req_json="$1" v miss=""
   while IFS= read -r v; do
     [ -n "$v" ] || continue
+    case "$v" in
+      ''|*[!A-Za-z0-9_]*|[0-9]*) continue ;;
+    esac
     if [ -z "${!v:-}" ]; then
       miss="${miss:+$miss }$v"
     fi
@@ -395,7 +894,8 @@ check_env_vars_set() { # check_env_vars_set <json_array_of_names> → prints mis
 
 cmd_status() {
   command -v jq >/dev/null 2>&1 || die "jq is required for kit-mcp"
-  local raw active_raw profs keys k prof trn act cmd url req_env miss_env avail detail active_count=0
+  local raw active_raw harness_active_raw profs keys k prof trn act cmd url req_env miss_env avail detail active_count=0
+  local har unsynced=0
   raw="$(collect_plugins_raw)"
   keys="$(printf '%s' "$raw" | jq -r 'keys[]?' || true)"
   if [ -z "$keys" ]; then
@@ -404,8 +904,11 @@ cmd_status() {
   fi
   profs="$(active_profiles_csv)"
   active_raw="$(filter_raw "$raw" "$profs")"
+  harness_active_raw="$(resolve_optional_headers "$active_raw")"
+  har="$(enabled_harnesses)"
   printf '%-16s %-10s %-6s %-7s %-12s %s\n' SERVER PROFILE TYPE ACTIVE STATUS COMMAND/URL
-  for k in $keys; do
+  while IFS= read -r k; do
+    [ -n "$k" ] || continue
     prof="$(printf '%s' "$raw" | jq -r --arg k "$k" '.[$k].meta.profile // "core"')"
     trn="$(printf '%s' "$raw" | jq -r --arg k "$k" '.[$k].meta.transport // "stdio"')"
     req_env="$(printf '%s' "$raw" | jq -c --arg k "$k" '.[$k].meta.env_required // []')"
@@ -439,8 +942,37 @@ cmd_status() {
         avail="available"
       fi
     fi
+
+    # For active stdio servers with ${PARENT} env mappings, verify Codex delivers the child env key when synced
+    if [ "$act" = "yes" ] && [ "$trn" = "stdio" ] && harness_in_lock "$har" codex && [ -f "$KIT_ROOT/.codex/config.toml" ]; then
+      local codex_present=0
+      if codex_list_tables "$KIT_ROOT/.codex/config.toml" 0 2>/dev/null | grep -Fxq -- "$k"; then
+        codex_present=1
+      fi
+      if [ "$codex_present" -eq 1 ]; then
+        local map_line c_var p_var bad_maps=""
+        while IFS=$'\t' read -r c_var p_var; do
+          [ -n "$c_var" ] && [ -n "$p_var" ] || continue
+          if ! codex_check_server_env "$KIT_ROOT/.codex/config.toml" "$k" "$c_var" "$p_var"; then
+            bad_maps="${bad_maps:+$bad_maps, }${c_var}<-\${${p_var}}"
+          fi
+        done < <(printf '%s' "$raw" | jq -r --arg k "$k" '
+          (.[$k].config.env // {}) | to_entries[] |
+          select((.value | type) == "string" and (.value | test("^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$"))) |
+          "\(.key)\t\(.value | sub("^\\$\\{"; "") | sub("\\}$"; ""))"
+        ')
+        if [ -n "$bad_maps" ]; then
+          unsynced=1
+          if [ "$avail" = "available" ]; then
+            avail="env-unmapped"
+            detail="$cmd (codex missing child env: $bad_maps)"
+          fi
+        fi
+      fi
+    fi
+
     printf '%-16s %-10s %-6s %-7s %-12s %s\n' "$k" "$prof" "$trn" "$act" "$avail" "$detail"
-  done
+  done <<< "$keys"
 
   if [ -f "$PROFILES_FILE" ]; then
     info "active profiles: $profs (.agent/local/mcp-profiles)"
@@ -459,28 +991,71 @@ cmd_status() {
   [ -f "$KIT_ROOT/.agents/plugins/agent-kit-mcp/mcp_config.json" ] && targets="$targets .agents/plugins/agent-kit-mcp/mcp_config.json"
   [ -z "$targets" ] || info "targets:$targets"
 
-  local unsynced=0 har active_keys
-  har="$(enabled_harnesses)"
+  local active_keys expected_claude_deny
   active_keys="$(printf '%s' "$active_raw" | jq -c 'keys')"
+  expected_claude_deny="$(render_claude_deny_rules "$active_raw")"
   if [ "$(printf '%s' "$active_keys" | jq 'length')" -gt 0 ]; then
-    if harness_in_lock "$har" claude && { [ ! -f "$KIT_ROOT/.mcp.json" ] || ! jq -e --argjson ks "$active_keys" '(.mcpServers // {}) as $m | $ks | all(.[]; $m[.] != null)' "$KIT_ROOT/.mcp.json" >/dev/null 2>&1; }; then
-      unsynced=1
+    if harness_in_lock "$har" claude; then
+      if [ ! -f "$KIT_ROOT/.mcp.json" ] \
+        || ! jq -e --argjson ks "$active_keys" --argjson exp "$(render_claude "$harness_active_raw")" '
+          (.mcpServers // {}) as $m |
+          $ks | all(.[]; ($m[.] != null) and (($m[.].headers // {}) == ($exp[.].headers // {})))
+        ' "$KIT_ROOT/.mcp.json" >/dev/null 2>&1; then
+        unsynced=1
+      fi
+      if [ "$(printf '%s' "$expected_claude_deny" | jq 'length')" -gt 0 ]; then
+        if [ ! -f "$KIT_ROOT/.claude/settings.local.json" ] \
+          || ! jq -e --argjson ds "$expected_claude_deny" '
+            (.permissions.deny // []) as $d | $ds | all(.[]; . as $r | ($d | index($r)) != null)
+          ' "$KIT_ROOT/.claude/settings.local.json" >/dev/null 2>&1; then
+          unsynced=1
+        fi
+      fi
     fi
-    if harness_in_lock "$har" gemini && { [ ! -f "$KIT_ROOT/.gemini/settings.json" ] || ! jq -e --argjson ks "$active_keys" '(.mcpServers // {}) as $m | $ks | all(.[]; $m[.] != null)' "$KIT_ROOT/.gemini/settings.json" >/dev/null 2>&1; }; then
-      unsynced=1
+    if harness_in_lock "$har" gemini; then
+      if [ ! -f "$KIT_ROOT/.gemini/settings.json" ] \
+        || ! jq -e --argjson ks "$active_keys" --argjson exp "$(render_gemini_servers "$harness_active_raw")" '
+          (.mcpServers // {}) as $m |
+          $ks | all(.[]; ($m[.] != null) and (($m[.].headers // {}) == ($exp[.].headers // {})))
+        ' "$KIT_ROOT/.gemini/settings.json" >/dev/null 2>&1; then
+        unsynced=1
+      fi
     fi
     if harness_in_lock "$har" codex; then
       if [ ! -f "$KIT_ROOT/.codex/config.toml" ]; then
         unsynced=1
       else
+        local codex_tables exp_bearer
+        codex_tables="$(codex_list_tables "$KIT_ROOT/.codex/config.toml" 0 2>/dev/null || true)"
         while IFS= read -r k; do
           [ -n "$k" ] || continue
-          grep -qE "^\[mcp_servers\.\"?${k}\"?\]" "$KIT_ROOT/.codex/config.toml" 2>/dev/null || unsynced=1
+          if ! printf '%s\n' "$codex_tables" | grep -Fxq -- "$k"; then
+            unsynced=1
+          else
+            # Also check bearer_token_env_var state for HTTP servers with optional auth
+            if [ "$(printf '%s' "$harness_active_raw" | jq -r --arg k "$k" '.[$k].meta.transport')" = "http" ]; then
+              exp_bearer="$(printf '%s' "$harness_active_raw" | jq -r --arg k "$k" '
+                (.[$k].config.headers.Authorization // "") |
+                if test("^Bearer[[:space:]]+\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$") then
+                  sub("^Bearer[[:space:]]+\\$\\{"; "") | sub("\\}$"; "")
+                else "" end
+              ')"
+              if ! codex_check_bearer_env "$KIT_ROOT/.codex/config.toml" "$k" "$exp_bearer"; then
+                unsynced=1
+              fi
+            fi
+          fi
         done < <(printf '%s' "$active_keys" | jq -r '.[]')
       fi
     fi
-    if harness_in_lock "$har" antigravity && { [ ! -f "$KIT_ROOT/.agents/plugins/agent-kit-mcp/mcp_config.json" ] || ! jq -e --argjson ks "$active_keys" '(.mcpServers // {}) as $m | $ks | all(.[]; $m[.] != null)' "$KIT_ROOT/.agents/plugins/agent-kit-mcp/mcp_config.json" >/dev/null 2>&1; }; then
-      unsynced=1
+    if harness_in_lock "$har" antigravity; then
+      if [ ! -f "$KIT_ROOT/.agents/plugins/agent-kit-mcp/mcp_config.json" ] \
+        || ! jq -e --argjson ks "$active_keys" --argjson exp "$(render_antigravity_servers "$harness_active_raw")" '
+          (.mcpServers // {}) as $m |
+          $ks | all(.[]; ($m[.] != null) and (($m[.].headers // {}) == ($exp[.].headers // {})))
+        ' "$KIT_ROOT/.agents/plugins/agent-kit-mcp/mcp_config.json" >/dev/null 2>&1; then
+        unsynced=1
+      fi
     fi
   fi
   [ $unsynced -eq 0 ] || info "run .agent/scripts/kit-mcp sync to sync active MCP servers into harness config"
@@ -488,6 +1063,8 @@ cmd_status() {
 
 cmd_sync() {
   command -v jq >/dev/null 2>&1 || { warn "jq required to sync MCP configs"; return 0; }
+  LAST_SYNC_OK_TARGETS=""
+  LAST_SYNC_FAIL_TARGETS=""
   local target=auto server="" profile_ovr="" prune=0
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -503,13 +1080,13 @@ cmd_sync() {
     *) die "unknown --target '$target' (expected auto|all|canonical|claude|gemini|codex|antigravity)" ;;
   esac
 
-  local raw profs active_raw sync_raw prev_managed all_plugin_keys active_keys prune_keys="[]"
+  local raw profs active_raw sync_raw harness_sync_raw all_plugin_keys active_keys
   raw="$(collect_plugins_raw)"
   profs="${profile_ovr:-$(active_profiles_csv)}"
   active_raw="$(filter_raw "$raw" "$profs")"
   sync_raw="$(filter_raw "$raw" "$profs" "$server")"
 
-  # Refuse to sync if any target server embeds literal secrets
+  # Refuse to sync if any target server embeds literal secrets (validate before optional-header stripping)
   if [ "$(printf '%s' "$active_raw" | jq 'length')" -gt 0 ]; then
     validate_no_literal_secrets "$active_raw"
   fi
@@ -517,30 +1094,36 @@ cmd_sync() {
     validate_no_literal_secrets "$sync_raw"
   fi
 
+  harness_sync_raw="$(resolve_optional_headers "$sync_raw")"
+
   local total_plugins
   total_plugins="$(printf '%s' "$raw" | jq 'length')"
   if [ "$total_plugins" -gt 0 ]; then
-    write_canonical "$(render_canonical "$active_raw")"
+    write_canonical "$(render_canonical "$active_raw")" || return 1
   elif [ -f "$KIT_DIR/mcp.json" ]; then
     rm -f "$KIT_DIR/mcp.json"
     info "removed stale .agent/mcp.json (no MCP plugins installed)"
   fi
+  [ "$target" = canonical ] && return 0
 
-  prev_managed="$(read_managed_keys)"
+  local state prev_claude prev_gemini prev_codex prev_agy prev_claude_deny
+  local new_claude new_gemini new_codex new_agy new_claude_deny
+  state="$(read_managed_state)"
+  prev_claude="$(printf '%s' "$state" | jq -c '.targets.claude')"
+  prev_gemini="$(printf '%s' "$state" | jq -c '.targets.gemini')"
+  prev_codex="$(printf '%s' "$state" | jq -c '.targets.codex')"
+  prev_agy="$(printf '%s' "$state" | jq -c '.targets.antigravity')"
+  prev_claude_deny="$(printf '%s' "$state" | jq -c '.claude_deny')"
+  new_claude="$prev_claude"
+  new_gemini="$prev_gemini"
+  new_codex="$prev_codex"
+  new_agy="$prev_agy"
+  new_claude_deny="$prev_claude_deny"
+
   all_plugin_keys="$(printf '%s' "$raw" | jq -c 'keys')"
   active_keys="$(printf '%s' "$sync_raw" | jq -c 'keys')"
-
-  if [ "$prune" -eq 1 ] && [ -z "$server" ]; then
-    prune_keys="$(jq -cn --argjson pm "$prev_managed" --argjson ap "$all_plugin_keys" --argjson ak "$active_keys" '
-      (($pm + $ap) | unique) - $ak
-    ')"
-  fi
-
-  if [ "$(printf '%s' "$sync_raw" | jq 'length')" -eq 0 ] && [ "$(printf '%s' "$prune_keys" | jq 'length')" -eq 0 ]; then
-    [ "$prune" -eq 1 ] && [ -z "$server" ] && write_managed_keys '[]'
-    return 0
-  fi
-  [ "$target" = canonical ] && return 0
+  local sync_len
+  sync_len="$(printf '%s' "$sync_raw" | jq 'length')"
 
   local har do_claude=0 do_gemini=0 do_codex=0 do_agy=0
   har="$(enabled_harnesses)"
@@ -558,40 +1141,177 @@ cmd_sync() {
       ;;
   esac
 
+  local sync_failed=0 any_target_ran=0
+
+  # ---- 1. Claude (.mcp.json + .claude/settings.local.json permissions.deny) ----
   if [ "$do_claude" -eq 1 ]; then
-    sync_json_mcp_file "$KIT_ROOT/.mcp.json" "$(render_claude "$sync_raw")" "$prune_keys" \
-      && info "MCP synced → .mcp.json" || true
-  fi
-  if [ "$do_gemini" -eq 1 ]; then
-    if [ "$target" = gemini ] || [ "$target" = all ] || [ -f "$KIT_ROOT/.gemini/settings.json" ]; then
-      sync_json_mcp_file "$KIT_ROOT/.gemini/settings.json" "$(render_gemini_servers "$sync_raw")" "$prune_keys" \
-        && info "MCP synced → .gemini/settings.json" || true
+    local prune_c="[]" desired_deny prune_deny
+    if [ "$prune" -eq 1 ] && [ -z "$server" ]; then
+      prune_c="$(jq -cn --argjson pm "$prev_claude" --argjson ap "$all_plugin_keys" --argjson ak "$active_keys" '(($pm + $ap) | unique) - $ak')"
+    fi
+    desired_deny="$(render_claude_deny_rules "$sync_raw")"
+    if [ "$prune" -eq 1 ] && [ -z "$server" ]; then
+      prune_deny="$(jq -cn --argjson pd "$prev_claude_deny" --argjson dd "$desired_deny" '$pd - $dd')"
+    else
+      # When syncing a subset or without --prune, only drop stale rules belonging to servers being updated now
+      prune_deny="$(jq -cn --argjson pd "$prev_claude_deny" --argjson ak "$active_keys" --argjson dd "$desired_deny" '
+        ($pd | map(select(. as $r | ($ak | any(. as $k | $r | startswith("mcp__\($k)__")))))) - $dd
+      ')"
+    fi
+    if [ "$sync_len" -gt 0 ] || [ "$(printf '%s' "$prune_c" | jq 'length')" -gt 0 ] || [ "$(printf '%s' "$prune_deny" | jq 'length')" -gt 0 ]; then
+      any_target_ran=1
+      local rendered_c=""
+      if rendered_c="$(render_claude "$harness_sync_raw")" \
+        && sync_claude_target "$KIT_ROOT/.mcp.json" "$KIT_ROOT/.claude/settings.local.json" "$rendered_c" "$prune_c" "$desired_deny" "$prune_deny"; then
+        [ "$SYNC_CHANGED" -eq 1 ] && info "MCP synced → .mcp.json"
+        LAST_SYNC_OK_TARGETS="${LAST_SYNC_OK_TARGETS:+$LAST_SYNC_OK_TARGETS }claude"
+        if [ "$prune" -eq 1 ] && [ -z "$server" ]; then
+          new_claude="$active_keys"
+          new_claude_deny="$desired_deny"
+        else
+          new_claude="$(jq -cn --argjson pm "$prev_claude" --argjson ak "$active_keys" '($pm + $ak) | unique | sort')"
+          new_claude_deny="$(jq -cn --argjson pd "$prev_claude_deny" --argjson pr "$prune_deny" --argjson dd "$desired_deny" '(($pd - $pr) + $dd) | unique | sort')"
+        fi
+      else
+        sync_failed=1
+        LAST_SYNC_FAIL_TARGETS="${LAST_SYNC_FAIL_TARGETS:+$LAST_SYNC_FAIL_TARGETS }claude"
+      fi
     fi
   fi
+
+  # ---- 2. Gemini (.gemini/settings.json) ----
+  if [ "$do_gemini" -eq 1 ]; then
+    if [ "$target" = gemini ] || [ "$target" = all ] || [ -f "$KIT_ROOT/.gemini/settings.json" ]; then
+      local prune_g="[]"
+      if [ "$prune" -eq 1 ] && [ -z "$server" ]; then
+        prune_g="$(jq -cn --argjson pm "$prev_gemini" --argjson ap "$all_plugin_keys" --argjson ak "$active_keys" '(($pm + $ap) | unique) - $ak')"
+      fi
+      if [ "$sync_len" -gt 0 ] || [ "$(printf '%s' "$prune_g" | jq 'length')" -gt 0 ]; then
+        any_target_ran=1
+        local rendered_g=""
+        if rendered_g="$(render_gemini_servers "$harness_sync_raw")" \
+          && sync_json_mcp_file "$KIT_ROOT/.gemini/settings.json" "$rendered_g" "$prune_g"; then
+          [ "$SYNC_CHANGED" -eq 1 ] && info "MCP synced → .gemini/settings.json"
+          LAST_SYNC_OK_TARGETS="${LAST_SYNC_OK_TARGETS:+$LAST_SYNC_OK_TARGETS }gemini"
+          if [ "$prune" -eq 1 ] && [ -z "$server" ]; then
+            new_gemini="$active_keys"
+          else
+            new_gemini="$(jq -cn --argjson pm "$prev_gemini" --argjson ak "$active_keys" '($pm + $ak) | unique | sort')"
+          fi
+        else
+          sync_failed=1
+          LAST_SYNC_FAIL_TARGETS="${LAST_SYNC_FAIL_TARGETS:+$LAST_SYNC_FAIL_TARGETS }gemini"
+        fi
+      fi
+    fi
+  fi
+
+  # ---- 3. Codex (.codex/config.toml) ----
   if [ "$do_codex" -eq 1 ]; then
-    local codex_raw="$sync_raw"
+    local prune_x="[]" codex_raw="$harness_sync_raw"
+    if [ "$prune" -eq 1 ] && [ -z "$server" ]; then
+      prune_x="$(jq -cn --argjson pm "$prev_codex" --argjson ap "$all_plugin_keys" --argjson ak "$active_keys" '(($pm + $ap) | unique) - $ak')"
+    fi
     if [ -n "$server" ] && [ "$prune" -eq 0 ]; then
-      # Preserve previously managed servers inside Codex's managed block when syncing a single server
-      codex_raw="$(jq -n --argjson raw "$raw" --argjson pm "$prev_managed" --argjson sr "$sync_raw" '
+      # Preserve previously managed Codex servers inside Codex's managed block when syncing a single server
+      codex_raw="$(jq -n --argjson raw "$(resolve_optional_headers "$raw")" --argjson pm "$prev_codex" --argjson sr "$harness_sync_raw" '
         ($raw | with_entries(select(.key as $k | ($pm | index($k)) != null))) + $sr
       ')"
     fi
-    sync_codex_toml "$KIT_ROOT/.codex/config.toml" "$(render_codex_toml "$codex_raw")" \
-      && info "MCP synced → .codex/config.toml" || true
-  fi
-  if [ "$do_agy" -eq 1 ]; then
-    ensure_antigravity_plugin
-    sync_json_mcp_file "$KIT_ROOT/.agents/plugins/agent-kit-mcp/mcp_config.json" "$(render_antigravity_servers "$sync_raw")" "$prune_keys" \
-      && info "MCP synced → .agents/plugins/agent-kit-mcp/mcp_config.json" || true
+    local codex_len
+    codex_len="$(printf '%s' "$codex_raw" | jq 'length')"
+    if [ "$codex_len" -gt 0 ] || [ "$(printf '%s' "$prune_x" | jq 'length')" -gt 0 ] || { [ "$prune" -eq 1 ] && [ -f "$KIT_ROOT/.codex/config.toml" ] && grep -q '^# kit:mcp:start$' "$KIT_ROOT/.codex/config.toml" 2>/dev/null; }; then
+      any_target_ran=1
+      local outside_tables="" codex_eff_raw="$codex_raw" codex_ok=1
+      if [ -f "$KIT_ROOT/.codex/config.toml" ]; then
+        if ! outside_tables="$(codex_list_tables "$KIT_ROOT/.codex/config.toml" 1)"; then
+          codex_ok=0
+        fi
+      fi
+      if [ "$codex_ok" -eq 1 ] && [ -n "$outside_tables" ]; then
+        local manual_arr ck
+        manual_arr="$(printf '%s\n' "$outside_tables" | jq -R . | jq -s .)"
+        while IFS= read -r ck; do
+          [ -n "$ck" ] || continue
+          warn "Codex config '.codex/config.toml' already has a manual [mcp_servers.$ck] table outside # kit:mcp:start..# kit:mcp:end — keeping manual definition (remove the manual table and re-run '.agent/scripts/kit-mcp sync --target codex' to manage it via kit)"
+        done < <(printf '%s' "$codex_raw" | jq -r --argjson ma "$manual_arr" 'keys[] | select(. as $k | ($ma | index($k)) != null)')
+        codex_eff_raw="$(printf '%s' "$codex_raw" | jq --argjson ma "$manual_arr" 'with_entries(select(.key as $k | ($ma | index($k)) == null))')"
+      fi
+      local rendered_x=""
+      if [ "$codex_ok" -eq 1 ] && rendered_x="$(render_codex_toml "$codex_eff_raw")" \
+        && sync_codex_toml "$KIT_ROOT/.codex/config.toml" "$rendered_x"; then
+        [ "$SYNC_CHANGED" -eq 1 ] && info "MCP synced → .codex/config.toml"
+        LAST_SYNC_OK_TARGETS="${LAST_SYNC_OK_TARGETS:+$LAST_SYNC_OK_TARGETS }codex"
+        new_codex="$(printf '%s' "$codex_eff_raw" | jq -c 'keys')"
+      else
+        sync_failed=1
+        LAST_SYNC_FAIL_TARGETS="${LAST_SYNC_FAIL_TARGETS:+$LAST_SYNC_FAIL_TARGETS }codex"
+      fi
+    fi
   fi
 
-  # Update managed-keys registry for future --prune runs
-  if [ -z "$server" ]; then
-    write_managed_keys "$active_keys"
-  else
-    write_managed_keys "$(jq -cn --argjson pm "$prev_managed" --argjson ak "$active_keys" '($pm + $ak) | unique')"
+  # ---- 4. Antigravity (.agents/plugins/agent-kit-mcp/mcp_config.json) ----
+  if [ "$do_agy" -eq 1 ]; then
+    local prune_a="[]"
+    if [ "$prune" -eq 1 ] && [ -z "$server" ]; then
+      prune_a="$(jq -cn --argjson pm "$prev_agy" --argjson ap "$all_plugin_keys" --argjson ak "$active_keys" '(($pm + $ap) | unique) - $ak')"
+    fi
+    if [ "$sync_len" -gt 0 ] || [ "$(printf '%s' "$prune_a" | jq 'length')" -gt 0 ]; then
+      any_target_ran=1
+      local rendered_a=""
+      if ensure_antigravity_plugin \
+        && rendered_a="$(render_antigravity_servers "$harness_sync_raw")" \
+        && sync_json_mcp_file "$KIT_ROOT/.agents/plugins/agent-kit-mcp/mcp_config.json" "$rendered_a" "$prune_a"; then
+        [ "$SYNC_CHANGED" -eq 1 ] && info "MCP synced → .agents/plugins/agent-kit-mcp/mcp_config.json"
+        LAST_SYNC_OK_TARGETS="${LAST_SYNC_OK_TARGETS:+$LAST_SYNC_OK_TARGETS }antigravity"
+        if [ "$prune" -eq 1 ] && [ -z "$server" ]; then
+          new_agy="$active_keys"
+        else
+          new_agy="$(jq -cn --argjson pm "$prev_agy" --argjson ak "$active_keys" '($pm + $ak) | unique | sort')"
+        fi
+      else
+        sync_failed=1
+        LAST_SYNC_FAIL_TARGETS="${LAST_SYNC_FAIL_TARGETS:+$LAST_SYNC_FAIL_TARGETS }antigravity"
+      fi
+    fi
+  fi
+
+  # Persist per-target ownership registry (only targets that succeeded are updated; failed/unselected retain prior ownership)
+  if [ "$any_target_ran" -eq 1 ] || [ -f "$MANAGED_FILE" ]; then
+    write_managed_state "$new_claude" "$new_gemini" "$new_codex" "$new_agy" "$new_claude_deny" || sync_failed=1
+  fi
+
+  if [ "$sync_failed" -ne 0 ]; then
+    warn "MCP sync failed for target(s): ${LAST_SYNC_FAIL_TARGETS:-unknown} (retained prior ownership for retry)"
+    return 1
   fi
   return 0
+}
+
+validate_profile_sync_args() { # validate options forwarded from `profile use|reset` to `cmd_sync`
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --target)
+        [ $# -ge 2 ] || die "--target requires a value"
+        case "$2" in
+          auto|all|canonical|claude|gemini|codex|antigravity) ;;
+          *) die "unknown --target '$2' (expected auto|all|canonical|claude|gemini|codex|antigravity)" ;;
+        esac
+        shift 2
+        ;;
+      *)
+        die "unknown option '$1' for profile operation (supported: --target auto|all|canonical|claude|gemini|codex|antigravity)"
+        ;;
+    esac
+  done
+}
+
+save_profiles_file() { # save_profiles_file <csv>
+  local val="$1" tmp
+  mkdir -p "$(dirname "$PROFILES_FILE")" || return 1
+  tmp="$(mktemp)" || return 1
+  printf '%s\n' "$val" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$PROFILES_FILE" || { rm -f "$tmp"; return 1; }
 }
 
 cmd_profile() {
@@ -630,16 +1350,32 @@ cmd_profile() {
           ''|*[!a-zA-Z0-9_-]*) die "invalid profile name '$tok' (use a-z, 0-9, -, _)" ;;
         esac
       done
-      mkdir -p "$(dirname "$PROFILES_FILE")"
-      printf '%s\n' "$req" > "$PROFILES_FILE"
+      validate_profile_sync_args "$@"
+      local sync_rc=0
+      cmd_sync --profile "$req" --prune "$@" || sync_rc=$?
+      if [ "$sync_rc" -ne 0 ]; then
+        if [ -n "$LAST_SYNC_OK_TARGETS" ]; then
+          die "MCP profile '$req' was NOT saved — partial sync (updated: $LAST_SYNC_OK_TARGETS; failed: $LAST_SYNC_FAIL_TARGETS); fix failed target(s) and re-run"
+        else
+          die "MCP profile '$req' was NOT saved — sync failed for target(s): ${LAST_SYNC_FAIL_TARGETS:-unknown}"
+        fi
+      fi
+      save_profiles_file "$req" || die "failed to write '$PROFILES_FILE'"
       info "active MCP profiles set to: $req"
-      cmd_sync --prune "$@"
       ;;
     reset)
-      mkdir -p "$(dirname "$PROFILES_FILE")"
-      printf 'core\n' > "$PROFILES_FILE"
+      validate_profile_sync_args "$@"
+      local sync_rc=0
+      cmd_sync --profile core --prune "$@" || sync_rc=$?
+      if [ "$sync_rc" -ne 0 ]; then
+        if [ -n "$LAST_SYNC_OK_TARGETS" ]; then
+          die "MCP profile reset to 'core' was NOT saved — partial sync (updated: $LAST_SYNC_OK_TARGETS; failed: $LAST_SYNC_FAIL_TARGETS); fix failed target(s) and re-run"
+        else
+          die "MCP profile reset to 'core' was NOT saved — sync failed for target(s): ${LAST_SYNC_FAIL_TARGETS:-unknown}"
+        fi
+      fi
+      save_profiles_file "core" || die "failed to write '$PROFILES_FILE'"
       info "active MCP profiles reset to: core"
-      cmd_sync --prune "$@"
       ;;
     *)
       die "unknown profile action '$action' (expected: list | use <profiles|all> | reset)"

@@ -7,9 +7,23 @@
     "insert_after_symbol",
     "insert_before_symbol",
     "rename_symbol",
+    "safe_delete_symbol",
     "create_text_file",
     "replace_content",
+    "replace_in_files",
+    "replace_lines",
+    "insert_at_line",
     "delete_lines",
-    "execute_shell_command"
+    "execute_shell_command",
+    "write_memory",
+    "edit_memory",
+    "delete_memory",
+    "rename_memory",
+    "onboarding",
+    "serena_repl",
+    "jet_brains_move",
+    "jet_brains_safe_delete",
+    "jet_brains_rename",
+    "jet_brains_inline_symbol"
   ]
 }
