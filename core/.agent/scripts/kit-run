@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# kit-run <step...> — run project commands defined in .agent/project.yaml
+# kit-run [--component <name>] <step...> — run project commands defined in .agent/project.yaml
 # Steps: install format format_check lint typecheck arch test test_fast coverage specs trace dup build audit secrets docs ops sbom e2e perf api apigen up down logs
+#        --component <name>  run only the matching component segment (from components: or cmd_<step>_<name>)
 #        trace   = kit-trace (ids referenced in docs/specs/tasks exist; built in, no cmd_ needed)
 #        testcov = coverage if cmd_coverage is set (fails under coverage_min), else test
 #        check   = format_check lint typecheck arch test specs trace secrets   (before every commit/PR)
@@ -9,10 +10,113 @@
 source "$(dirname "$0")/lib.sh"
 cd "$KIT_ROOT"
 
-usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+component=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --component|-c) [ $# -ge 2 ] || die "--component requires a component name"; component="$2"; shift 2 ;;
+    --component=*) component="${1#--component=}"; [ -n "$component" ] || die "--component requires a component name"; shift ;;
+    -h|--help) usage ;;
+    --) shift; break ;;
+    -*) die "unknown option $1" ;;
+    *) break ;;
+  esac
+done
 [ $# -ge 1 ] || usage
 
-tc() { if [ -n "$(cfg cmd_coverage)" ]; then echo coverage; else echo test; fi; }   # testcov resolution
+comp_path="$component"
+comp_slug="$(printf '%s' "$component" | tr '/.-' '___')"
+if [ -n "$component" ]; then
+  _comps="$(cfg components '')"
+  if [ -n "$_comps" ]; then
+    _matched=""
+    for _tok in $_comps; do
+      _cp="${_tok%%=*}"
+      if [ "$_cp" = "$component" ] || [ "$(basename "$_cp")" = "$component" ]; then
+        _matched="$_cp"; break
+      fi
+    done
+    if [ -n "$_matched" ]; then
+      comp_path="$_matched"
+    elif ! grep -Eq "^cmd_[a-z0-9_]+_(${component}|${comp_slug}):" "$KIT_CFG" 2>/dev/null; then
+      die "unknown component '$component' (declared in .agent/project.yaml: $_comps)"
+    fi
+  fi
+fi
+
+extract_component_cmd() { # extract_component_cmd <cmd> <comp_path> <comp_alias>
+  RAW_CMD="$1" COMP_PATH="$2" COMP_ALIAS="$3" perl -e '
+    use strict; use warnings;
+    my $s = $ENV{RAW_CMD} // "";
+    my $cp = $ENV{COMP_PATH} // "";
+    my $ca = $ENV{COMP_ALIAS} // "";
+    my (@segs, $buf, $depth, $sq, $dq, $esc) = ((), "", 0, 0, 0, 0);
+    my $len = length($s);
+    for (my $i = 0; $i < $len; $i++) {
+      my $ch = substr($s, $i, 1);
+      if ($esc) { $buf .= $ch; $esc = 0; next; }
+      if (!$sq && $ch eq "\\") { $buf .= $ch; $esc = 1; next; }
+      if (!$dq && $ch eq "\x27") { $sq = !$sq; $buf .= $ch; next; }
+      if (!$sq && $ch eq "\"") { $dq = !$dq; $buf .= $ch; next; }
+      if (!$sq && !$dq) {
+        if ($ch eq "(") { $depth++; $buf .= $ch; next; }
+        if ($ch eq ")" && $depth > 0) { $depth--; $buf .= $ch; next; }
+        if ($depth == 0 && substr($s, $i, 2) eq "&&") {
+          $buf =~ s/^\s+|\s+$//g;
+          push @segs, $buf if length $buf;
+          $buf = "";
+          $i++;
+          next;
+        }
+      }
+      $buf .= $ch;
+    }
+    $buf =~ s/^\s+|\s+$//g;
+    push @segs, $buf if length $buf;
+    my ($any_cd, @kept) = (0);
+    for my $seg (@segs) {
+      if ($seg =~ /^\(\s*(?:(?:if\b[^;]+;\s*then\s+)|(?:(?:\[[^\]]+\]|test\s+[^&;]+)\s*&&\s*))*cd\s+(?:"([^"]+)"|\x27([^\x27]+)\x27|([^\s;&|)]+))\s*&&/) {
+        $any_cd = 1;
+        my $dir = $1 // $2 // $3;
+        $dir =~ s{/$}{};
+        (my $ncp = $cp) =~ s{/$}{};
+        (my $nca = $ca) =~ s{/$}{};
+        (my $base = $dir) =~ s{.*/}{};
+        if ($dir eq $ncp || $dir eq $nca || ($nca ne "" && $base eq $nca)) {
+          push @kept, $seg;
+        }
+      }
+    }
+    if ($any_cd) {
+      print join(" && ", @kept);
+    } elsif ($cp eq ".") {
+      print $s;
+    }
+  '
+}
+
+resolve_cmd() { # resolve_cmd <step>
+  local step="$1" c="" raw=""
+  if [ -n "$component" ]; then
+    c="$(cfg "cmd_${step}_${component}")"
+    [ -n "$c" ] || [ "$comp_slug" = "$component" ] || c="$(cfg "cmd_${step}_${comp_slug}")"
+    if [ -n "$c" ]; then printf '%s' "$c"; return 0; fi
+  fi
+  if [ "$step" = secrets ]; then
+    printf '"%s/scripts/kit-secrets-scan" --all' "$KIT_DIR"
+  elif [ "$step" = trace ]; then
+    printf '"%s/scripts/kit-trace"' "$KIT_DIR"
+  else
+    raw="$(cfg "cmd_$step")"
+    if [ -n "$component" ] && [ -n "$raw" ]; then
+      extract_component_cmd "$raw" "$comp_path" "$component"
+    else
+      printf '%s' "$raw"
+    fi
+  fi
+}
+
+tc() { if [ -n "$(resolve_cmd coverage)" ]; then echo coverage; else echo test; fi; }   # testcov resolution
 expand() {
   local s out=()
   for s in "$@"; do
@@ -56,6 +160,9 @@ trap 'release_heavy_slot; exit 143' TERM
 
 is_heavy_step() {
   case "$1" in test|coverage|build|audit|dup|e2e) return 0 ;; *) return 1 ;; esac
+}
+is_tz_step() {
+  case "$1" in test|coverage|test_fast) return 0 ;; *) return 1 ;; esac
 }
 
 acquire_heavy_slot() {
@@ -126,34 +233,47 @@ acquire_heavy_slot() {
 }
 
 export KIT_COVERAGE_MIN="$(cfg coverage_min 70)"
+test_tz_val="$(cfg test_tz UTC)"
 failed=(); ran=0
 for step in $(expand "$@"); do
-  if [ "$step" = secrets ]; then
-    cmd="\"$KIT_DIR/scripts/kit-secrets-scan\" --all"
-  elif [ "$step" = trace ]; then
-    cmd="\"$KIT_DIR/scripts/kit-trace\""
-  else
-    cmd="$(cfg "cmd_$step")"
-  fi
+  cmd="$(resolve_cmd "$step")"
   if [ -z "$cmd" ]; then
-    printf '%s[skip]%s %-12s (cmd_%s empty in .agent/project.yaml)\n' "$c_dim" "$c_off" "$step" "$step"
+    if [ -n "$component" ]; then
+      printf '%s[skip]%s %-12s (no cmd_%s segment for component %s)\n' "$c_dim" "$c_off" "$step" "$step" "$component"
+    else
+      printf '%s[skip]%s %-12s (cmd_%s empty in .agent/project.yaml)\n' "$c_dim" "$c_off" "$step" "$step"
+    fi
     continue
   fi
   if is_heavy_step "$step"; then
     acquire_heavy_slot "$step"
     printf '%s[run ]%s %-12s %s\n' "$c_grn" "$c_off" "$step" "$cmd"
     ran=$((ran+1))
-    if ! KIT_HEAVY_SLOT_HELD=1 bash -c "$cmd"; then
-      printf '%s[FAIL]%s %s\n' "$c_red" "$c_off" "$step"
-      failed+=("$step")
+    if is_tz_step "$step"; then
+      if ! TZ="$test_tz_val" KIT_HEAVY_SLOT_HELD=1 bash -c "$cmd"; then
+        printf '%s[FAIL]%s %s\n' "$c_red" "$c_off" "$step"
+        failed+=("$step")
+      fi
+    else
+      if ! KIT_HEAVY_SLOT_HELD=1 bash -c "$cmd"; then
+        printf '%s[FAIL]%s %s\n' "$c_red" "$c_off" "$step"
+        failed+=("$step")
+      fi
     fi
     release_heavy_slot
   else
     printf '%s[run ]%s %-12s %s\n' "$c_grn" "$c_off" "$step" "$cmd"
     ran=$((ran+1))
-    if ! bash -c "$cmd"; then
-      printf '%s[FAIL]%s %s\n' "$c_red" "$c_off" "$step"
-      failed+=("$step")
+    if is_tz_step "$step"; then
+      if ! TZ="$test_tz_val" bash -c "$cmd"; then
+        printf '%s[FAIL]%s %s\n' "$c_red" "$c_off" "$step"
+        failed+=("$step")
+      fi
+    else
+      if ! bash -c "$cmd"; then
+        printf '%s[FAIL]%s %s\n' "$c_red" "$c_off" "$step"
+        failed+=("$step")
+      fi
     fi
   fi
 done

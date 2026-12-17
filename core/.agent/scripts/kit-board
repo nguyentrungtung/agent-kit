@@ -28,23 +28,9 @@ if [ -n "$timeline" ]; then
 fi
 [ $ready -eq 1 ] && [ "$mode" = html ] && die "--ready supports terminal and --json output only (not --html/--open)"
 
-fmv_list() { fmv "$1" "$2" | sed -E 's/(^|[[:space:]]+)#.*$//' | tr -d "\r\t[]\"' "; }
-
-# collect one TSV row per task: id status prio type title branch worktree issue goal deps started done points dirty file
+# collect one TSV row per task via 1-pass Perl collector: id status prio type title branch worktree issue goal deps started done points dirty file tags
 rows="$(mktemp)"; trap 'rm -f "$rows" "$rows.u" "$rows.r"' EXIT
-for name in $(task_names_all); do
-  c="$(task_view "$name")"; [ -n "$c" ] || continue
-  id="$(fmv "$c" id)"; [ -n "$id" ] || continue
-  st="$(task_effective_status "$c")"
-  br="$(fmv "$c" branch)"; [ -n "$br" ] || br="$(task_branch "$id")"
-  pts="$(git tag -l "kit/$id/cp-*" | grep -c . || true)"
-  wt="$(fmv "$c" worktree)"; dirty=""
-  if [ -n "$wt" ] && [ -d "$KIT_ROOT/$wt" ]; then dirty="$(git -C "$KIT_ROOT/$wt" status --porcelain 2>/dev/null | grep -c . || true)"; else wt=""; fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$id" "$st" "$(fmv "$c" priority)" "$(fmv "$c" type)" "$(fmv "$c" title | tr '\r\t' '  ')" "$br" "$wt" "$(issue_of "$id" "$c")" \
-    "$(fmv "$c" goal_ref)" "$(fmv_list "$c" depends_on)" "$(fmv "$c" started)" "$(fmv "$c" done)" "${pts:-0}" "$dirty" "$name" \
-    "$(fmv_list "$c" tags)" >> "$rows"
-done
+kit_tasks_meta_tsv > "$rows"
 
 # keep only unmet dependencies (deps whose task is not done)
 awk -F'\t' -v OFS='\t' 'NR==FNR {st[$1]=$2; next} {
@@ -55,13 +41,37 @@ if [ $ready -eq 1 ]; then
   awk -F'\t' '$2=="todo" && $10==""' "$rows" > "$rows.r" && mv "$rows.r" "$rows"
 fi
 
+repo_web_url() {
+  local prov="$1" gl_url gl_proj u scheme rest host path
+  if [ "$prov" = gitlab ]; then
+    gl_url="$(cfg gitlab_url)"; gl_proj="$(cfg gitlab_project)"
+    if [ -n "$gl_url" ] && [ -n "$gl_proj" ]; then
+      printf '%s/%s' "${gl_url%/}" "${gl_proj#/}"
+      return 0
+    fi
+  fi
+  u="$(git remote get-url "${KIT_REMOTE:-origin}" 2>/dev/null || true)"
+  case "$u" in
+    http://*|https://*)
+      scheme="${u%%://*}"; rest="${u#*://}"; rest="${rest#*@}"; path="${rest%.git}"; path="${path%/}"
+      printf '%s://%s' "$scheme" "$path" ;;
+    ssh://*)
+      rest="${u#ssh://}"; rest="${rest#*@}"; host="${rest%%/*}"; host="${host%%:*}"; path="${rest#*/}"; path="${path%.git}"; path="${path%/}"
+      printf 'https://%s/%s' "$host" "$path" ;;
+    *@*:*)
+      rest="${u#*@}"; host="${rest%%:*}"; path="${rest#*:}"; path="${path%.git}"; path="${path%/}"
+      printf 'https://%s/%s' "$host" "$path" ;;
+    *) printf '' ;;
+  esac
+}
+
 json() {
-  local repo; repo="$(git remote get-url origin 2>/dev/null | sed -E 's#^git@github.com:#https://github.com/#; s#\.git$##' || true)"
-  awk -F'\t' -v name="$(cfg name "$(basename "$KIT_ROOT")")" -v repo="$repo" -v gen="$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+  local prov repo; prov="$(git_provider)"; repo="$(repo_web_url "$prov")"
+  awk -F'\t' -v name="$(cfg name "$(basename "$KIT_ROOT")")" -v repo="$repo" -v prov="$prov" -v gen="$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
     function esc(s) { gsub(/\\/,"\\\\",s); gsub(/"/,"\\\"",s); return s }
     function str(s) { return (s=="") ? "null" : "\"" esc(s) "\"" }
     function deps(s,  a,n,i,o) { if (s=="") return "[]"; n=split(s,a,","); o="["; for(i=1;i<=n;i++) { gsub(/^[[:space:]]+|[[:space:]]+$/,"",a[i]); o=o (i>1?",":"") "\"" esc(a[i]) "\""; } return o "]" }
-    BEGIN { printf "{\"project\":%s,\"repo\":%s,\"generated\":\"%s\",\"tasks\":[", str(name), str(repo), gen }
+    BEGIN { printf "{\"project\":%s,\"repo\":%s,\"provider\":%s,\"generated\":\"%s\",\"tasks\":[", str(name), str(repo), str(prov), gen }
     { printf "%s{\"id\":%s,\"status\":%s,\"priority\":%s,\"type\":%s,\"tags\":%s,\"title\":%s,\"branch\":%s,\"worktree\":%s,\"issue\":%s,\"goal_ref\":%s,\"depends_on\":%s,\"started\":%s,\"done\":%s,\"checkpoints\":%d,\"dirty_files\":%s,\"file\":%s}",
         (NR>1?",":""), str($1), str($2), str($3), str($4), deps($16), str($5), str($6), str($7), ($8==""?"null":$8), str($9), deps($10), str($11), str($12), $13, ($14==""?"null":$14), str($15) }
     END { print "]}" }' "$rows"
@@ -125,13 +135,14 @@ const COLS=[['todo','To do','--todo'],['in-progress','In progress','--prog'],['r
 document.getElementById('p').textContent=D.project+' — tasks';
 document.getElementById('g').textContent='generated '+D.generated+' · refresh: .agent/scripts/kit-board --html';
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const IP=(D.provider==='gitlab'?'/-/issues/':'/issues/');
 function render(q){
   q=(q||'').toLowerCase();
   document.getElementById('b').innerHTML=COLS.map(([k,l,v])=>{
     const ts=D.tasks.filter(t=>t.status===k&&(!q||JSON.stringify(t).toLowerCase().includes(q)));
     return '<section class="col"><h2><span class="dot" style="background:var('+v+')"></span>'+l+' <span class="n">'+ts.length+'</span></h2>'+
       ts.map(t=>'<article class="card"><div class="top"><span>'+esc(t.id)+'</span><span>'+
-        (t.issue&&D.repo?'<a href="'+esc(D.repo)+'/issues/'+t.issue+'">#'+t.issue+'</a>':(t.issue?'#'+t.issue:''))+'</span></div>'+
+        (t.issue&&D.repo?'<a href="'+esc(D.repo)+IP+t.issue+'">#'+t.issue+'</a>':(t.issue?'#'+t.issue:''))+'</span></div>'+
         '<div class="t">'+esc(t.title)+'</div><div class="tags">'+
         (t.tags&&t.tags.length?t.tags.map(x=>'<span class="tag">#'+esc(x)+'</span>').join(''):'')+
         (t.priority?'<span class="tag '+esc(t.priority)+'">'+esc(t.priority)+'</span>':'')+(t.type?'<span class="tag">'+esc(t.type)+'</span>':'')+

@@ -1,0 +1,5 @@
+{
+  "profile": "ui-debug",
+  "transport": "stdio",
+  "read_only": true
+}

@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# kit-db schema [table]            inspect tables/columns/indexes on the local dev Postgres database (read-only)
+# kit-db explain "<select-sql>"    run EXPLAIN on a single read-only SELECT/WITH/VALUES/TABLE query (local dev only)
+#   Enforces PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000', rejects DDL/DML/multi-statement
+#   SQL, and refuses non-local hosts or staging/prod environments. Zero MCP token overhead.
+#   Connection: KIT_DB_URL / KIT_DEV_DB_RO_URI (localhost/127.0.0.1/::1 only), else local dev Docker Compose postgres.
+source "$(dirname "$0")/lib.sh"
+cd "$KIT_ROOT"
+
+readonly_pgoptions="-c default_transaction_read_only=on -c statement_timeout=5000"
+
+usage() {
+  sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+# Validate that a Postgres connection URI / conninfo targets localhost ONLY.
+validate_local_url() {
+  local url="$1" hosts=() h
+  if printf '%s' "$url" | grep -qE '^[a-zA-Z][a-zA-Z0-9+.-]*://'; then
+    # Extract authority after scheme:// and before / or ?
+    local rest auth hostport
+    rest="${url#*://}"
+    auth="${rest%%[/?]*}"
+    # Strip optional userinfo@
+    hostport="${auth##*@}"
+    if [[ "$hostport" == \[*\]:* ]]; then
+      hosts+=("${hostport%%]:*}]")
+    elif [[ "$hostport" == \[*\] ]]; then
+      hosts+=("$hostport")
+    else
+      hosts+=("${hostport%%:*}")
+    fi
+    # Check ALL ?host=... and ?hostaddr=... query params (libpq overrides authority with either)
+    if [[ "$url" == *\?* ]]; then
+      while IFS= read -r h; do
+        [ -n "$h" ] && hosts+=("$h")
+      done < <(printf '%s\n' "${url#*\?}" | tr '&' '\n' | sed -nE 's/^(host|hostaddr)=//p')
+    fi
+  else
+    # Key=value libpq conninfo string — check all host= and hostaddr= occurrences
+    while IFS= read -r h; do
+      [ -n "$h" ] && hosts+=("$h")
+    done < <(printf '%s' "$url" | perl -ne 'while (/\b(?:host|hostaddr)\s*=\s*(?:\x27([^\x27]*)\x27|"([^"]*)"|(\S+))/g) { print(($1 // $2 // $3) . "\n") }' 2>/dev/null || true)
+  fi
+  [ ${#hosts[@]} -gt 0 ] || return 0
+  for h in "${hosts[@]}"; do
+    h="$(printf '%s' "$h" | tr '[:upper:]' '[:lower:]')"
+    case "$h" in
+      ""|localhost|127.0.0.1|"::1"|"[::1]"|/var/run/*|/tmp/*) ;;
+      *) die "refusing non-local database host '$h' — kit-db is restricted to local dev databases (localhost/127.0.0.1/::1)" ;;
+    esac
+  done
+}
+
+# Validate a strict read-only single SELECT/WITH/VALUES/TABLE query (rejects DDL/DML/multi-statement/locking).
+validate_readonly_sql() {
+  local sql="$1" reason
+  [ -n "$(printf '%s' "$sql" | tr -d '[:space:]')" ] || die "SQL query cannot be empty"
+  reason="$(SQL="$sql" perl -e '
+    my $s = $ENV{SQL};
+    # Strip /* ... */ block comments and -- ... line comments (outside single-quoted strings) and replace string literals
+    my ($clean, $i, $n) = ("", 0, length($s));
+    while ($i < $n) {
+      my $c = substr($s, $i, 1);
+      my $c2 = ($i + 1 < $n) ? substr($s, $i, 2) : "";
+      if ($c2 eq "--") {
+        $i += 2;
+        $i++ while $i < $n && substr($s, $i, 1) ne "\n";
+        $clean .= " ";
+      } elsif ($c2 eq "/*") {
+        $i += 2;
+        my $depth = 1;
+        while ($i < $n && $depth > 0) {
+          my $p = ($i + 1 < $n) ? substr($s, $i, 2) : "";
+          if ($p eq "/*") { $depth++; $i += 2 }
+          elsif ($p eq "*/") { $depth--; $i += 2 }
+          else { $i++ }
+        }
+        $clean .= " ";
+      } elsif ($c eq "\x27") {
+        $i++;
+        while ($i < $n) {
+          if (substr($s, $i, 2) eq "\x27\x27") { $i += 2; next }
+          if (substr($s, $i, 1) eq "\x27") { $i++; last }
+          $i++;
+        }
+        $clean .= " \x27\x27 ";
+      } elsif ($c eq "\$" && substr($s, $i) =~ /^(\$[A-Za-z_0-9]*\$)/) {
+        my $tag = $1;
+        $i += length($tag);
+        my $end = index($s, $tag, $i);
+        if ($end < 0) { print "unterminated dollar-quoted string"; exit 0 }
+        $i = $end + length($tag);
+        $clean .= " \x27\x27 ";
+      } else {
+        $clean .= $c;
+        $i++;
+      }
+    }
+    $clean =~ s/^\s+//;
+    $clean =~ s/\s+$//;
+    $clean =~ s/;\s*$//;  # allow at most one trailing semicolon
+    if ($clean eq "") { print "SQL query is empty after stripping comments"; exit 0 }
+    if ($clean =~ /;/) { print "multi-statement SQL (semicolon) is forbidden"; exit 0 }
+    if ($clean !~ /^(?:SELECT|WITH|VALUES|TABLE)\b/i) {
+      print "only single SELECT/WITH/VALUES/TABLE queries are allowed"; exit 0
+    }
+    if ($clean =~ /\b(INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|COPY|VACUUM|ANALYZE|CLUSTER|REINDEX|REFRESH|CALL|DO|EXECUTE|PREPARE|DEALLOCATE|COMMIT|ROLLBACK|BEGIN|START|SET|RESET|LOCK|LISTEN|NOTIFY|UNLISTEN|DISCARD|LOAD|SECURITY|COMMENT|IMPORT|EXPLAIN|INTO)\b/i) {
+      print "forbidden SQL keyword: $1"; exit 0
+    }
+    if ($clean =~ /\bFOR\s+(?:NO\s+KEY\s+)?(?:UPDATE|SHARE)\b/i) {
+      print "row-locking clause (FOR UPDATE/SHARE) is forbidden"; exit 0
+    }
+    if ($clean =~ /\b(pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|lo_import|lo_export|dblink[a-z0-9_]*|set_config)\b/i) {
+      print "forbidden admin/IO function: $1"; exit 0
+    }
+  ')"
+  [ -z "$reason" ] || die "unsafe SQL rejected ($reason)"
+}
+
+validate_table_ident() {
+  local tbl="$1"
+  printf '%s' "$tbl" | grep -Eq '^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)?$' \
+    || die "invalid table identifier '$tbl' (expected [schema.]table with letters, digits, underscores)"
+}
+
+run_psql_cmd() { # run_psql_cmd <sql_or_meta_cmd>
+  local q="$1"
+  local env_name="${KIT_ENV:-$(cfg compose_default_env dev)}"
+  case "$env_name" in
+    staging|prod|production) die "refusing to run kit-db against environment '$env_name' — local dev only" ;;
+  esac
+
+  local db_url="${KIT_DB_URL:-${KIT_DEV_DB_RO_URI:-}}"
+  local psql_bin="${KIT_DB_PSQL:-psql}"
+  if [ -n "$db_url" ]; then
+    validate_local_url "$db_url"
+    command -v "$psql_bin" >/dev/null 2>&1 || die "'$psql_bin' is required when KIT_DB_URL / KIT_DEV_DB_RO_URI is set"
+    PGOPTIONS="$readonly_pgoptions" "$psql_bin" -X -v ON_ERROR_STOP=1 "$db_url" -c "$q"
+    return $?
+  fi
+
+  # Fallback: run psql inside the local dev Docker Compose postgres service
+  local svc="${KIT_DB_SERVICE:-postgres}"
+  local db_user="${KIT_DB_USER:-${POSTGRES_USER:-app}}"
+  local db_name="${KIT_DB_NAME:-${POSTGRES_DB:-app}}"
+  command -v docker >/dev/null 2>&1 || die "neither KIT_DB_URL/KIT_DEV_DB_RO_URI nor docker is available"
+  local compose_args=() line
+  if [ -x "$KIT_DIR/scripts/kit-compose" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] && compose_args+=("$line")
+    done < <("$KIT_DIR/scripts/kit-compose" --env dev files)
+  fi
+  docker compose "${compose_args[@]}" exec -T \
+    -e "PGOPTIONS=$readonly_pgoptions" \
+    "$svc" psql -X -v ON_ERROR_STOP=1 -U "$db_user" -d "$db_name" -c "$q"
+}
+
+sub="${1:-}"
+[ $# -gt 0 ] && shift || true
+case "$sub" in
+  schema)
+    if [ $# -eq 0 ]; then
+      run_psql_cmd '\dt'
+    elif [ $# -eq 1 ]; then
+      validate_table_ident "$1"
+      run_psql_cmd "\d+ $1"
+    else
+      die "usage: kit-db schema [table]"
+    fi
+    ;;
+  explain)
+    [ $# -eq 1 ] || die "usage: kit-db explain \"<select-sql>\""
+    validate_readonly_sql "$1"
+    # Strip trailing semicolon cleanly before wrapping in plain EXPLAIN (never ANALYZE)
+    clean_sql="$(printf '%s' "$1" | sed -E 's/;[[:space:]]*$//')"
+    run_psql_cmd "EXPLAIN (COSTS true) $clean_sql"
+    ;;
+  -h|--help|"")
+    usage
+    [ -n "$sub" ] && exit 0 || exit 1
+    ;;
+  *)
+    die "unknown subcommand '$sub' (expected: schema | explain)"
+    ;;
+esac

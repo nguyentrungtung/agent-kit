@@ -3,6 +3,7 @@
 #   kit-adr list [--json]                                  every ADR with its status (proposed first) and who decided
 #   kit-adr accept <NNNN|ADR-NNNN> [--by "<name>"] [--note "<why>"]   a HUMAN accepts the decision
 #   kit-adr reject <NNNN|ADR-NNNN> [--by "<name>"] [--note "<why>"]   a HUMAN rejects it
+#   kit-adr supersede <OLD> --by <NEW>                                mark OLD as superseded by ADR-<NEW> and sync DECISIONS.md
 # accept / reject set `status:`, `decided_by:` (default: git user.name) and `decided:` in the ADR, update its row in
 # .agent/memory/DECISIONS.md and log the decision in .agent/local/audit.jsonl. Agents create ADRs (kit-new adr) and leave
 # them `proposed`; Claude Code asks the human before this command runs, and kit-task verify (require_human_decisions: true)
@@ -11,7 +12,7 @@ source "$(dirname "$0")/lib.sh"
 cd "$KIT_ROOT"
 ADR_DIR="docs/adr"
 
-usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
 
 adr_file() { # adr_file <NNNN|ADR-NNNN|N> → path
   local n="${1#ADR-}"; n="${n#adr-}"
@@ -100,10 +101,49 @@ cmd_decide() { # cmd_decide <accepted|rejected> <id> [--by n] [--note t]
   info "ADR-$num $st by $by ($f) — commit it with the task (or as a docs change)"
 }
 
+cmd_supersede() { # cmd_supersede <OLD> --by <NEW>
+  local old_id="" new_id=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --by) [ $# -ge 2 ] || die "--by requires the replacement ADR number"; new_id="$2"; shift 2 ;;
+      -*) die "unknown option $1" ;;
+      *) old_id="$1"; shift ;;
+    esac
+  done
+  [ -n "$old_id" ] && [ -n "$new_id" ] || die "usage: kit-adr supersede <OLD> --by <NEW>"
+  local f_old f_new old_num new_num prev
+  f_old="$(adr_file "$old_id")"
+  f_new="$(adr_file "$new_id")"
+  old_num="$(basename "$f_old" | cut -d- -f1)"
+  new_num="$(basename "$f_new" | cut -d- -f1)"
+  [ "$old_num" != "$new_num" ] || die "ADR-$old_num cannot supersede itself"
+  prev="$(status_of "$f_old")"
+  case "$prev" in
+    superseded*) die "$(basename "$f_old") is already '$prev'" ;;
+  esac
+  NEW_ADR="ADR-$new_num" perl -0pi -e '
+    my $new_adr = $ENV{NEW_ADR};
+    s/\r\n?/\n/g;
+    if (/\A---\n(.*?)\n---\n/s) {
+      my $fm = $1; my $orig = $fm;
+      $fm =~ s/^status:[^\n]*/status: superseded/m or $fm .= "\nstatus: superseded";
+      $fm =~ s/^superseded_by:[^\n]*/superseded_by: $new_adr/m or $fm =~ s/^(status:[^\n]*)/$1\nsuperseded_by: $new_adr/m;
+      s/\A---\n\Q$orig\E\n---\n/---\n$fm\n---\n/s;
+    }' "$f_old"
+  [ "$(status_of "$f_old")" = superseded ] || die "could not update status in $f_old (no front matter?)"
+  local dec="$KIT_DIR/memory/DECISIONS.md"
+  if [ -f "$dec" ]; then
+    N="ADR-$old_num" ST="superseded by ADR-$new_num" perl -pi -e 'if (/^\|\s*\Q$ENV{N}\E\s*\|/) { my @c = split /\|/, $_, -1; $c[$#c - 2] = " $ENV{ST} " if @c > 5; $_ = join "|", @c }' "$dec"
+  fi
+  audit_event adr action=superseded adr="ADR-$old_num" by="ADR-$new_num" previous="${prev:-none}" file="$f_old"
+  info "ADR-$old_num superseded by ADR-$new_num ($f_old)"
+}
+
 case "${1:-}" in
   list) shift; cmd_list "$@" ;;
   accept) shift; cmd_decide accepted "$@" ;;
   reject) shift; cmd_decide rejected "$@" ;;
+  supersede) shift; cmd_supersede "$@" ;;
   -h|--help|help) usage 0 ;;
   *) usage ;;
 esac

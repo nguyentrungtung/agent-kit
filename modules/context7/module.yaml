@@ -1,0 +1,3 @@
+title: Context7 — version-accurate library & framework docs via Streamable HTTP MCP (2 tools, profile core)
+default: false
+setup_desc: register "context7" (Streamable HTTP, profile core) in .agent/mcp.json and sync active harness MCP configs via kit-mcp

@@ -1,0 +1,1 @@
+- **Browser QA (`browser-qa`):** Primary low-token E2E via `@playwright/cli` + `kit-run e2e` (`cmd_e2e`); on-demand live inspection via `chrome-devtools` (`--headless --slim`, profile `ui-debug` — `kit-mcp profile use core,ui-debug`). Strictly `127.0.0.1`/`localhost` dev stack only.

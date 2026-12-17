@@ -10,6 +10,7 @@
 #                                     --worktree: in a separate git worktree ../<repo>-<TASK-ID> (parallel agents)
 #   kit-task worktrees                list task worktrees
 #   kit-task cleanup <TASK-ID>        remove the task's worktree (refuses if it has uncommitted work)
+#   kit-task sync-base                fetch + merge origin/<base>, check Flyway migration order, run apigen if openapi changed
 #   kit-task sync [TASK-ID|--all]     create/update issues (GitHub via gh, GitLab via API token) from task files (labels, close when done)
 #   kit-task pull <issue#>            create a task file from an issue   (the old names sync-gh / pull-gh still work)
 #   kit-task plan-ok [TASK-ID] [--by "<name>"]  a HUMAN approves the plan (§1–§4) — code edits before it ask (size M, template 3)
@@ -72,16 +73,13 @@ log_progress() { # log_progress <file> <text>
 base_for_type() { [ "$1" = hotfix ] && main_branch || develop_branch; }
 next_cp() { local n; n="$(git tag -l "kit/$1/cp-*" | sed 's/.*cp-//' | sort -n | tail -n1 || true)"; echo $(( ${n:-0} + 1 )); }
 
-# is_merged <task-file> — true if the task's branch tip is contained in develop or main (local or remote tracking)
+# is_merged <task-file> — unified with lib.sh branch_merged(): local, origin/*, refs/tags/kit/<id>/merged, and squash commits matching TASK-NNN
 is_merged() {
-  local br tip rem dev mn; br="$(fm_get "$1" branch)"; [ -n "$br" ] || return 1
-  tip="$(git rev-parse -q --verify "refs/heads/$br" || git rev-parse -q --verify "refs/remotes/$(remote)/$br" || true)"
-  [ -n "$tip" ] || return 1
-  dev="$(develop_branch)"; mn="$(main_branch)"; rem="$(remote)"
-  git merge-base --is-ancestor "$tip" "$dev" 2>/dev/null \
-    || git merge-base --is-ancestor "$tip" "$mn" 2>/dev/null \
-    || { has_remote && { git merge-base --is-ancestor "$tip" "refs/remotes/$rem/$dev" 2>/dev/null \
-      || git merge-base --is-ancestor "$tip" "refs/remotes/$rem/$mn" 2>/dev/null; }; }
+  local br id
+  br="$(fm_get "$1" branch)"
+  id="$(fm_get "$1" id)"; [ -n "$id" ] || id="$(basename "$1" | grep -oE '^TASK-[0-9]+' || true)"
+  [ -n "$br" ] || [ -n "$id" ] || return 1
+  branch_merged "$br" "$id"
 }
 
 # Mark review tasks that are merged as done, then move done/abandoned tasks to .agent/tasks/archive/YYYY-MM/
@@ -151,6 +149,20 @@ require_project_context() { # require_project_context <type> — product work st
     "Deliberately skipping it: set require_project_context: false in .agent/project.yaml.")"
 }
 
+print_start_recall() { # print_start_recall <id> <task-file> — plugin start_info (e.g. kit-kb) + LESSONS.md topic recall
+  local id="$1" tf="$2" ch tags matched_lessons
+  ch="$(fm_get "$tf" change 2>/dev/null || true)"
+  run_task_plugins start_info "$id" "$tf" "$ch" || true
+  tags="$(norm_tags_re "$(fm_get "$tf" tags 2>/dev/null || true)")"
+  if [ -n "$tags" ] && [ -f "$KIT_DIR/memory/LESSONS.md" ]; then
+    matched_lessons="$(perl -0pe 's/<!--.*?-->//gs' "$KIT_DIR/memory/LESSONS.md" 2>/dev/null | grep -iE "^- .*\[($tags)\]" || true)"
+    if [ -n "$matched_lessons" ]; then
+      info "Relevant lessons (.agent/memory/LESSONS.md):"
+      printf '%s\n' "$matched_lessons" | head -n 5 | sed 's/^/  • /'
+    fi
+  fi
+}
+
 cmd_start() {
   local id="" wt=0
   while [ $# -gt 0 ]; do case "$1" in --worktree|-w) wt=1; shift ;; *) id="$1"; shift ;; esac; done
@@ -189,16 +201,7 @@ cmd_start() {
   git commit -q -m "chore($id): start task" || true
   info "on $br — restore point kit/$id/base created"
   audit_event task action=start task="$id" branch="$br"
-  run_task_plugins start_info "$id" "$f" "$ch" || true
-  local tags; tags="$(norm_tags_re "$(fm_get "$f" tags)")"
-  if [ -n "$tags" ] && [ -f "$KIT_DIR/memory/LESSONS.md" ]; then
-    local matched_lessons
-    matched_lessons="$(perl -0pe 's/<!--.*?-->//gs' "$KIT_DIR/memory/LESSONS.md" 2>/dev/null | grep -iE "^- .*\[($tags)\]" || true)"
-    if [ -n "$matched_lessons" ]; then
-      info "Relevant lessons (.agent/memory/LESSONS.md):"
-      printf '%s\n' "$matched_lessons" | head -n 5 | sed 's/^/  • /'
-    fi
-  fi
+  print_start_recall "$id" "$f"
   return 0
 }
 
@@ -246,6 +249,7 @@ start_worktree() { # start_worktree <id> <task-file> <type> <base>
   fi
   info "worktree ready: $path  (branch $br, restore point kit/$id/base)"
   info "next: cd $path && .agent/scripts/kit-run install   — then open a NEW agent session in that folder"
+  print_start_recall "$id" "$path/$rel"
   echo "$path"
 }
 
@@ -258,11 +262,143 @@ cmd_worktrees() {
 
 cmd_cleanup() {
   local id="${1:-}"; [ -n "$id" ] || die "usage: kit-task cleanup TASK-NNN"
-  local path br; path="$(wt_path_for "$id")"; [ -n "$path" ] || die "no worktree for $id (kit-task worktrees)"
+  local path real_path br; path="$(wt_path_for "$id")"; [ -n "$path" ] || die "no worktree for $id (kit-task worktrees)"
   [ "$path" = "$KIT_ROOT" ] && die "you are inside that worktree — run cleanup from the main checkout"
   [ -z "$(git -C "$path" status --porcelain)" ] || die "$path has uncommitted work — checkpoint or abandon it first"
+  real_path="$(cd "$path" 2>/dev/null && pwd -P || printf '%s' "$path")"
+  if command -v docker >/dev/null 2>&1; then
+    local cname wdir
+    while IFS="$(printf '\t')" read -r cname wdir; do
+      [ -n "$cname" ] && [ -n "$wdir" ] || continue
+      if [ "$wdir" = "$path" ] || [ "$wdir" = "$real_path" ] || [[ "$wdir" == "$path/"* ]] || [[ "$wdir" == "$real_path/"* ]]; then
+        warn "Docker container '$cname' is running with working_dir=$wdir inside this worktree — run 'docker compose down' there if no longer needed"
+      fi
+    done < <(docker ps --format '{{.Names}}	{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null || true)
+  fi
   br="$(git -C "$path" rev-parse --abbrev-ref HEAD)"
-  git worktree remove "$path" && info "removed worktree $path (branch $br kept$(branch_merged "$br" && echo ', merged'))"
+  git worktree remove "$path" && info "removed worktree $path (branch $br kept$(branch_merged "$br" "$id" && echo ', merged'))"
+  local local_cfg="$KIT_ROOT/.claude/settings.local.json"
+  if [ -f "$local_cfg" ]; then
+    local pruned
+    pruned="$(WT_P1="$path" WT_P2="$real_path" perl -CSD -MJSON::PP -e '
+      use strict; use warnings;
+      my ($f) = @ARGV;
+      my @pats = grep { length } ($ENV{WT_P1} // "", $ENV{WT_P2} // "");
+      open my $fh, "<:encoding(UTF-8)", $f or exit 0;
+      local $/; my $raw = <$fh>; close $fh;
+      my $doc = eval { JSON::PP->new->decode($raw) };
+      exit 0 unless ref $doc eq "HASH" && ref $doc->{permissions} eq "HASH";
+      my $removed = 0;
+      for my $k (qw(allow ask deny)) {
+        next unless ref $doc->{permissions}{$k} eq "ARRAY";
+        my @kept;
+        for my $e (@{$doc->{permissions}{$k}}) {
+          my $drop = 0;
+          if (defined $e && !ref $e && $e =~ /^Read\(\/*(.*?)\)$/) {
+            my $inner = "/" . $1;
+            for my $p (@pats) {
+              (my $np = $p) =~ s{/$}{};
+              if ($inner eq $np || index($inner, "$np/") == 0) { $drop = 1; last; }
+            }
+          }
+          if ($drop) { $removed++; } else { push @kept, $e; }
+        }
+        $doc->{permissions}{$k} = \@kept;
+      }
+      if ($removed > 0) {
+        my $out = JSON::PP->new->canonical->pretty->encode($doc);
+        open my $oh, ">:encoding(UTF-8)", "$f.tmp" or exit 0;
+        print $oh $out; close $oh;
+        rename "$f.tmp", $f;
+      }
+      print $removed;
+    ' "$local_cfg" 2>/dev/null || echo 0)"
+    if [ "${pruned:-0}" -gt 0 ]; then
+      info "pruned $pruned stale Read(...) entry(ies) for $id from .claude/settings.local.json"
+    fi
+  fi
+}
+
+check_migration_order() { # check_migration_order <target-ref> — fail if newly added db/migration/V*.sql version <= highest on <target-ref>
+  local target="$1" new_migs base_migs bad
+  new_migs="$(git -c core.quotePath=false diff --name-only --diff-filter=A "$target..HEAD" 2>/dev/null | grep -E '(^|/)db/migration/V[^/]*\.sql$' || true)"
+  [ -n "$new_migs" ] || return 0
+  base_migs="$(git -c core.quotePath=false ls-tree -r --name-only "$target" 2>/dev/null | grep -E '(^|/)db/migration/V[^/]*\.sql$' || true)"
+  [ -n "$base_migs" ] || return 0
+  bad="$(NEW_MIGS="$new_migs" BASE_MIGS="$base_migs" TARGET_REF="$target" perl -e '
+    use strict; use warnings;
+    sub parse_ver {
+      my ($path) = @_;
+      my ($dir, $file) = $path =~ m{^(.*)/([^/]+)$} ? ($1, $2) : ("", $path);
+      return undef unless $file =~ /^V([0-9][0-9._]*)__/;
+      my $raw = $1;
+      my @parts = map { 0 + $_ } split /[._]+/, $raw;
+      return ($dir, $raw, \@parts);
+    }
+    sub cmp_ver {
+      my ($a, $b) = @_;
+      my $n = @$a > @$b ? scalar(@$a) : scalar(@$b);
+      for (my $i = 0; $i < $n; $i++) {
+        my $va = $i < @$a ? $a->[$i] : 0;
+        my $vb = $i < @$b ? $b->[$i] : 0;
+        return $va <=> $vb if $va != $vb;
+      }
+      return 0;
+    }
+    my %max_by_dir;
+    for my $p (split /\n/, $ENV{BASE_MIGS} // "") {
+      next unless length $p;
+      my ($dir, $raw, $parts) = parse_ver($p);
+      next unless defined $parts;
+      if (!$max_by_dir{$dir} || cmp_ver($parts, $max_by_dir{$dir}{parts}) > 0) {
+        $max_by_dir{$dir} = { path => $p, raw => $raw, parts => $parts };
+      }
+    }
+    for my $p (split /\n/, $ENV{NEW_MIGS} // "") {
+      next unless length $p;
+      my ($dir, $raw, $parts) = parse_ver($p);
+      next unless defined $parts;
+      my $m = $max_by_dir{$dir};
+      next unless $m;
+      if (cmp_ver($parts, $m->{parts}) <= 0) {
+        print "$p (V$raw) <= highest on $ENV{TARGET_REF}: $m->{path} (V$m->{raw})\n";
+      }
+    }
+  ')"
+  if [ -n "$bad" ]; then
+    die "$(printf 'Flyway/SQL migration out of order after syncing with %s — rename to a higher version:\n%s' "$target" "$(printf '%s\n' "$bad" | sed 's/^/  - /')")"
+  fi
+}
+
+cmd_sync_base() { # sync-base — fetch + merge origin/<base>, check Flyway migration order, run apigen if openapi changed
+  local id f type base target before_head openapi_changed
+  id="$(require_task_branch)"
+  require_clean
+  f="$(task_file "$id")"; [ -f "$f" ] || die "task file for $id not found"
+  type="$(task_type "$f")"; base="$(base_for_type "${type:-feature}")"
+  before_head="$(git rev-parse HEAD)"
+  target="$base"
+  if has_remote; then
+    git fetch -q "$(remote)" "$base" 2>/dev/null || warn "could not fetch $(remote)/$base (offline?)"
+    if git rev-parse -q --verify "refs/remotes/$(remote)/$base^{commit}" >/dev/null 2>&1; then
+      target="$(remote)/$base"
+    fi
+  fi
+  git rev-parse -q --verify "${target}^{commit}" >/dev/null 2>&1 || die "base ref '$target' not found"
+  info "merging $target into $(current_branch)"
+  git merge --no-edit "$target" || die "merge conflicts with $target — resolve conflicts, then commit and run kit-task sync-base again"
+  check_migration_order "$target"
+  openapi_changed="$(git -c core.quotePath=false diff --name-only "$before_head..HEAD" 2>/dev/null | grep -E '(^|/)openapi\.(ya?ml|json)$|^docs/api/.*\.ya?ml$' || true)"
+  if [ -n "$openapi_changed" ]; then
+    if [ -n "$(cfg cmd_apigen)" ]; then
+      info "OpenAPI spec changed during sync-base — running kit-run apigen"
+      "$KIT_DIR/scripts/kit-run" apigen || warn "kit-run apigen failed — regenerate the API client manually"
+    else
+      info "OpenAPI spec changed during sync-base ($(printf '%s' "$openapi_changed" | head -n1)) — regenerate the API client if needed"
+    fi
+  fi
+  audit_event task action=sync_base task="$id" base="$target"
+  info "synced $(current_branch) with $target"
 }
 
 checkpoint_subject() { # checkpoint_subject <id> <n> <msg> → "chore(<id>): checkpoint <n> - <msg>" that the commit-msg hook accepts:
@@ -346,10 +482,13 @@ cmd_rollback() {
 
 task_base_commit() { # task_base_commit <id> <type> → commit the task branch started from (CI: KIT_BASE_REF=origin/<base>)
   if [ -n "${KIT_BASE_REF:-}" ]; then git merge-base HEAD "$KIT_BASE_REF" 2>/dev/null || true; return; fi
-  # the later of: the start tag, the merge-base with the base branch (remote-tracking if known). After a rebase/merge of the
+  # the later of: the start tag, the merge-base with origin/<base>, or local <base>. After a rebase/merge of the
   # base branch the merge-base is newer; a worktree started from origin/<base> while local <base> lags keeps the tag.
-  local b mb tag; b="$(base_for_type "${2:-feature}")"
-  mb="$(git merge-base HEAD "$(remote)/$b" 2>/dev/null || git merge-base HEAD "$b" 2>/dev/null || true)"
+  local b mb mb_rem mb_loc tag; b="$(base_for_type "${2:-feature}")"
+  mb_rem="$(git merge-base HEAD "$(remote)/$b" 2>/dev/null || true)"
+  mb_loc="$(git merge-base HEAD "$b" 2>/dev/null || true)"
+  mb="$mb_rem"
+  if [ -z "$mb" ] || { [ -n "$mb_loc" ] && git merge-base --is-ancestor "$mb" "$mb_loc" 2>/dev/null; }; then mb="$mb_loc"; fi
   tag="$(git rev-parse -q --verify "refs/tags/kit/$1/base^{commit}" 2>/dev/null || true)"
   if [ -n "$tag" ] && { [ -z "$mb" ] || git merge-base --is-ancestor "$mb" "$tag" 2>/dev/null; }; then echo "$tag"; else echo "$mb"; fi
 }
@@ -360,20 +499,122 @@ section_body() { # section_body <file> <heading-regex> → meaningful lines of t
     | grep -vE '^[[:space:]]*$|^[[:space:]]*\|[-|: ]+\|[[:space:]]*$|^\|[[:space:]]*#[[:space:]]*\|[[:space:]]*Question' || true
 }
 
-unresolved_test_refs() { # unresolved_test_refs <docs/qa/TASK-NNN.md> → one line per test case whose "Automated in" does not resolve
-  local qa="$1" tag tc ref file name
-  awk -F'|' '/^\| *TC-[0-9]+/ {
-      ref=$9; st=tolower($10); gsub(/^[ `]+|[ `]+$/, "", ref); gsub(/^ +| +$/, "", st)
-      if (st ~ /manual/) next
-      if (ref == "") { print "MISSING" "\t" $2; next }
-      print "CHECK" "\t" $2 "\t" ref }' "$qa" |
-  while IFS="$(printf '\t')" read -r tag tc ref; do
-    if [ "$tag" = MISSING ]; then echo "$tc: no 'Automated in'"; continue; fi
-    file="${ref%%::*}"; name=""
-    if [ "${ref#*::}" != "$ref" ]; then name="${ref#*::}"; fi
-    if [ ! -f "$KIT_ROOT/$file" ]; then echo "$tc: $file not found"
-    elif [ -n "$name" ] && ! grep -qF -- "$name" "$KIT_ROOT/$file"; then echo "$tc: '$name' not in $file"; fi
-  done
+qa_test_counts() { # qa_test_counts <docs/qa/TASK-NNN.md> → "<total> <manual>" (ignoring HTML comments and code fences)
+  perl -0777 -e '
+    open my $fh, "<", $ARGV[0] or exit 0;
+    local $/; my $s = <$fh>; close $fh;
+    $s =~ s/\r\n?/\n/g;
+    $s =~ s{<!--(.*?)-->}{"\n" x ($1 =~ tr/\n//)}gse;
+    $s =~ s{^ {0,3}((`{3,})(?=[^`\n]*(?:\n|\z))|(~{3,}))[^\n]*(?:\n|\z)(.*?)(?:^ {0,3}(?(2)\2`*|\3~*)[ \t]*$|\z)}{"\n" x ((($4 // "") =~ tr/\n//) + 1)}gmse;
+    my ($tot, $man) = (0, 0);
+    for my $l (split /\n/, $s) {
+      next unless $l =~ /^\|\s*TC-[0-9]+/;
+      $tot++;
+      my @c = split /\|/, $l, -1;
+      my $st = lc($c[9] // ""); $st =~ s/^\s+|\s+$//g;
+      $man++ if $st =~ /manual/;
+    }
+    print "$tot $man\n";
+  ' "$1"
+}
+
+unresolved_test_refs() { # unresolved_test_refs <docs/qa/TASK-NNN.md> → one line per test case whose "Automated in" does not resolve to active (non-comment, non-disabled) test code
+  KIT_QA_ROOT="$KIT_ROOT" perl -CSD -e '
+    use strict; use warnings;
+    use Encode qw(decode_utf8 encode_utf8);
+    sub B { my $s = shift; return utf8::is_utf8($s) ? encode_utf8($s) : $s; }
+    my $root = decode_utf8($ENV{KIT_QA_ROOT} // "");
+    my $qa   = decode_utf8($ARGV[0] // "");
+    open my $qfh, "<:raw", B($qa) or exit 0;
+    local $/; my $qraw = <$qfh>; close $qfh;
+    my $qs = decode_utf8($qraw // "");
+    $qs =~ s/\r\n?/\n/g;
+    $qs =~ s{<!--(.*?)-->}{"\n" x ($1 =~ tr/\n//)}gse;
+    $qs =~ s{^ {0,3}((`{3,})(?=[^`\n]*(?:\n|\z))|(~{3,}))[^\n]*(?:\n|\z)(.*?)(?:^ {0,3}(?(2)\2`*|\3~*)[ \t]*$|\z)}{"\n" x ((($4 // "") =~ tr/\n//) + 1)}gmse;
+
+    my %cache;
+    sub load_code_lines {
+      my ($full) = @_;
+      return $cache{$full} if exists $cache{$full};
+      open my $fh, "<:raw", B($full) or return undef;
+      local $/; my $raw = <$fh>; close $fh;
+      my $src = decode_utf8($raw // "");
+      $src =~ s/\r\n?/\n/g;
+      # Strip /* ... */ block comments while preserving quoted strings and line counts
+      $src =~ s{("(?:\\.|[^"\\])*"|\x27(?:\\.|[^\x27\\])*\x27|`(?:\\.|[^`\\])*`)|/\*(.*?)\*/}{defined $1 ? $1 : ("\n" x ($2 =~ tr/\n//))}gse;
+      my @lines = split /\n/, $src, -1;
+      $cache{$full} = \@lines;
+      return \@lines;
+    }
+
+    sub check_symbol {
+      my ($full, $name) = @_;
+      my $lines = load_code_lines($full);
+      return "missing" unless $lines;
+      my ($found, $saw_disabled) = (0, 0);
+      my ($in_skip_suite, $suite_depth, $await_brace) = (0, 0, 0);
+      for (my $i = 0; $i < @$lines; $i++) {
+        my $raw_l = $lines->[$i];
+        next if $raw_l =~ /^\s*(?:\/\/|#|--|\*(?:\s|$))/;
+        my $code = $raw_l;
+        # Strip trailing // comments outside quoted strings
+        $code =~ s{("(?:\\.|[^"\\])*"|\x27(?:\\.|[^\x27\\])*\x27|`(?:\\.|[^`\\])*`)|//.*$}{defined $1 ? $1 : ""}ge;
+        my $opens  = () = $code =~ /\{/g;
+        my $closes = () = $code =~ /\}/g;
+        my $starts_skip = ($code =~ /\b(?:describe\.skip|xdescribe)\s*\(/) ? 1 : 0;
+        my $in_skipped = $in_skip_suite || $starts_skip;
+
+        if (index($code, $name) >= 0) {
+          my $dis = 0;
+          $dis = 1 if $in_skipped;
+          $dis = 1 if $code =~ /\b(?:it|test|describe)\.skip\b|\b(?:xit|xtest|xdescribe)\s*\(|\@(?:Disabled|Ignore|pytest\.mark\.skip|unittest\.skip)\b/;
+          if (!$dis) {
+            for (my $j = $i - 1; $j >= 0 && $j >= $i - 8; $j--) {
+              my $prev = $lines->[$j];
+              next if $prev =~ /^\s*$/ || $prev =~ /^\s*(?:\/\/|#|--|\*(?:\s|$))/;
+              if ($prev =~ /\@(?:Disabled|Ignore|pytest\.mark\.skip|unittest\.skip)\b/) {
+                $dis = 1; last;
+              }
+              last unless $prev =~ /^\s*@/;
+            }
+          }
+          if ($dis) { $saw_disabled = 1; }
+          else { $found = 1; last; }
+        }
+
+        if ($starts_skip && !$in_skip_suite) {
+          $in_skip_suite = 1;
+          if ($opens > 0) { $suite_depth = $opens - $closes; $await_brace = 0; $in_skip_suite = 0 if $suite_depth <= 0; }
+          else { $suite_depth = 0; $await_brace = 1; }
+        } elsif ($in_skip_suite) {
+          if ($await_brace && $opens > 0) { $suite_depth = $opens - $closes; $await_brace = 0; $in_skip_suite = 0 if $suite_depth <= 0; }
+          elsif (!$await_brace) { $suite_depth += $opens - $closes; $in_skip_suite = 0 if $suite_depth <= 0; }
+        }
+      }
+      return "ok" if $found;
+      return "disabled" if $saw_disabled;
+      return "not_found";
+    }
+
+    for my $l (split /\n/, $qs) {
+      next unless $l =~ /^\|\s*TC-[0-9]+/;
+      my @c = split /\|/, $l, -1;
+      my $tc  = $c[1] // ""; $tc =~ s/^\s+|\s+$//g;
+      my $ref = $c[8] // ""; $ref =~ s/^[ `]+|[ `]+$//g;
+      my $st  = lc($c[9] // ""); $st =~ s/^\s+|\s+$//g;
+      next if $st =~ /manual/;
+      if ($ref eq "") { print " $tc : no \x27Automated in\x27\n"; next; }
+      my ($file, $name) = split /::/, $ref, 2;
+      my $full = "$root/$file";
+      if (!-f B($full)) {
+        print " $tc : $file not found\n";
+      } elsif (defined $name && length $name) {
+        my $res = check_symbol($full, $name);
+        if ($res eq "disabled") { print " $tc : \x27$name\x27 in $file is disabled/skipped\n"; }
+        elsif ($res ne "ok")    { print " $tc : \x27$name\x27 not in $file\n"; }
+      }
+    }
+  ' "$1"
   return 0
 }
 
@@ -387,18 +628,58 @@ task_predates_upgrade() { # task_predates_upgrade <task file> — first commit o
   [ "$added" != "$up" ] && git merge-base --is-ancestor "$added" "$up" 2>/dev/null
 }
 
-code_fingerprint() { # content hash of every code file in the working tree (docs, specs, tasks, memory and *.md excluded)
-  local list
-  list="$(git -c core.quotePath=false ls-files -co --exclude-standard | grep -vE "$PLANNING_RE"'|\.md$' | while IFS= read -r p; do [ -f "$p" ] && printf '%s\n' "$p"; done | sort || true)"
+code_fingerprint() { # code_fingerprint [id] [type] — hash of feature code diff (merge-base..working tree + untracked; CI uses committed HEAD only)
+  local id="${1:-$(task_from_branch)}" type="${2:-}" base="" list="" tf
+  if [ -z "$type" ] && [ -n "$id" ]; then
+    tf="$(task_file "$id")"
+    [ -f "$tf" ] && type="$(task_type "$tf")"
+  fi
+  if [ -n "$id" ]; then base="$(task_base_commit "$id" "${type:-feature}")"; fi
+  if [ -n "$base" ]; then
+    if [ -n "${KIT_BASE_REF:-}" ]; then
+      # On CI (kit-ci task-gates), hash committed PR/MR code only — ignore untracked runner/test artifacts (.run-log, junit.xml, scope.env)
+      list="$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD -- 2>/dev/null \
+                | grep -vE "$PLANNING_RE"'|\.md$' | LC_ALL=C sort -u || true)"
+    else
+      list="$( { git -c core.quotePath=false diff --name-only --no-renames "$base" -- 2>/dev/null || true
+                 git -c core.quotePath=false ls-files -o --exclude-standard 2>/dev/null || true; } \
+                 | grep -vE "$PLANNING_RE"'|\.md$' | LC_ALL=C sort -u || true)"
+    fi
+  else
+    list="$(git -c core.quotePath=false ls-files -co --exclude-standard | grep -vE "$PLANNING_RE"'|\.md$' | LC_ALL=C sort -u || true)"
+  fi
   [ -n "$list" ] || { echo none; return 0; }
-  paste -d' ' <(printf '%s\n' "$list" | git hash-object --stdin-paths) <(printf '%s\n' "$list") | git hash-object --stdin | cut -c1-12
+  local existing="" deleted="" p bsha
+  if [ -n "${KIT_BASE_REF:-}" ] && [ -n "$base" ]; then
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      bsha="$(git rev-parse -q --verify "HEAD:$p" 2>/dev/null || true)"
+      if [ -n "$bsha" ]; then existing="${existing}${bsha} ${p}"$'\n'
+      else deleted="${deleted}DELETED ${p}"$'\n'; fi
+    done <<< "$list"
+    printf '%s%s' "$existing" "$deleted" | git hash-object --stdin | cut -c1-12
+    return 0
+  fi
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if [ -f "$p" ] || [ -L "$p" ]; then existing="${existing}${p}"$'\n'
+    else deleted="${deleted}DELETED ${p}"$'\n'; fi
+  done <<< "$list"
+  {
+    if [ -n "$existing" ]; then
+      existing="${existing%$'\n'}"
+      paste -d' ' <(printf '%s\n' "$existing" | git hash-object --stdin-paths) <(printf '%s\n' "$existing")
+    fi
+    [ -n "$deleted" ] && printf '%s' "$deleted"
+  } | git hash-object --stdin | cut -c1-12
 }
 
 # ---- plan gate & size gate (template 3) ----------------------------------------------------------------------------------
 # template: 3 (kit ≥ 0.25): size S|M|L, §3 in sub-sections, ACs in When/Then form, and a human approves the plan before code.
 # template: 4 (kit ≥ 0.27): §7 Docs impact table + a LESSONS.md line for a review BLOCKER/MAJOR (docs_impact_gates).
+# template: 5 (kit ≥ 0.29): strict order/test/review enforcement (0 tests & late plan-ok hard errors, >=1 TC-NN, sharded review).
 # Earlier task files keep their rules: the hooks only ask them for what verify would have asked at the end anyway.
-TEST_RE='(^|/)(tests?|__tests__|spec|specs|e2e)/|\.(test|spec)\.[a-z]+$|_test\.[a-z]+$|(^|/)test_[^/]*\.py$'
+TEST_RE="$(cfg size_test_regex '(^|/)(tests?|__tests__|specs?|e2e|testdata)/|(^|/)test_[^/]*\.py$|[._-](test|spec)\.[A-Za-z0-9]+$|_test\.[A-Za-z0-9]+$|(Test|Tests|IT|Spec)\.[A-Za-z]+$')"
 tpl_of() { # tpl_of <task file> → template version (a file with no 'template:' that was not created before 0.11 counts as 2)
   local t; t="$(fm_get "$1" template)"; t="${t%%[^0-9]*}"; t="${t:-1}"
   if [ "$t" -lt 2 ] && ! task_predates_upgrade "$1"; then t=2; fi
@@ -521,7 +802,7 @@ loc_since() { # loc_since <commit> → changed lines in code files between <comm
   # files marked linguist-generated in .gitattributes (a generated API client, a schema dump) are not counted
   local ref="$1" ex tre tpct rows gen n p
   ex="$(cfg size_exclude_regex '(^|/)(vendor|node_modules|dist|build|target)/|\.(lock|csv|tsv|snap|svg|min\.js|min\.css)$|-lock\.json$|(^|/)go\.sum$')"
-  tre="$(cfg size_test_regex '(^|/)(tests?|__tests__|specs?|e2e|testdata)/|(^|/)test_[^/]*\.py$|[._-](test|spec)\.[A-Za-z0-9]+$|_test\.go$|(Test|Tests|IT|Spec)\.[A-Za-z]+$')"
+  tre="$TEST_RE"
   tpct="$(cfg size_test_pct 50)"; case "$tpct" in ''|*[!0-9]*) tpct=100 ;; esac; tpct=$((10#$tpct))   # 08 is not octal
   rows="$({ git -c core.quotePath=false diff --numstat --no-renames "$ref" -- 2>/dev/null | awk -F'\t' '$1 != "-" {print ($1 + 0 > $2 + 0 ? $1 : $2) "\t" $3}'
     git -c core.quotePath=false ls-files -o --exclude-standard | while IFS= read -r p; do
@@ -541,8 +822,27 @@ loc_since() { # loc_since <commit> → changed lines in code files between <comm
 size_budget() { # size_budget <S|M> → changed-line budget of the whole task (0 = no limit)
   case "$1" in S) cfg size_loc_s 300 ;; *) cfg size_loc_m 2000 ;; esac
 }
-cmd_size() { # size [--quiet] — "since_cp=<n> cp_max=<n> total=<n> budget=<n> size=<S|M|L> task=<id>" (the Stop hook reads it)
-  local id f type size tpl base cp cpref since total budget; id="$(require_task_branch)"
+files_since() { # files_since <commit> → count of changed code files (same excludes + linguist-generated as loc_since)
+  local ref="$1" ex files gen p
+  ex="$(cfg size_exclude_regex '(^|/)(vendor|node_modules|dist|build|target)/|\.(lock|csv|tsv|snap|svg|min\.js|min\.css)$|-lock\.json$|(^|/)go\.sum$')"
+  files="$({ git -c core.quotePath=false diff --name-only --no-renames "$ref" -- 2>/dev/null || true
+    git -c core.quotePath=false ls-files -o --exclude-standard 2>/dev/null || true; } | sort -u \
+    | while IFS= read -r p; do
+        if [ -n "$p" ] && is_code_path "$p" && ! { [ -n "$ex" ] && [[ $p =~ $ex ]]; }; then printf '%s\n' "$p"; fi
+      done)"
+  [ -n "$files" ] || { echo 0; return 0; }
+  gen="$(printf '%s\n' "$files" | git -c core.quotePath=false check-attr --stdin linguist-generated 2>/dev/null \
+    | grep -E ': linguist-generated: (set|true)$' | sed -E 's/: linguist-generated: (set|true)$//' || true)"
+  printf '%s\n' "$files" | while IFS= read -r p; do
+      if [ -n "$gen" ] && grep -Fxq -- "$p" <<< "$gen"; then continue; fi
+      echo 1
+    done | awk '{s += $1} END {print s + 0}'
+}
+files_budget() { # files_budget <S|M> → changed-file budget of the whole task (0 = no limit)
+  case "$1" in S) cfg size_files_s 0 ;; *) cfg size_files_m 0 ;; esac
+}
+cmd_size() { # size [--quiet] — "since_cp=<n> cp_max=<n> total=<n> budget=<n> size=<S|M|L> task=<id> files=<n> files_budget=<n>" (the Stop hook reads it)
+  local id f type size tpl base cp cpref since total budget nfiles fbudget; id="$(require_task_branch)"
   f="$(task_file "$id")"; [ -f "$f" ] || die "task file for $id not found"
   type="$(task_type "$f")"; size="$(size_of "$f")"; tpl="$(tpl_of "$f")"
   base="$(task_base_commit "$id" "${type:-feature}")"; [ -n "$base" ] || base=HEAD
@@ -554,9 +854,11 @@ cmd_size() { # size [--quiet] — "since_cp=<n> cp_max=<n> total=<n> budget=<n> 
     git merge-base --is-ancestor "$base" "kit/$id/cp-$cp" 2>/dev/null && cpref="kit/$id/cp-$cp"
     break
   done
-  since="$(loc_since "$cpref")"; total="$(loc_since "$base")"
-  budget=0; [ "$tpl" -ge 3 ] && budget="$(size_budget "$size")"   # older task files were never sized
-  printf 'since_cp=%s cp_max=%s total=%s budget=%s size=%s task=%s\n' "$since" "$(cfg checkpoint_max_loc 500)" "$total" "$budget" "$size" "$id"
+  since="$(loc_since "$cpref")"; total="$(loc_since "$base")"; nfiles="$(files_since "$base")"
+  budget=0; fbudget=0
+  if [ "$tpl" -ge 3 ]; then budget="$(size_budget "$size")"; fbudget="$(files_budget "$size")"; fi   # older task files were never sized
+  printf 'since_cp=%s cp_max=%s total=%s budget=%s size=%s task=%s files=%s files_budget=%s\n' \
+    "$since" "$(cfg checkpoint_max_loc 500)" "$total" "$budget" "$size" "$id" "$nfiles" "$fbudget"
 }
 
 cmd_review() { # cmd_review "<summary>" — log the latest code review; the summary must give BLOCKER and MAJOR counts
@@ -574,13 +876,14 @@ cmd_review() { # cmd_review "<summary>" — log the latest code review; the summ
   dirty="$(git -c core.quotePath=false status --porcelain --untracked-files=all | cut -c4- | sed 's/.* -> //' | grep -vE "$PLANNING_RE"'|\.md$' || true)"
   [ -z "$dirty" ] || die "commit (or stash) code changes before recording the review — the reviewer saw only committed code:
 $(printf '%s\n' "$dirty" | sed 's/^/  /' | head -n 10)"
-  log_progress "$(task_file "$id")" "Review: $msg [code $(code_fingerprint)]"   # verify: code changed after the review → stale
+  local tf; tf="$(task_file "$id")"
+  log_progress "$tf" "Review: $msg [code $(code_fingerprint "$id" "$(task_type "$tf")")]"   # verify: code changed after the review → stale
   audit_event task action=review task="$id" summary="$msg"
-  info "review recorded in $(basename "$(task_file "$id")")"
+  info "review recorded in $(basename "$tf")"
 }
 
-order_warnings() { # order_warnings <id> <file> <type> <size> — the workflow's ORDER, read from git and the audit log; warns, never fails
-  local id="$1" f="$2" type="$3" size="$4" base c p files first_code="" first_test="" i=0 ci=0 ti=0
+order_warnings() { # order_warnings <id> <file> <type> <size> [tpl] — workflow order & size checks (warnings on tpl <= 4; hard errors on tpl >= 5 for 0 tests / late plan-ok, plus size_files_m gate)
+  local id="$1" f="$2" type="$3" size="$4" tpl="${5:-3}" base c p files first_code="" first_test="" i=0 ci=0 ti=0
   w() { printf '  %s!%s %s\n' "$c_yel" "$c_off" "$*"; }
   base="$(task_base_commit "$id" "${type:-feature}")"
   if [ -n "$base" ]; then
@@ -594,14 +897,19 @@ order_warnings() { # order_warnings <id> <file> <type> <size> — the workflow's
       done <<< "$files"
     done
     if [ "$ci" -gt 0 ] && feature_like "$type"; then
-      if [ "$ti" -eq 0 ]; then w "tests first: code was committed ($(git rev-parse --short "$first_code")) but no test file in any commit of this task"
+      if [ "$ti" -eq 0 ]; then
+        if [ "$tpl" -ge 5 ]; then gate no "tests first: code was committed ($(git rev-parse --short "$first_code")) but no test file in any commit of this task"
+        else w "tests first: code was committed ($(git rev-parse --short "$first_code")) but no test file in any commit of this task"; fi
       elif [ "$ti" -gt "$ci" ]; then w "tests first: code came in $(git rev-parse --short "$first_code"), the first test only later in $(git rev-parse --short "$first_test")"; fi
     fi
     local pa pat ct; pa="$(fm_get "$f" plan_approved)"
     if [ "$ci" -gt 0 ] && [ -n "$pa" ]; then
       pat="$(printf '%s\n' "$pa" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}' | tail -n1)"
       ct="$(git log -1 --format=%cd --date=format:'%Y-%m-%d %H:%M' "$first_code" 2>/dev/null || true)"
-      [ -z "$pat" ] || [ -z "$ct" ] || [[ ! $ct < $pat ]] || w "plan approved $pat, after code was already committed ($ct, $(git rev-parse --short "$first_code"))"
+      if [ -n "$pat" ] && [ -n "$ct" ] && [[ $ct < $pat ]]; then
+        if [ "$tpl" -ge 5 ]; then gate no "plan approved $pat, after code was already committed ($ct, $(git rev-parse --short "$first_code"))"
+        else w "plan approved $pat, after code was already committed ($ct, $(git rev-parse --short "$first_code"))"; fi
+      fi
     fi
   fi
   # how often the plan gate had to ask (Claude Code): code edited before the plan was ready
@@ -610,10 +918,14 @@ order_warnings() { # order_warnings <id> <file> <type> <size> — the workflow's
     n="$(grep -F '"event":"asked"' "$af" | grep -F "\"task\":\"$id\"" | grep -cF 'plan gate' || true)"
     [ "${n:-0}" -eq 0 ] || w "plan gate asked $n time(s) — code was edited before the plan was ready (.agent/scripts/kit-audit --task $id --event asked)"
   fi
-  # a task that outgrew its size: the reviewer should know (the Stop hook already stopped the agent at the budget)
+  # a task that outgrew its size: LOC warns the reviewer (Stop hook already stopped at the budget); size_files_m enforces when configured
   if [ -n "$base" ]; then
-    local total budget; total="$(loc_since "$base")"; budget="$(size_budget "$size")"
+    local total budget nfiles fbudget; total="$(loc_since "$base")"; budget="$(size_budget "$size")"
     [ "${budget:-0}" -eq 0 ] || [ "$total" -le "$budget" ] || w "size: $total changed lines, budget of size $size is $budget — split follow-up work into new tasks"
+    nfiles="$(files_since "$base")"; fbudget="$(files_budget "$size")"
+    if [ "${fbudget:-0}" -gt 0 ] && [ "$nfiles" -gt "$fbudget" ]; then
+      gate no "size: $nfiles changed code files exceeds size_files_$(printf '%s' "$size" | tr 'SML' 'sml') ($fbudget) — split follow-up work into new tasks (or raise the budget in .agent/project.yaml)"
+    fi
   fi
   return 0
 }
@@ -635,14 +947,20 @@ docs_impact_problems() { # docs_impact_problems <table> <changed-list file> → 
   # A path in `backticks` always counts; in prose a token counts only when this branch changed it or the repo has it (so
   # "and/or" is no path). A bare file name (THREAT-MODEL.md) matches any changed or tracked file with that name.
   local tracked; tracked="$(mktemp)"; git -c core.quotePath=false ls-files > "$tracked" 2>/dev/null || true
-  TBL="$1" CHANGED_FILE="$2" TRACKED_FILE="$tracked" perl -CSD -e '
+  TBL="$1" CHANGED_FILE="$2" TRACKED_FILE="$tracked" TEST_RE_ENV="$TEST_RE" perl -CSD -e '
     use utf8; my $tbl = $ENV{TBL}; utf8::decode($tbl);
     sub slurp { my %h; open(my $fh, "<:encoding(UTF-8)", shift) or return %h; while (<$fh>) { chomp; $h{$_} = 1 if length } %h }
     my %ch = slurp($ENV{CHANGED_FILE}); my %tr = slurp($ENV{TRACKED_FILE});
+    my $test_re = eval { qr/$ENV{TEST_RE_ENV}/ };
+    sub is_test_f { my $p = shift; return defined $test_re && $p =~ $test_re; }
     sub hit { my ($p, $set) = @_;
       return 1 if $set->{$p};
       for my $c (keys %$set) { return 1 if index($c, "$p/") == 0 || ($p !~ m{/} && $c =~ m{(^|/)\Q$p\E$}) } 0 }
-    my ($first, %seen) = (1);
+    my @ch_list = sort keys %ch;
+    my @mig_files = grep { m{(?:^|/)db/migration/V[^/]*\.sql$} } @ch_list;
+    my @api_files = grep { m{(?:^|/)openapi\.(?:ya?ml|json)$} || (!is_test_f($_) && $_ !~ m{^(?:docs/|\.agent/)} && m{(?:^|/)[^/]*Controller[^/]*\.(?:java|kt|ts|tsx|js|jsx|cs|php|py|go|rb)$}) } @ch_list;
+    my @sec_files = grep { !is_test_f($_) && $_ !~ m{^(?:docs/|\.agent/)|\.md$} && (m{(?:^|/)(?:auth|security|rls|rbac|acl|oauth|oidc|jwt|permission|privacy|pii)(?:[/._-]|$)}i || m{Security(?:Config|Filter|Guard|Policy)|RowLevelSecurity}) } @ch_list;
+    my ($first, %seen, %is_na) = (1);
     for my $l (split /\n/, $tbl) {
       next if $l =~ /^\s*\|[-|:\s]+\|\s*$/;            # separator
       if ($first) { $first = 0; next }                   # header
@@ -651,6 +969,7 @@ docs_impact_problems() { # docs_impact_problems <table> <changed-list file> → 
       (my $name = $a) =~ s/\s*\(.*$//; $name =~ s/`//g; next unless length $name; $seen{lc $name} = 1;
       if ($v eq "") { print "EMPTY\t$name\n"; next }
       if ($v =~ /^\W*(n\/?a|none|không|khong)\b/i) {
+        $is_na{lc $name} = 1;
         (my $why = $v) =~ s/^\W*(n\/?a|none|không|khong)\b[\s\x{2014}\x{2013}:;,.\-]*//i;
         print "REASON\t$name\n" if length($why) < 3; next }
       my ($ok, @miss) = (0);
@@ -671,13 +990,23 @@ docs_impact_problems() { # docs_impact_problems <table> <changed-list file> → 
       if (!$ok && !@miss) { print "NOPATH\t$name\n"; next }
       print "UNCHANGED\t$name\t$_\n" for @miss;
     }
+    # Semantic cross-checks: diff touching migrations / API / security cannot claim n/a in Docs impact
+    if (@mig_files && grep { index($_, "data model") == 0 } keys %is_na) {
+      print "SEMANTIC\tData model\tmigration changed ($mig_files[0])\n";
+    }
+    if (@api_files && grep { index($_, "api contract") == 0 } keys %is_na) {
+      print "SEMANTIC\tAPI contract\tAPI/controller changed ($api_files[0])\n";
+    }
+    if (@sec_files && grep { index($_, "security") == 0 } keys %is_na) {
+      print "SEMANTIC\tSecurity / personal data\tauth/security/RLS changed ($sec_files[0])\n";
+    }
     # every area of the template must still be there: a table cut down to one "ADR | n/a" row checks nothing
     for my $req ("Module doc", "Data model", "API contract", "Security / personal data", "Glossary", "Architecture / module boundaries", "Lessons", "ADR") {
       print "MISSING\t$req\n" unless grep { index($_, lc $req) == 0 } keys %seen }'
   rm -f "$tracked"
 }
 docs_impact_gates() { # docs_impact_gates <id> <file> <type> — called from cmd_verify (uses its gate/bad)
-  local id="$1" f="$2" type="$3" tbl base changed probs empty reason nopath unchanged missing size rows
+  local id="$1" f="$2" type="$3" tbl base changed probs empty reason nopath unchanged missing semantic size rows
   tbl="$(docs_impact_table "$f")"; size="$(size_of "$f")"
   base="$(task_base_commit "$id" "$type")"
   changed="$( { [ -n "$base" ] && git -c core.quotePath=false diff --name-only "$base" 2>/dev/null; git -c core.quotePath=false ls-files --others --exclude-standard; } | sort -u)"
@@ -697,6 +1026,7 @@ docs_impact_gates() { # docs_impact_gates <id> <file> <type> — called from cmd
     nopath="$(printf '%s\n' "$probs" | awk -F'\t' '$1 == "NOPATH" {printf "%s%s", s, $2; s = ", "}')"
     unchanged="$(printf '%s\n' "$probs" | awk -F'\t' '$1 == "UNCHANGED" {printf "%s%s: %s", s, $2, $3; s = ", "}')"
     missing="$(printf '%s\n' "$probs" | awk -F'\t' '$1 == "MISSING" {printf "%s%s", s, $2; s = ", "}')"
+    semantic="$(printf '%s\n' "$probs" | awk -F'\t' '$1 == "SEMANTIC" {printf "%s%s (%s)", s, $2, $3; s = ", "}')"
     if [ -z "$probs" ]; then gate ok "7 Docs impact: every area updated in this branch or n/a with a reason"
     else
       [ -z "$empty" ] || gate no "7 Docs impact rows left empty: $empty — walk the diff against each area: name the file you updated, or write 'n/a — <why>'"
@@ -704,6 +1034,7 @@ docs_impact_gates() { # docs_impact_gates <id> <file> <type> — called from cmd
       [ -z "$nopath" ] || gate no "7 Docs impact rows name no file: $nopath — name the doc you changed (path), or write 'n/a — <why>'"
       [ -z "$missing" ] || gate no "7 Docs impact areas missing from the table: $missing — put their rows back from .agent/tasks/_TEMPLATE.md (file changed, or n/a — why)"
       [ -z "$unchanged" ] || gate no "7 Docs impact names files this branch did not change — $unchanged. Update them, or move the row to 'n/a — <why>'"
+      [ -z "$semantic" ] || gate no "7 Docs impact contradicts diff (marked n/a while those files changed) — $semantic. Update the corresponding living doc"
     fi
   fi
   # a review that found a BLOCKER or MAJOR is a lesson: .agent/memory/LESSONS.md must change in this branch
@@ -807,7 +1138,22 @@ $(printf '%s\n' "$tr" | grep -E '^[[:space:]]+[^ ]*E[^ ]*[[:space:]]' | head -n 
       qa="$KIT_ROOT/docs/qa/$id.md"
       if [ -f "$qa" ]; then
         gate ok "test plan docs/qa/$id.md exists"
-        local n missing=""
+        local n missing="" tc_tot=0 tc_man=0 max_mp=""
+        read -r tc_tot tc_man <<< "$(qa_test_counts "$qa")"
+        tc_tot="${tc_tot:-0}"; tc_man="${tc_man:-0}"
+        if [ "$tpl" -ge 5 ] && [ "$tc_tot" -eq 0 ]; then
+          gate no "test plan docs/qa/$id.md has 0 TC-NN rows — add at least one test case"
+        fi
+        max_mp="$(cfg max_manual_test_pct '')"
+        if [ -z "$max_mp" ] && [ "$tpl" -ge 5 ]; then max_mp=20; fi
+        case "$max_mp" in ''|0|*[!0-9]*) max_mp=0 ;; esac
+        if [ "$max_mp" -gt 0 ] && [ "$tc_tot" -gt 0 ] && [ "$((tc_man * 100))" -gt "$((tc_tot * max_mp))" ]; then
+          if perl -0pe 's/<!--.*?-->//gs' "$qa" "$f" 2>/dev/null | grep -qiE 'CONFIRMED:.*manual'; then
+            gate ok "manual test ratio (${tc_man}/${tc_tot}) waived by human CONFIRMED:"
+          else
+            gate no "test plan docs/qa/$id.md has $((tc_man * 100 / tc_tot))% manual test cases (${tc_man}/${tc_tot} > max_manual_test_pct: ${max_mp}%) — automate them or record human 'CONFIRMED: manual ...'"
+          fi
+        fi
         for n in $(ac_items "$f" | cut -f1 | grep -E '^AC[0-9]+$' || true); do grep -qwE "AC[-_ ]?${n#AC}" "$qa" || missing="$missing $n"; done
         [ -z "$missing" ] && gate ok "every AC appears in the test plan" || gate no "AC without test cases in docs/qa/$id.md:$missing"
         # every non-manual test case must point to a real test: `path` or `path::test name`
@@ -828,13 +1174,50 @@ $(printf '%s\n' "$bad_ref" | sed 's/^/      /' | head -n 10)"
           gate no "6 review line has no BLOCKER/MAJOR counts — record it with: .agent/scripts/kit-task review \"BLOCKER n · MAJOR n …\""
         elif printf '%s\n' "$rv" | grep -qE '(BLOCKER|MAJOR) [0-9]+ open([^A-Za-z]|$)'; then gate no "6 latest review still has open BLOCKER/MAJOR findings: $rv"
         else
-          # locally the review must cover the code as it is now (CI checks out a merge commit, so it checks presence only)
-          local fp; fp="$(printf '%s\n' "$rv" | sed -n 's/.*\[code \([0-9a-z]*\)\].*/\1/p')"
-          if [ -z "${KIT_BASE_REF:-}" ] && [ "$(task_from_branch)" = "$id" ] && [ -z "$fp" ]; then
-            gate no "6 review line was not written by 'kit-task review' (no [code …] fingerprint) — record it with the command"
-          elif [ -z "${KIT_BASE_REF:-}" ] && [ "$(task_from_branch)" = "$id" ] && [ "$fp" != "$(code_fingerprint)" ]; then
-            gate no "6 code changed after the last review — review the new changes, then record it again (kit-task review \"…\")"
-          else gate ok "6 code review recorded"; fi
+          # Verify [code <fp>] both locally and on CI (KIT_BASE_REF) via feature-diff fingerprint (clean back-merges keep same fp)
+          local fp fp_ok=1
+          fp="$(printf '%s\n' "$rv" | sed -n 's/.*\[code \([0-9a-z]*\)\].*/\1/p')"
+          if [ -n "${KIT_BASE_REF:-}" ] || [ "$(task_from_branch)" = "$id" ]; then
+            if [ -z "$fp" ]; then
+              gate no "6 review line was not written by 'kit-task review' (no [code …] fingerprint) — record it with the command"
+              fp_ok=0
+            elif [ "$fp" != "$(code_fingerprint "$id" "$type")" ]; then
+              gate no "6 code changed after the last review — review the new changes, then record it again (kit-task review \"…\")"
+              fp_ok=0
+            fi
+          fi
+          # Independent review enforcement (require_independent_review: true or template >= 5 on size M/L feature/fix)
+          local req_ind=0 rv_body ind_ok=1
+          if [ "$size" != S ] && { [ "$tpl" -ge 5 ] || { [ "$tpl" -ge 4 ] && [ "$(cfg require_independent_review false)" = true ]; }; }; then
+            req_ind=1
+          fi
+          if [ "$fp_ok" -eq 1 ] && [ "$req_ind" -eq 1 ]; then
+            rv_body="$(printf '%s\n' "$rv" | sed -E 's/^.*— Review:[[:space:]]*//; s/[[:space:]]*\[code [0-9a-z]*\][[:space:]]*$//')"
+            if printf '%s\n' "$rv_body" | grep -qiE '(^|[^a-z])(self[- ]?review|by[[:space:]]+(the[[:space:]]+)?(agent|self|author))([^a-z0-9_-]|$)' \
+               || ! printf '%s\n' "$rv_body" | grep -qiE '(^|[^a-z])(by[[:space:]]+[a-z0-9@_.-]+|code-reviewer|independent|sharded|standards|spec[- ]?review|fresh[- ]?context|peer|human|coderabbit)'; then
+              gate no "6 independent review required (size $size $type) — self-review / 'by agent' is not accepted; run an independent reviewer and log: .agent/scripts/kit-task review \"BLOCKER 0 · MAJOR 0 — by code-reviewer\""
+              ind_ok=0
+            else
+              local rv_base shard_loc shard_files dloc dfiles
+              rv_base="$(task_base_commit "$id" "$type")"
+              shard_loc="$(cfg review_shard_loc 2500)"; case "$shard_loc" in ''|*[!0-9]*) shard_loc=2500 ;; esac
+              shard_files="$(cfg review_shard_files 30)"; case "$shard_files" in ''|*[!0-9]*) shard_files=30 ;; esac
+              if [ -n "$rv_base" ] && { [ "$shard_loc" -gt 0 ] || [ "$shard_files" -gt 0 ]; }; then
+                dloc="$(loc_since "$rv_base")"; dfiles="$(files_since "$rv_base")"
+                if { [ "$shard_loc" -gt 0 ] && [ "$dloc" -gt "$shard_loc" ]; } || { [ "$shard_files" -gt 0 ] && [ "$dfiles" -gt "$shard_files" ]; }; then
+                  if ! printf '%s\n' "$rv_body" | grep -qiE '(shard|lens|fresh[- ]?context|standards|multi[- ]?(pass|agent|model))'; then
+                    if [ "$tpl" -ge 5 ]; then
+                      gate no "6 large diff ($dloc LOC, $dfiles files > $shard_loc LOC / $shard_files files) requires a sharded / fresh-context review lens noted in 'kit-task review'"
+                      ind_ok=0
+                    else
+                      printf '  %s!%s 6 large diff (%s LOC, %s files > %s LOC / %s files) — note sharded / fresh-context review lens\n' "$c_yel" "$c_off" "$dloc" "$dfiles" "$shard_loc" "$shard_files"
+                    fi
+                  fi
+                fi
+              fi
+            fi
+          fi
+          if [ "$fp_ok" -eq 1 ] && [ "$ind_ok" -eq 1 ]; then gate ok "6 code review recorded"; fi
         fi
       fi ;;
   esac
@@ -885,7 +1268,7 @@ $(printf '%s\n' "$bad_ref" | sed 's/^/      /' | head -n 10)"
       [ -z "$pending" ] || printf '  %s!%s decisions: still proposed —%s. The human accepts or rejects them (kit-adr), or the PR review does\n' "$c_yel" "$c_off" "$pending"
     fi
   fi
-  [ "$tpl" -lt 3 ] || order_warnings "$id" "$f" "$type" "$size"
+  [ "$tpl" -lt 3 ] || order_warnings "$id" "$f" "$type" "$size" "$tpl"
   run_task_plugins verify "$id" "$f" "$change" || bad=1
   if [ $bad -ne 0 ]; then audit_event task action=verify task="$id" result=fail; return 1; fi
   audit_event task action=verify task="$id" result=pass
@@ -896,8 +1279,19 @@ cmd_finish() {
   local id; id="$(require_task_branch)"
   require_clean
   cmd_verify "$id" || die "workflow gates not met — complete the task file (see above), checkpoint, then finish again"
-  info "running quality gate: kit-run check"
-  "$KIT_DIR/scripts/kit-run" check || die "checks failed — fix before finishing"
+  local fc fc_args=()
+  fc="$(cfg finish_checks '')"
+  if [ -n "$fc" ]; then
+    read -r -a fc_args <<< "$fc"
+  elif local_branch_is_docs_only; then
+    fc_args=(check)
+  elif [ -n "$(cfg cmd_coverage)" ]; then
+    fc_args=(format_check lint typecheck arch testcov specs trace secrets)
+  else
+    fc_args=(check)
+  fi
+  info "running quality gate: kit-run ${fc_args[*]}"
+  "$KIT_DIR/scripts/kit-run" "${fc_args[@]}" || die "checks failed — fix before finishing"
   local f type base br title
   f="$(task_file "$id")"; type="$(task_type "$f")"; base="$(base_for_type "${type:-feature}")"
   run_task_plugins archive "$id" "$f" "$(fm_get "$f" change)"
@@ -907,15 +1301,6 @@ cmd_finish() {
   fm_set "$f" status review
   log_progress "$f" "finished, PR to $base"
   audit_event task action=finish task="$id" target="$base"
-  # today's daily report goes with the PR: finishing a task is the moment the day has something to report
-  if [ -x "$KIT_DIR/scripts/kit-daily" ] && [ -f "$KIT_ROOT/docs/daily/_TEMPLATE.md" ]; then
-    local miss
-    if "$KIT_DIR/scripts/kit-daily" >/dev/null 2>&1 && miss="$("$KIT_DIR/scripts/kit-daily" --missing 2>&1)"; then
-      # days written by --missing still need a human Summary: say which; keep the routine "none missing" quiet
-      printf '%s\n' "$miss" | grep -v 'no missing daily reports' >&2 || true
-      git add -A "$KIT_ROOT/docs/daily" 2>/dev/null || true
-    else warn "kit-daily failed — write today's report yourself (kit-daily playbook)"; fi
-  fi
   git add -A "$KIT_TASKS" 2>/dev/null || true   # --local installs keep .agent/ in .git/info/exclude: nothing to add
   git diff --cached --quiet || git commit -q -m "chore($id): ready for review" || true
   if local_only; then
@@ -930,13 +1315,30 @@ cmd_finish() {
   fi
   if ! has_remote; then warn "no remote: merge manually → git checkout $base && git merge --no-ff $br"; return; fi
   KIT_SKIP_PREPUSH_CHECKS="$(git rev-parse HEAD)" git push -q -u "$(remote)" "$br"
-  local body prov; prov="$(git_provider)"; body="$(mktemp)"
+  local body prov forge_lib; prov="$(git_provider)"; body="$(mktemp)"; forge_lib="$(dirname "$0")/lib-forge.sh"
   { echo "Task: \`$id\` — $title"; echo; local issue; issue="$(issue_of "$id" "$(cat "$f")")"; [ -n "$issue" ] && { echo "Closes #$issue"; echo; }
     echo "Task file: \`${f#"$KIT_ROOT"/}\`"; echo
     sed -n '/^## Acceptance criteria/,/^## /p' "$f" | sed '$d'; echo
     { [ "$prov" = gitlab ] && cat "$KIT_ROOT/.gitlab/merge_request_templates/Default.md" 2>/dev/null; } \
       || cat "$KIT_ROOT/.github/PULL_REQUEST_TEMPLATE.md" 2>/dev/null || true; } > "$body"
-  if [ "$prov" = none ]; then warn "git_provider: none — open the merge/pull request yourself: $br → $base"
+  if [ "$prov" = none ]; then
+    warn "git_provider: none — open the merge/pull request yourself: $br → $base"
+  elif [ -f "$forge_lib" ]; then
+    # shellcheck source=/dev/null
+    source "$forge_lib"
+    if (forge_ready >/dev/null 2>&1); then
+      local open_mr mr_url
+      open_mr="$(forge_mr_find_open "$br" "$base" 2>/dev/null || true)"
+      if [ -n "$open_mr" ]; then
+        info "PR/MR already open — this push updated its commits (description unchanged): $open_mr"
+      elif mr_url="$(forge_mr_create "$br" "$base" "${type:-feature}($id): $title" "$body")"; then
+        [ -n "$mr_url" ] && info "opened: $mr_url"
+      else
+        warn "MR/PR creation failed — open it manually: $br → $base"
+      fi
+    else
+      warn "$prov CLI/token not available/authenticated — open a PR/MR: $br → $base"
+    fi
   elif [ "$prov" = gitlab ]; then
     if command -v glab >/dev/null 2>&1 && glab auth status >/dev/null 2>&1; then
       glab mr create --target-branch "$base" --source-branch "$br" --title "${type:-feature}($id): $title" --description "$(cat "$body")" --yes \
@@ -952,13 +1354,19 @@ cmd_finish() {
   rm -f "$body"
 }
 
-find_merge_commit() { # find_merge_commit <id>
-  local id="$1" c
-  c="$(git rev-parse -q --verify "refs/tags/kit/$id/merged" 2>/dev/null || true)"
+find_merge_commit() { # find_merge_commit <id> — checks kit/<id>/merged tag, then first-parent history on develop/main (local + origin/*)
+  local id="$1" c tref sha subj rem; rem="$(remote)"
+  c="$(git rev-parse -q --verify "refs/tags/kit/$id/merged^{commit}" 2>/dev/null || true)"
   [ -n "$c" ] && { echo "$c"; return; }
-  for b in "$(develop_branch)" "$(main_branch)"; do
-    c="$(git log "$b" --first-parent --format=%H --grep="$id" -n1 2>/dev/null || true)"
-    [ -n "$c" ] && { echo "$c"; return; }
+  for tref in "refs/heads/$(develop_branch)" "refs/heads/$(main_branch)" "refs/remotes/$rem/$(develop_branch)" "refs/remotes/$rem/$(main_branch)"; do
+    git rev-parse -q --verify "${tref}^{commit}" >/dev/null 2>&1 || continue
+    while IFS="$(printf '\t')" read -r sha subj; do
+      [ -n "$sha" ] || continue
+      case "$subj" in Revert\ *|revert\ *) continue ;; esac
+      if printf '%s' "$subj" | grep -Eq "(^|[^A-Za-z0-9])${id}([^0-9]|$)"; then
+        echo "$sha"; return 0
+      fi
+    done < <(git log "$tref" --first-parent --fixed-strings --grep="$id" --format='%H	%s' 2>/dev/null || true)
   done
 }
 
@@ -971,14 +1379,11 @@ cmd_merged() {
   audit_event task action=merged task="$id" commit="$(git rev-parse --short "$c")"
   info "tagged kit/$id/merged → $(git log -1 --format='%h %s' "$c")"
   local f; f="$(task_file "$id")"
-  local br rtip; br="$(fm_get "$f" branch 2>/dev/null || true)"
-  rtip="$( [ -n "$br" ] && git rev-parse -q --verify "refs/remotes/$(remote)/$br" 2>/dev/null || true)"
-  # the pushed tip decides too: a local checkpoint made after the merge must not read as a squash merge
-  if [ -n "$f" ] && { is_merged "$f" || { [ -n "$rtip" ] && git merge-base --is-ancestor "$rtip" "$c" 2>/dev/null; }; }; then
+  if [ -n "$f" ] && [ "$(git rev-list --parents -n1 "$c" | wc -w)" -le 2 ]; then
+    warn "$id was squash-merged (single-parent commit) — 'kit-task start' / 'kit-task revert' still handle it, but merge commits remain recommended for full branch history"
+  fi
+  if [ -n "$f" ] && is_merged "$f"; then
     info "nothing else to open: the next 'kit-task start' marks $id done and archives it in its first commit — no separate PR"
-  elif [ -n "$f" ]; then
-    warn "$id's branch tip is not in $(develop_branch)/$(main_branch) (squash merge?): 'kit-task start' cannot see it as merged —"
-    warn "  set 'status: done' in its task file on your next task branch (no separate PR needed); merge with a merge commit next time"
   fi
 }
 
@@ -1084,19 +1489,16 @@ cmd_status() {
 
 cmd_list() {
   printf '%-9s %-12s %-4s %-6s %s\n' ID STATUS PRIO ISSUE TITLE
-  local name c
-  for name in $(task_names_all); do
-    c="$(task_view "$name")"; [ -n "$c" ] || continue
-    printf '%-9s %-12s %-4s %-6s %s\n' "$(fmv "$c" id)" "$(task_effective_status "$c")" "$(fmv "$c" priority)" "$(issue_of "$(fmv "$c" id)" "$c" | sed 's/^./#&/')" "$(fmv "$c" title)"
-  done
+  kit_tasks_meta_tsv --no-dirty | awk -F'\t' '{ iss = ($8 != "" ? "#" $8 : ""); printf "%-9s %-12s %-4s %-6s %s\n", $1, $2, $3, iss, $5 }'
 }
 
 sub="${1:-status}"; shift || true
 case "$sub" in
   new|start|checkpoint|points|rollback|finish|merged|revert|abandon|status|list|worktrees|cleanup|verify|review|size) "cmd_$sub" "$@" ;;
+  sync-base) cmd_sync_base "$@" ;;
   plan-ok) cmd_plan_ok "$@" ;;
   plan-check) cmd_plan_check "$@" ;;
   sync|sync-gh) cmd_sync "$@" ;;
   pull|pull-gh) cmd_pull "$@" ;;
-  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

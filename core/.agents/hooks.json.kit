@@ -1,0 +1,62 @@
+{
+  "agent-kit": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "../.agent/hooks/harness-adapter.sh --harness antigravity --event SessionStart",
+        "timeout": 30
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "../.agent/hooks/harness-adapter.sh --harness antigravity --event PreToolUse",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "read_file|view_file|view_file_outline|view_code_item|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|grep_search|find_by_name|list_dir",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "../.agent/hooks/harness-adapter.sh --harness antigravity --event PreToolUse",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "mcp_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "../.agent/hooks/harness-adapter.sh --harness antigravity --event PreToolUse",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "../.agent/hooks/harness-adapter.sh --harness antigravity --event PostToolUse",
+            "timeout": 90
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "../.agent/hooks/harness-adapter.sh --harness antigravity --event Stop",
+        "timeout": 300
+      }
+    ]
+  }
+}

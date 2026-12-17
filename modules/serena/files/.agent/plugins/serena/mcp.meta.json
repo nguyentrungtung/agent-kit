@@ -1,0 +1,15 @@
+{
+  "profile": "lsp",
+  "transport": "stdio",
+  "read_only": true,
+  "deny_tools": [
+    "replace_symbol_body",
+    "insert_after_symbol",
+    "insert_before_symbol",
+    "rename_symbol",
+    "create_text_file",
+    "replace_content",
+    "delete_lines",
+    "execute_shell_command"
+  ]
+}

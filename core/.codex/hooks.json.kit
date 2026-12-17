@@ -1,0 +1,36 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|shell|shell_command|exec_command|local_shell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".agent/hooks/harness-adapter.sh --harness codex --event PreToolUse",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Edit|Write|MultiEdit|read_file|write_file|edit_file|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".agent/hooks/harness-adapter.sh --harness codex --event PreToolUse",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".agent/hooks/harness-adapter.sh --harness codex --event PreToolUse",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
