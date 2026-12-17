@@ -52,17 +52,26 @@ forge_gitlab_host() {
   printf '%s' "$h"
 }
 
+# Configured gitlab_project override (empty when unset, so glab keeps checkout-repo behavior)
+_forge_glab_cfg_project() {
+  local proj
+  proj="$(cfg gitlab_project)"
+  proj="${proj#/}"; proj="${proj%/}"
+  printf '%s' "$proj"
+}
+
 # Project path ("group/subgroup/repo") for GitLab API endpoints (gitlab_project takes precedence over git remote)
 forge_gitlab_project() {
   local proj parsed
-  proj="$(cfg gitlab_project)"
+  proj="$(_forge_glab_cfg_project)"
   if [ -n "$proj" ]; then
-    printf '%s' "${proj#/}"; return 0
+    printf '%s' "$proj"; return 0
   fi
   parsed="$(_forge_parse_remote 2>/dev/null || true)"
   [ -n "$parsed" ] || return 0
   proj="${parsed#*|}"
-  printf '%s' "${proj#/}"
+  proj="${proj#/}"; proj="${proj%/}"
+  printf '%s' "$proj"
 }
 
 _forge_glab_proj_api() {
@@ -175,7 +184,10 @@ forge_mr_find_open() {
         -q "select(.state == \"OPEN\" and (\"$tgt\" == \"\" or .baseRefName == \"$tgt\")) | .url" 2>/dev/null || true ;;
     gitlab)
       if _forge_have_glab; then
-        out="$(_forge_glab mr list --source-branch "$src" -F json 2>/dev/null || true)"
+        local gl_proj list_args=(mr list --source-branch "$src" -F json)
+        gl_proj="$(_forge_glab_cfg_project)"
+        [ -n "$gl_proj" ] && list_args+=(-R "$gl_proj")
+        out="$(_forge_glab "${list_args[@]}" 2>/dev/null || true)"
         if [ -n "$out" ]; then
           printf '%s' "$out" | jq -r --arg t "$tgt" \
             '(if type == "array" then . else [] end) | [.[] | select((.state // "opened") == "opened" and ($t == "" or .target_branch == $t))][0].web_url // empty' 2>/dev/null || true
@@ -210,8 +222,11 @@ forge_mr_create() {
       gh pr create --base "$tgt" --head "$src" --title "$title" --body-file "$body_file" ;;
     gitlab)
       if _forge_have_glab; then
-        out="$(_forge_glab mr create --target-branch "$tgt" --source-branch "$src" \
-          --title "$title" --description-file "$body_file" --yes 2>&1)" || {
+        local gl_proj create_args=(mr create --target-branch "$tgt" --source-branch "$src" \
+          --title "$title" --description-file "$body_file" --yes)
+        gl_proj="$(_forge_glab_cfg_project)"
+        [ -n "$gl_proj" ] && create_args+=(-R "$gl_proj")
+        out="$(_forge_glab "${create_args[@]}" 2>&1)" || {
           warn "glab mr create failed: $out"
           return 1
         }
@@ -252,8 +267,11 @@ forge_mr_merge() {
           [ -n "$expected_sha" ] || expected_sha="$(_forge_resolve_branch_sha "$ref")" ;;
       esac
       if [ -n "$tgt" ]; then
-        local pr_base; pr_base="$(gh pr view "$ref" --json baseRefName -q '.baseRefName // empty' 2>/dev/null || true)"
-        if [ -n "$pr_base" ] && [ "$pr_base" != "$tgt" ]; then
+        local pr_base
+        if ! pr_base="$(gh pr view "$ref" --json baseRefName -q '.baseRefName // empty' 2>/dev/null)" || [ -z "$pr_base" ]; then
+          die "cannot verify target branch '$tgt' for GitHub PR '$ref'"
+        fi
+        if [ "$pr_base" != "$tgt" ]; then
           die "GitHub PR '$ref' targets '$pr_base', not expected '$tgt'"
         fi
       fi
@@ -271,8 +289,11 @@ forge_mr_merge() {
       elif ! _forge_have_glab; then
         use_rest=1
       fi
-      local iid="$ref" src_branch="" api_base="" mrs_json match_count mr_json mr_tgt
-      [ $use_rest -eq 0 ] && api_base="$(_forge_glab_proj_api)"
+      local iid="$ref" src_branch="" api_base="" gl_proj="" mrs_json match_count mr_json mr_tgt
+      if [ $use_rest -eq 0 ]; then
+        api_base="$(_forge_glab_proj_api)"
+        gl_proj="$(_forge_glab_cfg_project)"
+      fi
       case "$iid" in
         ''|*[!0-9]*)
           src_branch="$ref"
@@ -283,7 +304,9 @@ forge_mr_merge() {
             enc_tgt="$(_forge_uri_enc "$tgt")"
             mrs_json="$(gl_api GET "/merge_requests?state=opened&source_branch=$enc_src&target_branch=$enc_tgt")"
           else
-            mrs_json="$(_forge_glab mr list --source-branch "$ref" -F json)"
+            local list_args=(mr list --source-branch "$ref" -F json)
+            [ -n "$gl_proj" ] && list_args+=(-R "$gl_proj")
+            mrs_json="$(_forge_glab "${list_args[@]}")"
           fi
           match_count="$(printf '%s' "$mrs_json" | jq -r --arg t "$tgt" \
             '(if type == "array" then . else [] end) | [.[] | select((.state // "opened") == "opened" and .target_branch == $t)] | length')"
@@ -301,8 +324,9 @@ forge_mr_merge() {
             if [ -n "$mr_json" ]; then
               mr_tgt="$(printf '%s' "$mr_json" | jq -r '.target_branch // empty' 2>/dev/null || true)"
               src_branch="$(printf '%s' "$mr_json" | jq -r '.source_branch // empty' 2>/dev/null || true)"
-              if [ -n "$tgt" ] && [ -n "$mr_tgt" ] && [ "$mr_tgt" != "$tgt" ]; then
-                die "GitLab MR !$iid targets '$mr_tgt', not expected '$tgt'"
+              if [ -n "$tgt" ]; then
+                [ -n "$mr_tgt" ] || die "cannot verify target branch '$tgt' for GitLab MR !$iid"
+                [ "$mr_tgt" = "$tgt" ] || die "GitLab MR !$iid targets '$mr_tgt', not expected '$tgt'"
               fi
             elif [ -n "$tgt" ]; then
               die "cannot verify target branch '$tgt' for GitLab MR !$iid"
@@ -322,6 +346,7 @@ forge_mr_merge() {
         local args=(mr merge "$iid" --auto-merge --yes --squash)
         [ $del -eq 1 ] && args+=(--remove-source-branch)
         [ -n "$expected_sha" ] && args+=(--sha "$expected_sha")
+        [ -n "$gl_proj" ] && args+=(-R "$gl_proj")
         _forge_glab "${args[@]}"
       else
         local api_args=(api -X PUT "${api_base}/merge_requests/$iid/merge" -F "squash=false" -F "should_remove_source_branch=$rm_br")
@@ -357,10 +382,20 @@ forge_ci_watch() {
           [ -n "$expected_sha" ] && gh_args=(run list --branch "$target" --commit "$expected_sha" --limit 1 --json databaseId -q '.[0].databaseId')
           run_id="$(gh "${gh_args[@]}" 2>/dev/null || true)"
           [ -n "$run_id" ] || die "no GitHub Actions run found for branch '$target'${expected_sha:+ at commit ${expected_sha:0:12}}" ;;
+        *)
+          if [ -n "$expected_sha" ]; then
+            local got_sha
+            if ! got_sha="$(gh run view "$run_id" --json headSha -q '.headSha // empty' 2>/dev/null)" || [ -z "$got_sha" ]; then
+              die "cannot verify commit SHA '$expected_sha' for GitHub Actions run $run_id"
+            fi
+            [ "$got_sha" = "$expected_sha" ] || die "GitHub Actions run $run_id is for commit '$got_sha', expected '$expected_sha'"
+          fi ;;
       esac
       gh run watch "$run_id" --exit-status ;;
     gitlab)
       if _forge_have_glab; then
+        local gl_proj status_args
+        gl_proj="$(_forge_glab_cfg_project)"
         case "$target" in
           *[!0-9]*)
             if [ -n "$expected_sha" ]; then
@@ -371,9 +406,13 @@ forge_ci_watch() {
               pid="$(_forge_glab api "${api_base}/pipelines?ref=${enc_ref}&sha=${enc_sha}&per_page=1" \
                 | jq -r --arg s "$expected_sha" '(if type == "array" then . else [] end) | [.[] | select(.sha == $s)][0].id // empty')"
               [ -n "$pid" ] || die "no GitLab pipeline found for '$target' at commit ${expected_sha:0:12}"
-              _forge_glab ci status --pipeline-id "$pid" --wait
+              status_args=(ci status --pipeline-id "$pid" --wait)
+              [ -n "$gl_proj" ] && status_args+=(-R "$gl_proj")
+              _forge_glab "${status_args[@]}"
             else
-              _forge_glab ci status --branch "$target" --wait
+              status_args=(ci status --branch "$target" --wait)
+              [ -n "$gl_proj" ] && status_args+=(-R "$gl_proj")
+              _forge_glab "${status_args[@]}"
             fi ;;
           *)
             if [ -n "$expected_sha" ]; then
@@ -382,7 +421,9 @@ forge_ci_watch() {
               got_sha="$(_forge_glab api "${api_base}/pipelines/$target" | jq -r '.sha // empty')"
               [ "$got_sha" = "$expected_sha" ] || die "GitLab pipeline $target is for commit '${got_sha:-unknown}', expected '$expected_sha'"
             fi
-            _forge_glab ci status --pipeline-id "$target" --wait ;;
+            status_args=(ci status --pipeline-id "$target" --wait)
+            [ -n "$gl_proj" ] && status_args+=(-R "$gl_proj")
+            _forge_glab "${status_args[@]}" ;;
         esac
       else
         local poll="${KIT_FORGE_POLL_SECS:-5}" max="${KIT_FORGE_POLL_MAX:-120}" i=0 st got_sha resp enc_ref enc_sha q
@@ -438,7 +479,10 @@ forge_ci_lint() {
       [ -n "$file" ] || { [ -f "$KIT_ROOT/.gitlab-ci.yml" ] && file="$KIT_ROOT/.gitlab-ci.yml" || file="$KIT_ROOT/.gitlab-ci.kit.yml"; }
       [ -f "$file" ] || die "GitLab CI file not found: $file"
       if _forge_have_glab; then
-        _forge_glab ci lint --dry-run "$file"
+        local gl_proj lint_args=(ci lint --dry-run "$file")
+        gl_proj="$(_forge_glab_cfg_project)"
+        [ -n "$gl_proj" ] && lint_args+=(-R "$gl_proj")
+        _forge_glab "${lint_args[@]}"
       elif _forge_have_gl_api; then
         local payload resp valid
         payload="$(jq -Rs '{content: .}' "$file")"

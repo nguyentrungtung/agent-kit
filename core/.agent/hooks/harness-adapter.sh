@@ -145,13 +145,36 @@ fi
 # Payload is read from stdin (< "$RAW_FILE") to avoid Linux MAX_ARG_STRLEN (128 KiB) env limits.
 # Launch or JSON parse failures fail CLOSED (deny) on PreToolUse; allow is emitted only when normalization succeeds.
 norm_rc=0
-H="$HARNESS" E="$EVENT" PDIR="$PROJ_DIR" perl -MJSON::PP -e '
+H="$HARNESS" E="$EVENT" PDIR="$PROJ_DIR" perl -MCwd=realpath -MJSON::PP -e '
   local $/; my $raw = <STDIN> // "";
   my $d = eval { JSON::PP->new->decode($raw) };
   exit 2 unless ref $d eq "HASH";
   my ($h, $ev) = @ENV{qw(H E)};
   my ($tname, $args, $sid) = ("", {}, "");
   my $raw_cwd = (defined $d->{cwd} && !ref $d->{cwd} && $d->{cwd} ne "") ? $d->{cwd} : "";
+  my $pdir = $ENV{PDIR} // "";
+  my $norm_dir = sub {
+    my $dir = shift // "";
+    return "" if $dir eq "";
+    my $r = realpath($dir);
+    $dir = $r if defined $r;
+    $dir =~ s{/+$}{};
+    return ($^O eq "darwin") ? lc($dir) : $dir;
+  };
+  my $cwd_differs = ($raw_cwd ne "" && $norm_dir->($raw_cwd) ne $norm_dir->($pdir)) ? 1 : 0;
+  my $resolve_paths = sub {
+    my ($fp) = @_;
+    return ($fp) if $fp eq "" || $fp =~ m{^/} || !$cwd_differs;
+    my $cwd_fp = "$raw_cwd/$fp";
+    if ($ev eq "PostToolUse") {
+      return (-e $cwd_fp) ? ($cwd_fp) : ($fp);
+    }
+    my @out = ($cwd_fp);
+    if (!-e $cwd_fp || ($pdir ne "" && -e "$pdir/$fp")) {
+      push @out, $fp;
+    }
+    return @out;
+  };
   if ($h eq "antigravity") {
     my $tc = (ref $d->{toolCall} eq "HASH") ? $d->{toolCall} : {};
     $tname = $tc->{name} // $d->{tool_name} // "";
@@ -205,7 +228,9 @@ H="$HARNESS" E="$EVENT" PDIR="$PROJ_DIR" perl -MJSON::PP -e '
   if ($lc =~ /^(?:read_file|view_file|view_file_outline|view_code_item|read)$/) {
     if ($ev eq "PreToolUse") {
       my $fp = $args->{Path} // $args->{AbsolutePath} // $args->{File} // $args->{file_path} // $args->{absolute_path} // $args->{path} // "";
-      $emit->("guard-files.sh", "Read", { file_path => "$fp" }) if $fp ne "";
+      if ($fp ne "") {
+        $emit->("guard-files.sh", "Read", { file_path => "$_" }) for $resolve_paths->("$fp");
+      }
     }
     exit 0;
   }
@@ -214,7 +239,9 @@ H="$HARNESS" E="$EVENT" PDIR="$PROJ_DIR" perl -MJSON::PP -e '
       my $ps = $args->{paths} // $args->{include} // [];
       $ps = [$ps] unless ref $ps eq "ARRAY";
       for my $fp (@$ps) {
-        $emit->("guard-files.sh", "Read", { file_path => "$fp" }) if defined $fp && !ref $fp && $fp ne "";
+        if (defined $fp && !ref $fp && $fp ne "") {
+          $emit->("guard-files.sh", "Read", { file_path => "$_" }) for $resolve_paths->("$fp");
+        }
       }
     }
     exit 0;
@@ -223,7 +250,10 @@ H="$HARNESS" E="$EVENT" PDIR="$PROJ_DIR" perl -MJSON::PP -e '
   if ($lc =~ /^(?:grep_search|find_by_name|list_dir|list_directory|glob|grep)$/) {
     if ($ev eq "PreToolUse") {
       my $dp = $args->{SearchPath} // $args->{SearchDirectory} // $args->{DirectoryPath} // $args->{Path} // $args->{dir_path} // $args->{directory} // $args->{path} // "";
-      $emit->("guard-files.sh", ($lc =~ /glob|find/ ? "Glob" : "Grep"), { path => "$dp" }) if $dp ne "";
+      if ($dp ne "") {
+        my $gt = ($lc =~ /glob|find/ ? "Glob" : "Grep");
+        $emit->("guard-files.sh", $gt, { path => "$_" }) for $resolve_paths->("$dp");
+      }
     }
     exit 0;
   }
@@ -232,7 +262,8 @@ H="$HARNESS" E="$EVENT" PDIR="$PROJ_DIR" perl -MJSON::PP -e '
     my $fp = $args->{Path} // $args->{TargetFile} // $args->{file_path} // $args->{absolute_path} // $args->{path} // "";
     my $ct = $args->{Content} // $args->{CodeContent} // $args->{content} // "";
     if ($fp ne "") {
-      $emit->(($ev eq "PostToolUse" ? "post-edit.sh" : "guard-files.sh"), "Write", { file_path => "$fp", content => "$ct" });
+      my $sc = ($ev eq "PostToolUse" ? "post-edit.sh" : "guard-files.sh");
+      $emit->($sc, "Write", { file_path => "$_", content => "$ct" }) for $resolve_paths->("$fp");
     }
     exit 0;
   }
@@ -241,21 +272,23 @@ H="$HARNESS" E="$EVENT" PDIR="$PROJ_DIR" perl -MJSON::PP -e '
     my $fp = $args->{Path} // $args->{TargetFile} // $args->{file_path} // $args->{absolute_path} // $args->{path} // "";
     exit 0 unless $fp ne "";
     if ($ev eq "PostToolUse") {
-      $emit->("post-edit.sh", "Edit", { file_path => "$fp" });
+      $emit->("post-edit.sh", "Edit", { file_path => "$_" }) for $resolve_paths->("$fp");
       exit 0;
     }
-    if (ref $args->{Edits} eq "ARRAY") {
-      my @ed = map { { old_string => ($_->{Target} // ""), new_string => ($_->{Replacement} // "") } } @{$args->{Edits}};
-      $emit->("guard-files.sh", "MultiEdit", { file_path => "$fp", edits => \@ed });
-    } elsif (ref $args->{ReplacementChunks} eq "ARRAY") {
-      my @ed = map { { old_string => ($_->{TargetContent} // ""), new_string => ($_->{ReplacementContent} // "") } } @{$args->{ReplacementChunks}};
-      $emit->("guard-files.sh", "MultiEdit", { file_path => "$fp", edits => \@ed });
-    } elsif (ref $args->{edits} eq "ARRAY") {
-      $emit->("guard-files.sh", "MultiEdit", { file_path => "$fp", edits => $args->{edits} });
-    } else {
-      my $os = $args->{Target} // $args->{TargetContent} // $args->{old_string} // "";
-      my $ns = $args->{Replacement} // $args->{ReplacementContent} // $args->{new_string} // "";
-      $emit->("guard-files.sh", "Edit", { file_path => "$fp", old_string => "$os", new_string => "$ns" });
+    for my $rfp ($resolve_paths->("$fp")) {
+      if (ref $args->{Edits} eq "ARRAY") {
+        my @ed = map { { old_string => ($_->{Target} // ""), new_string => ($_->{Replacement} // "") } } @{$args->{Edits}};
+        $emit->("guard-files.sh", "MultiEdit", { file_path => $rfp, edits => \@ed });
+      } elsif (ref $args->{ReplacementChunks} eq "ARRAY") {
+        my @ed = map { { old_string => ($_->{TargetContent} // ""), new_string => ($_->{ReplacementContent} // "") } } @{$args->{ReplacementChunks}};
+        $emit->("guard-files.sh", "MultiEdit", { file_path => $rfp, edits => \@ed });
+      } elsif (ref $args->{edits} eq "ARRAY") {
+        $emit->("guard-files.sh", "MultiEdit", { file_path => $rfp, edits => $args->{edits} });
+      } else {
+        my $os = $args->{Target} // $args->{TargetContent} // $args->{old_string} // "";
+        my $ns = $args->{Replacement} // $args->{ReplacementContent} // $args->{new_string} // "";
+        $emit->("guard-files.sh", "Edit", { file_path => $rfp, old_string => "$os", new_string => "$ns" });
+      }
     }
     exit 0;
   }
@@ -286,13 +319,12 @@ H="$HARNESS" E="$EVENT" PDIR="$PROJ_DIR" perl -MJSON::PP -e '
     }
     push @ops, $cur_op if $cur_op;
     exit 3 if $ev eq "PreToolUse" && !@ops;
-    my $pdir = $ENV{PDIR} // "";
     for my $op (@ops) {
       my $fp = $op->{path};
       next if $fp eq "";
       if ($ev eq "PostToolUse") {
         my $target = (defined $op->{move_to} && $op->{move_to} ne "") ? $op->{move_to} : $fp;
-        $emit->("post-edit.sh", ($op->{kind} eq "Add" ? "Write" : "Edit"), { file_path => $target });
+        $emit->("post-edit.sh", ($op->{kind} eq "Add" ? "Write" : "Edit"), { file_path => $_ }) for $resolve_paths->($target);
         next;
       }
       if ($op->{kind} eq "Add") {
@@ -302,9 +334,9 @@ H="$HARNESS" E="$EVENT" PDIR="$PROJ_DIR" perl -MJSON::PP -e '
           elsif ($l ne "")      { push @body, $l; }
         }
         my $content = @body ? (join("\n", @body) . "\n") : "";
-        $emit->("guard-files.sh", "Write", { file_path => $fp, content => $content });
+        $emit->("guard-files.sh", "Write", { file_path => $_, content => $content }) for $resolve_paths->($fp);
       } elsif ($op->{kind} eq "Delete") {
-        $emit->("guard-files.sh", "Write", { file_path => $fp, content => "" });
+        $emit->("guard-files.sh", "Write", { file_path => $_, content => "" }) for $resolve_paths->($fp);
       } else {
         pop @{$op->{lines}} while @{$op->{lines}} && $op->{lines}[-1] eq "";
         my (@edits, @h_old, @h_new, $in_hunk);
@@ -327,8 +359,10 @@ H="$HARNESS" E="$EVENT" PDIR="$PROJ_DIR" perl -MJSON::PP -e '
         }
         $flush_hunk->();
         if (defined $op->{move_to} && $op->{move_to} ne "") {
-          $emit->("guard-files.sh", "Write", { file_path => $fp, content => "" });
-          my $src_abs = ($fp =~ m{^/}) ? $fp : ($pdir ne "" ? "$pdir/$fp" : $fp);
+          $emit->("guard-files.sh", "Write", { file_path => $_, content => "" }) for $resolve_paths->($fp);
+          my $src_abs = ($fp =~ m{^/}) ? $fp
+            : ($cwd_differs && -e "$raw_cwd/$fp") ? "$raw_cwd/$fp"
+            : ($pdir ne "" ? "$pdir/$fp" : $fp);
           my ($src_txt, $has_src) = ("", 0);
           if (open my $sfh, "<", $src_abs) { local $/; $src_txt = <$sfh> // ""; close $sfh; $has_src = 1; }
           my ($dest_txt, $sim_ok) = ($src_txt, $has_src);
@@ -347,14 +381,16 @@ H="$HARNESS" E="$EVENT" PDIR="$PROJ_DIR" perl -MJSON::PP -e '
             $dest_txt = join("\n", map { $_->{new_string} } @edits);
             $dest_txt .= "\n" if $dest_txt ne "";
           }
-          $emit->("guard-files.sh", "Write", { file_path => $op->{move_to}, content => $dest_txt });
+          $emit->("guard-files.sh", "Write", { file_path => $_, content => $dest_txt }) for $resolve_paths->($op->{move_to});
         } else {
-          if (!@edits) {
-            $emit->("guard-files.sh", "Edit", { file_path => $fp, old_string => "", new_string => "" });
-          } elsif (@edits == 1) {
-            $emit->("guard-files.sh", "Edit", { file_path => $fp, old_string => $edits[0]{old_string}, new_string => $edits[0]{new_string} });
-          } else {
-            $emit->("guard-files.sh", "MultiEdit", { file_path => $fp, edits => \@edits });
+          for my $rfp ($resolve_paths->($fp)) {
+            if (!@edits) {
+              $emit->("guard-files.sh", "Edit", { file_path => $rfp, old_string => "", new_string => "" });
+            } elsif (@edits == 1) {
+              $emit->("guard-files.sh", "Edit", { file_path => $rfp, old_string => $edits[0]{old_string}, new_string => $edits[0]{new_string} });
+            } else {
+              $emit->("guard-files.sh", "MultiEdit", { file_path => $rfp, edits => \@edits });
+            }
           }
         }
       }

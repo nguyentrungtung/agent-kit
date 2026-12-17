@@ -149,12 +149,25 @@ case "$tool" in
       if ($new =~ $pa) { my $v = $1; print "plan\n" unless $old =~ /^plan_approved:[ \t]*\Q$v\E\s*$/m }
       # a task file whose size gets smaller or whose template gets older loses gates (plan approval, sub-sections): the human decides
       if ($ENV{REL} =~ m{(^|/)\.agent/tasks/[^/]+\.md$}i) {
-        my $old_has_meta = ($old =~ /^(?:template|id|size|type|status):[ \t]*\S/mi) ? 1 : 0;
+        # Match kit-task fm_get (case-sensitive key, first matching line) and tpl_of/size_of parsing exactly:
+        # kit-task strips from the first non-digit in template:, so quoting template: "4" drops to fallback template 2.
+        my $tpl = sub {
+          my ($v) = $_[0] =~ /^template:[ \t]*([^\n]*)$/m;
+          return undef unless defined $v;
+          return ($v =~ /^([0-9]+)/) ? $1 : undef;
+        };
+        my $sz = sub {
+          my ($v) = $_[0] =~ /^size:[ \t]*([^\n]*)$/m;
+          return undef unless defined $v;
+          $v =~ s/[ \t]*#.*$//; $v =~ tr/ \r"//d; $v = uc $v;
+          return ($v =~ /^([SML])$/) ? $1 : undef;
+        };
+        my $old_has_meta = ($old =~ /^(?:template|id|size|type|status):[ \t]*\S/m) ? 1 : 0;
         if ($old_has_meta) {
           my %rank = (S => 1, M => 2, L => 3);
-          my ($os) = $old =~ /^size:[ \t]*["\x27]?([SML])["\x27]?\b/mi; my ($ns) = $new =~ /^size:[ \t]*["\x27]?([SML])["\x27]?\b/mi;
-          print "lower size\n" if defined $os && (!defined $ns || $rank{uc $ns} < $rank{uc $os});
-          my ($ot) = $old =~ /^template:[ \t]*["\x27]?([0-9]+)["\x27]?/m; my ($nt) = $new =~ /^template:[ \t]*["\x27]?([0-9]+)["\x27]?/m;
+          my ($os, $ns) = ($sz->($old), $sz->($new));
+          print "lower size\n" if defined $os && (!defined $ns || $rank{$ns} < $rank{$os});
+          my ($ot, $nt) = ($tpl->($old), $tpl->($new));
           print "lower template\n" if defined $ot && (!defined $nt || $nt < $ot);
           # feature, fix, refactor … carry plan approval, the full §3 and a test plan; docs/chore/spike do not
           my $fl = qr/^(?:feature|feat|bugfix|fix|hotfix|refactor)$/i;
@@ -164,9 +177,9 @@ case "$tool" in
           my ($oy, $ny) = ($ty->($old), $ty->($new));
           print "lower type\n" if defined $oy && $oy =~ $fl && !(defined $ny && $ny =~ $fl);
         } elsif ($ENV{REL} =~ m{(^|/)\.agent/tasks/TASK-[0-9]+[^/]*\.md$}i) {
-          # a task file initialized directly (or after a placeholder write with no prior metadata) with downgraded template (< 4) or frontmatter omitting template: drops gates
-          my ($nt) = $new =~ /^template:[ \t]*["\x27]?([0-9]+)["\x27]?/m;
-          print "lower template\n" if (defined $nt && $nt < 4) || (!defined $nt && $new =~ /^(?:id|size|type|status):[ \t]*\S/mi);
+          # a task file initialized directly (or after a placeholder write with no prior metadata) with downgraded/quoted template (< 4) or frontmatter omitting template: drops gates
+          my $nt = $tpl->($new);
+          print "lower template\n" if (defined $nt && $nt < 4) || (!defined $nt && $new =~ /^(?:template|id|size|type|status):[ \t]*\S/mi);
         }
       }
       my $dec = qr/^status:[ \t]*["\x27]?(accepted|rejected)\b/mi;

@@ -83,12 +83,12 @@ verdict="$(printf '%s' "$HOOK_INPUT" | TOOL="$tool" IS_MUT="$is_mut_tool" perl -
   my $is_db_tool = ($tool =~ /(?:postgres|pg|mysql|mariadb|sqlite|mssql|oracle|mongo|redis|sql|db)/) ? 1 : 0;
 
   my $secret = qr{(?i)(^|[/\s"'\''=])\.env(\.(?!([^/\s"'\'']+\.)?(example|sample|template|dist)(?=$|[\s"'\'';|&)]))[^/\s"'\'']+)?(?=$|[\s"'\'';|&)])|\.(pem|key|p12|pfx|jks|keystore)\b|(^|[/\s"'\''])id_(rsa|ed25519|ecdsa|dsa)\b|(^|[/\s"'\''])\.aws/credentials\b|(^|[/\s"'\''])\.ssh(?:/|$)|(^|[/\s"'\''])credentials(\.json)?\b|service-account[^/\s"'\'']*\.json\b|(^|[/\s"'\''])secrets?(?:/|$)|\.tfstate(\.backup)?\b|(^|[/\s"'\''])\.(npmrc|pypirc|netrc)\b};
-  my $guard_path = qr{(?i)(^|[/\s"'\''])(?:\.agent/(?:hooks|githooks|scripts|local/audit\.jsonl)(?:/|$)|\.githooks(?:/|$)|\.git(?:/|$)|\.claude/settings(?:\.local)?\.json$|\.agents/hooks\.json$|\.codex/hooks\.json$|\.gemini/settings\.json$)};
+  my $guard_path = qr{(?i)(?:^|[/\s"\x27=<>:;(&|])(?:\.agent/(?:hooks|githooks|scripts)(?=$|[/\s"\x27;|&><)])|\.agent/local/audit\.jsonl(?=$|[\s"\x27;|&><)])|\.githooks(?=$|[/\s"\x27;|&><)])|\.git(?=$|[/\s"\x27;|&><)])|\.claude/settings(?:\.local)?\.json(?=$|[\s"\x27;|&><)])|\.agents/hooks\.json(?=$|[\s"\x27;|&><)])|\.codex/hooks\.json(?=$|[\s"\x27;|&><)])|\.gemini/settings\.json(?=$|[\s"\x27;|&><)]))};
   my $ddl_dml = qr{\b(INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|CREATE|COPY|VACUUM|ANALYZE|CLUSTER|REINDEX|REFRESH|CALL|DO|EXECUTE|PREPARE|DEALLOCATE|COMMIT|ROLLBACK|BEGIN|START|SET|RESET|LOCK|LISTEN|NOTIFY|UNLISTEN|DISCARD|LOAD|SECURITY|COMMENT|IMPORT)\b|\bFOR\s+(?:NO\s+KEY\s+)?(?:UPDATE|SHARE)\b}i;
   my $admin_fn = qr{\b(pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|lo_import|lo_export|dblink[a-z0-9_]*|set_config)\b}i;
-  my $dsn_re  = qr{\b(postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql|sqlserver)://([^\s"'\''/\?#]*)([^\s"'\'']*)}i;
+  my $dsn_re  = qr{\b(postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql|sqlserver)://([^\s"\x27/\?]*)([^\s"\x27]*)}i;
   my $local_host = qr{^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|::1|\[::1\]|host\.docker\.internal)$}i;
-  my $remote_env = qr{(?:staging|stage|prod|production|rds\.amazonaws\.com|supabase\.co|neon\.tech|cloudsql|database\.azure\.com|render\.com|fly\.dev)}i;
+  my $remote_env = qr{(?:^|[^a-z0-9])(?:staging|stage|prod|production)(?:$|[^a-z0-9])|(?:^|[.\-_/])(?:rds\.amazonaws\.com|supabase\.co|neon\.tech|cloudsql|database\.azure\.com|render\.com|fly\.dev)(?:$|[.\-_/:])}i;
 
   my $norm_path = sub {
     my $s = shift;
@@ -107,39 +107,100 @@ verdict="$(printf '%s' "$HOOK_INPUT" | TOOL="$tool" IS_MUT="$is_mut_tool" perl -
   my @findings;
   my $check_dsn_str = sub {
     my ($v, $label) = @_;
+    my $matched = 0;
     while ($v =~ /$dsn_re/g) {
+      $matched = 1;
       my ($auth, $tail) = ($2 // "", $3 // "");
       my $hostport = $auth;
       $hostport =~ s/^[^@]*@//;
-      if ($v =~ $remote_env) {
-        push @findings, "db_target\tnon-localhost or staging/production $label ($hostport) is blocked in MCP";
-        return 1;
-      }
-      for my $entry (split /,/, $hostport) {
+      for my $entry (split /,/, $hostport, -1) {
         $entry =~ s/^\s+|\s+$//g;
         next if $entry eq "";
-        my $h = $entry;
-        if ($h =~ /^(\[[^\]]+\])(?::\d*)?$/) { $h = $1; }
-        else { $h =~ s/:\d*$//; }
-        if ($h !~ $local_host) {
-          push @findings, "db_target\tnon-localhost or staging/production $label ($h) is blocked in MCP";
-          return 1;
+        my $raw_h;
+        if ($entry =~ /^\[([^\]]*)\](?::\d*)?$/) { $raw_h = $1; }
+        elsif ($entry =~ /^([^:]*)(?::\d*)?$/) { $raw_h = $1; }
+        else { $raw_h = $entry; }
+        my $dec_h = $url_dec->($raw_h);
+        for my $h (split /,/, $dec_h, -1) {
+          $h =~ s/^\s+|\s+$//g;
+          next if $h eq "";
+          if ($h !~ $local_host || $h =~ $remote_env) {
+            push @findings, "db_target\tnon-localhost or staging/production $label ($h) is blocked in MCP";
+            return ($matched, 1);
+          }
         }
       }
-      if ($tail =~ /\?([^#]*)/) {
+      if ($tail =~ /\?(.*)$/) {
         my $qs = $1;
         for my $pair (split /&/, $qs) {
-          if ($pair =~ /^(?:host|hostaddr)=(.+)$/i) {
-            my $qh = $url_dec->($1);
-            for my $part (split /,/, $qh) {
+          next if $pair eq "";
+          my ($qk, $qv) = split /=/, $pair, 2;
+          $qk = lc($url_dec->($qk // ""));
+          $qv = $url_dec->($qv // "");
+          if ($qk eq "host" || $qk eq "hostaddr") {
+            for my $part (split /,/, $qv, -1) {
               $part =~ s/^\s+|\s+$//g;
               next if $part eq "";
               if ($part !~ $local_host || $part =~ $remote_env) {
                 push @findings, "db_target\tnon-localhost or staging/production $label query host ($part) is blocked in MCP";
-                return 1;
+                return ($matched, 1);
               }
             }
+          } elsif ($qk eq "service" || $qk eq "servicefile") {
+            if ($qv =~ $remote_env) {
+              push @findings, "db_target\tnon-localhost or staging/production $label service ($qv) is blocked in MCP";
+              return ($matched, 1);
+            }
           }
+        }
+      }
+    }
+    return ($matched, 0);
+  };
+
+  my $check_conninfo = sub {
+    my ($s, $label) = @_;
+    my ($i, $n) = (0, length($s));
+    while ($i < $n) {
+      $i++ while $i < $n && substr($s, $i, 1) =~ /\s/;
+      last if $i >= $n;
+      my $rest = substr($s, $i);
+      if ($rest !~ /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*/) {
+        $i++;
+        next;
+      }
+      my $k = lc($1);
+      $i += $+[0];
+      my $val = "";
+      if ($i < $n && substr($s, $i, 1) eq "\x27") {
+        $i++;
+        while ($i < $n) {
+          my $ch = substr($s, $i, 1);
+          if ($ch eq "\\" && $i + 1 < $n) { $val .= substr($s, $i + 1, 1); $i += 2; next; }
+          if ($ch eq "\x27") { $i++; last; }
+          $val .= $ch; $i++;
+        }
+      } else {
+        while ($i < $n) {
+          my $ch = substr($s, $i, 1);
+          if ($ch eq "\\") { $i++; $val .= substr($s, $i++, 1) if $i < $n; next; }
+          last if $ch =~ /\s/;
+          $val .= $ch; $i++;
+        }
+      }
+      if ($k eq "host" || $k eq "hostaddr") {
+        for my $part (split /,/, $val, -1) {
+          $part =~ s/^\s+|\s+$//g;
+          next if $part eq "";
+          if ($part !~ $local_host || $part =~ $remote_env) {
+            push @findings, "db_target\tnon-localhost or staging/production $label host ($part) is blocked in MCP";
+            return 1;
+          }
+        }
+      } elsif ($k eq "service" || $k eq "servicefile") {
+        if ($val =~ $remote_env) {
+          push @findings, "db_target\tnon-localhost or staging/production $label service ($val) is blocked in MCP";
+          return 1;
         }
       }
     }
@@ -149,22 +210,12 @@ verdict="$(printf '%s' "$HOOK_INPUT" | TOOL="$tool" IS_MUT="$is_mut_tool" perl -
   # Validate parent-env KIT_DEV_DB_RO_URI (forwarded as DATABASE_URI to postgres-mcp) when a DB MCP tool runs
   if ($is_db_tool && defined $ENV{KIT_DEV_DB_RO_URI} && $ENV{KIT_DEV_DB_RO_URI} =~ /\S/) {
     my $eu = $ENV{KIT_DEV_DB_RO_URI};
-    if (!$check_dsn_str->($eu, "KIT_DEV_DB_RO_URI")) {
-      if ($eu =~ $remote_env) {
+    my ($matched, $blocked) = $check_dsn_str->($eu, "KIT_DEV_DB_RO_URI");
+    if (!$matched && !$blocked) {
+      if ($eu =~ /=/) {
+        $check_conninfo->($eu, "KIT_DEV_DB_RO_URI");
+      } elsif ($eu =~ $remote_env) {
         push @findings, "db_target\tnon-localhost or staging/production KIT_DEV_DB_RO_URI is blocked in MCP";
-      } else {
-        while ($eu =~ /\b(?:host|hostaddr)\s*=\s*(?:\x27([^\x27]*)\x27|"([^"]*)"|([^\s&;]+))/gi) {
-          my $ch = $1 // $2 // $3 // "";
-          for my $part (split /,/, $ch) {
-            $part =~ s/^\s+|\s+$//g;
-            next if $part eq "";
-            if ($part !~ $local_host || $part =~ $remote_env) {
-              push @findings, "db_target\tnon-localhost or staging/production KIT_DEV_DB_RO_URI host ($part) is blocked in MCP";
-              last;
-            }
-          }
-          last if @findings;
-        }
       }
     }
   }
@@ -190,23 +241,27 @@ verdict="$(printf '%s' "$HOOK_INPUT" | TOOL="$tool" IS_MUT="$is_mut_tool" perl -
         push @findings, "guardrail\tmutating MCP argument \"$key\" targets a protected guardrail path";
         return;
       }
-      # DSN check across ALL MCP args (all comma-separated authority hosts + ?host= / ?hostaddr= libpq overrides + remote_env)
-      return if $check_dsn_str->($v, "DB target");
-      # Host / libpq conninfo params on DB tools (or any host=/hostaddr= conninfo in connection args)
-      if ($is_db_tool && $key =~ /^(?:host|hostname|server|endpoint|dsn|uri|url|connection|connection_string|database_url|db_url|target|conninfo)$/) {
-        if ($v =~ $remote_env || ($key =~ /^(?:host|hostname|server|endpoint)$/ && $v ne "" && $v !~ $local_host)) {
-          push @findings, "db_target\tnon-localhost or staging/production DB target ($v) is blocked in MCP";
-          return;
-        }
-        while ($v =~ /\b(?:host|hostaddr)\s*=\s*(?:\x27([^\x27]*)\x27|"([^"]*)"|([^\s&;]+))/gi) {
-          my $ch = $1 // $2 // $3 // "";
-          for my $part (split /,/, $ch) {
-            $part =~ s/^\s+|\s+$//g;
-            next if $part eq "";
-            if ($part !~ $local_host || $part =~ $remote_env) {
-              push @findings, "db_target\tnon-localhost or staging/production DB conninfo host ($part) is blocked in MCP";
-              return;
-            }
+      # DSN check across ALL MCP args (all comma-separated authority hosts + ?host= / ?hostaddr= / ?service= overrides)
+      my ($dsn_matched, $dsn_blocked) = $check_dsn_str->($v, "DB target");
+      return if $dsn_blocked;
+      # Host / libpq conninfo / target env params on DB tools (skip raw URI check when already parsed as a valid local URI)
+      if ($is_db_tool && !$dsn_matched && $key =~ /^(?:host|hostname|server|endpoint|dsn|uri|url|connection|connection_string|database_url|db_url|target|conninfo|env|environment)$/) {
+        if ($key =~ /^(?:host|hostname|server|endpoint)$/) {
+          if ($v ne "" && ($v !~ $local_host || $v =~ $remote_env)) {
+            push @findings, "db_target\tnon-localhost or staging/production DB target ($v) is blocked in MCP";
+            return;
+          }
+        } elsif ($key =~ /^(?:target|env|environment)$/) {
+          if ($v =~ $remote_env) {
+            push @findings, "db_target\tnon-localhost or staging/production DB target ($v) is blocked in MCP";
+            return;
+          }
+        } else {
+          if ($v =~ /=/) {
+            return if $check_conninfo->($v, "DB conninfo");
+          } elsif ($v =~ $remote_env) {
+            push @findings, "db_target\tnon-localhost or staging/production DB target ($v) is blocked in MCP";
+            return;
           }
         }
       }

@@ -298,32 +298,42 @@ printf '\n[profiles.manual_footer]\napproval_policy = "on-request"\n' >> "$P/.co
 
 _check_agy_sync() {
   jq_ok '.name == "agent-kit-mcp"' "$P/.agents/plugins/agent-kit-mcp/plugin.json" \
-    && jq_ok '.mcpServers.context7.url == "https://mcp.context7.com/mcp" and (.mcpServers.context7.type == null) and (.mcpServers.context7.headers == null) and .mcpServers.codegraph.command == "codegraph" and .mcpServers["user-agy"].args[0] == "keep-agy"' "$P/.agents/plugins/agent-kit-mcp/mcp_config.json"
+    && jq_ok '.mcpServers.context7.url == "https://mcp.context7.com/mcp" and (.mcpServers.context7.type == null) and (.mcpServers.context7.headers == null) and (.mcpServers.context7.variables == null) and .mcpServers.codegraph.command == "codegraph" and .mcpServers["user-agy"].args[0] == "keep-agy"' "$P/.agents/plugins/agent-kit-mcp/mcp_config.json"
 }
-check "antigravity plugin bundle created with plugin.json, Streamable HTTP url, and user-agy preserved" _check_agy_sync
+check "antigravity plugin bundle created with plugin.json, Streamable HTTP url, no variables in anon mode, and user-agy preserved" _check_agy_sync
 
-# Keyed Context7 mode: exporting CONTEXT7_API_KEY activates env-backed auth on all 4 harnesses without writing the literal key
+# Keyed Context7 mode: exporting CONTEXT7_API_KEY activates env-backed auth on Claude/Gemini/Codex and Antigravity plugin variables without writing the literal key
 _check_context7_keyed_and_anon() {
-  local st_keyed_before
+  local st_keyed_before st_agy_missing_vars agy_bak="$WORK/agy-vars-bak.json"
   st_keyed_before="$(cd "$P" && CONTEXT7_API_KEY='aaaaaaaaaaaaaaaaaaaaaaaa' PATH="$STUBBIN:$PATH" .agent/scripts/kit-mcp status 2>&1)"
   (cd "$P" && CONTEXT7_API_KEY='aaaaaaaaaaaaaaaaaaaaaaaa' .agent/scripts/kit-mcp sync --target all >/dev/null 2>&1)
   local keyed_ok=0
   if str_has "$st_keyed_before" 'run .agent/scripts/kit-mcp sync' \
     && jq_ok '.mcpServers.context7.headers.Authorization == "Bearer ${CONTEXT7_API_KEY}"' "$P/.mcp.json" \
     && jq_ok '.mcpServers.context7.headers.Authorization == "Bearer ${CONTEXT7_API_KEY}"' "$P/.gemini/settings.json" \
-    && jq_ok '.mcpServers.context7.headers.Authorization == "Bearer ${CONTEXT7_API_KEY}"' "$P/.agents/plugins/agent-kit-mcp/mcp_config.json" \
+    && jq_ok '.mcpServers.context7.headers.Authorization == "Bearer ${CONTEXT7_API_KEY}" and (.mcpServers.context7.variables | type == "array" and any(.name == "CONTEXT7_API_KEY" and (.title | length > 0) and (.description | length > 0)))' "$P/.agents/plugins/agent-kit-mcp/mcp_config.json" \
     && file_has "$P/.codex/config.toml" 'bearer_token_env_var = "CONTEXT7_API_KEY"' \
     && file_lacks "$P/.mcp.json" 'aaaaaaaaaaaaaaaaaaaaaaaa' \
+    && file_lacks "$P/.agents/plugins/agent-kit-mcp/mcp_config.json" 'aaaaaaaaaaaaaaaaaaaaaaaa' \
     && file_lacks "$P/.codex/config.toml" 'aaaaaaaaaaaaaaaaaaaaaaaa'; then
     keyed_ok=1
   fi
+  # kit-mcp status must flag stale Antigravity config that has ${CONTEXT7_API_KEY} header without variables declaration
+  cp "$P/.agents/plugins/agent-kit-mcp/mcp_config.json" "$agy_bak"
+  jq 'del(.mcpServers.context7.variables)' "$agy_bak" > "$P/.agents/plugins/agent-kit-mcp/mcp_config.json"
+  st_agy_missing_vars="$(cd "$P" && CONTEXT7_API_KEY='aaaaaaaaaaaaaaaaaaaaaaaa' PATH="$STUBBIN:$PATH" .agent/scripts/kit-mcp status 2>&1)"
+  mv "$agy_bak" "$P/.agents/plugins/agent-kit-mcp/mcp_config.json"
   # Re-sync anonymously when key is unset
   (cd "$P" && env -u CONTEXT7_API_KEY .agent/scripts/kit-mcp sync --target all >/dev/null 2>&1)
   [ "$keyed_ok" -eq 1 ] \
+    && str_has "$st_agy_missing_vars" 'run .agent/scripts/kit-mcp sync' \
     && jq_ok '.mcpServers.context7.headers == null' "$P/.mcp.json" \
-    && file_lacks "$P/.codex/config.toml" 'bearer_token_env_var = "CONTEXT7_API_KEY"'
+    && jq_ok '.mcpServers.context7.headers == null and .mcpServers.context7.variables == null' "$P/.agents/plugins/agent-kit-mcp/mcp_config.json" \
+    && file_lacks "$P/.codex/config.toml" 'bearer_token_env_var = "CONTEXT7_API_KEY"' \
+    && file_has "$P/.agent/plugins/context7/agent-summary.md" 'Antigravity' \
+    && file_has "$P/.agent/plugins/context7/doctor.sh" 'Antigravity'
 }
-check "context7 connects CONTEXT7_API_KEY via env-backed auth when set (no literal secret) and stays anonymous when unset" _check_context7_keyed_and_anon
+check "context7 uses env auth on Claude/Gemini/Codex, declares Antigravity plugin variables when keyed, and stays anonymous when unset" _check_context7_keyed_and_anon
 
 printf '\n== 4. Profile switching (list / use / reset) + --prune + validation ordering ==\n'
 plist="$(cd "$P" && .agent/scripts/kit-mcp profile list 2>&1)"
@@ -644,6 +654,163 @@ _check_codex_literal_status() {
 }
 check "kit-mcp status matches Codex server names literally (docs.v2 does not match docs-v2)" _check_codex_literal_status
 
+# 6f. Malformed plugin stops `profile use` and `profile reset` (including --target canonical) without deleting .agent/mcp.json
+_check_profile_malformed_plugin() {
+  local M="$WORK/mcp-prof-bad" rc_use=0 rc_rst=0
+  fresh "$M"
+  (cd "$M" && git init -q -b main && touch app.py)
+  "$KIT" init "$M" --stack python --modules none --harness claude --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
+  mkdir -p "$M/.agent/plugins/goodp" "$M/.agent/plugins/badp"
+  printf '{"mcpServers":{"good-srv":{"type":"stdio","command":"echo","args":["ok"]}}}\n' > "$M/.agent/plugins/goodp/mcp.json"
+  (cd "$M" && .agent/scripts/kit-mcp profile use all --target canonical >/dev/null 2>&1)
+  jq_ok '.mcpServers["good-srv"] != null' "$M/.agent/mcp.json" || return 1
+
+  printf '{broken' > "$M/.agent/plugins/badp/mcp.json"
+  (cd "$M" && .agent/scripts/kit-mcp profile use core --target canonical >/dev/null 2>&1) || rc_use=$?
+  [ "$rc_use" -ne 0 ] || return 1
+  jq_ok '.mcpServers["good-srv"] != null' "$M/.agent/mcp.json" || return 1
+  file_has_x "$M/.agent/local/mcp-profiles" 'all' || return 1
+
+  (cd "$M" && .agent/scripts/kit-mcp profile reset --target canonical >/dev/null 2>&1) || rc_rst=$?
+  [ "$rc_rst" -ne 0 ] \
+    && jq_ok '.mcpServers["good-srv"] != null' "$M/.agent/mcp.json" \
+    && file_has_x "$M/.agent/local/mcp-profiles" 'all'
+}
+check "profile use/reset fail closed on malformed plugin and preserve existing .agent/mcp.json (--target canonical)" _check_profile_malformed_plugin
+
+# 6g. Empty (0-byte) and multi-object JSON settings files are rejected across all harnesses (and prevent partial Claude sync)
+_check_empty_json_rejected() {
+  local E="$WORK/mcp-empty-json" rc_g=0 rc_a=0 rc_cm=0 rc_cl=0 rc_two=0
+  fresh "$E"
+  (cd "$E" && git init -q -b main && touch app.py)
+  "$KIT" init "$E" --stack python --modules none --harness claude,gemini,antigravity --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
+  mkdir -p "$E/.agent/plugins/p1" "$E/.gemini" "$E/.claude" "$E/.agents/plugins/agent-kit-mcp"
+  printf '{"mcpServers":{"p1":{"type":"stdio","command":"echo","args":["1"]}}}\n' > "$E/.agent/plugins/p1/mcp.json"
+  printf '{"deny_tools":["write_file"]}\n' > "$E/.agent/plugins/p1/mcp.meta.json"
+
+  : > "$E/.gemini/settings.json"
+  (cd "$E" && .agent/scripts/kit-mcp sync --target gemini >/dev/null 2>&1) || rc_g=$?
+  printf '{}\n' > "$E/.gemini/settings.json"
+
+  : > "$E/.agents/plugins/agent-kit-mcp/mcp_config.json"
+  (cd "$E" && .agent/scripts/kit-mcp sync --target antigravity >/dev/null 2>&1) || rc_a=$?
+
+  : > "$E/.mcp.json"
+  (cd "$E" && .agent/scripts/kit-mcp sync --target claude >/dev/null 2>&1) || rc_cm=$?
+  rm -f "$E/.mcp.json"
+
+  # Empty .claude/settings.local.json must fail Claude sync WITHOUT creating/updating .mcp.json
+  : > "$E/.claude/settings.local.json"
+  (cd "$E" && .agent/scripts/kit-mcp sync --target claude >/dev/null 2>&1) || rc_cl=$?
+  [ ! -e "$E/.mcp.json" ] || return 1
+
+  # Two JSON objects in a settings file must also be rejected
+  printf '{}\n{}\n' > "$E/.gemini/settings.json"
+  (cd "$E" && .agent/scripts/kit-mcp sync --target gemini >/dev/null 2>&1) || rc_two=$?
+
+  [ "$rc_g" -ne 0 ] && [ "$rc_a" -ne 0 ] && [ "$rc_cm" -ne 0 ] && [ "$rc_cl" -ne 0 ] && [ "$rc_two" -ne 0 ]
+}
+check "sync rejects empty (0-byte) and multi-object JSON configs across Gemini, Antigravity, and Claude (no partial Claude sync)" _check_empty_json_rejected
+
+# 6h. Claude two-phase deny commit: never remove old denies before .mcp.json succeeds; roll back new denies on .mcp.json failure
+_check_claude_deny_twophase() {
+  local C="$WORK/mcp-claude-2p" mv_bin="$WORK/mv-fail-mcp" real_mv rc_prune=0 rc_swap=0
+  real_mv="$(command -v mv)"
+  fresh "$C"
+  mkdir -p "$mv_bin"
+  cat > "$mv_bin/mv" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    */.mcp.json|.mcp.json) exit 1 ;;
+  esac
+done
+exec "$real_mv" "\$@"
+EOF
+  chmod +x "$mv_bin/mv"
+
+  (cd "$C" && git init -q -b main && touch app.py)
+  "$KIT" init "$C" --stack python --modules none --harness claude --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
+  mkdir -p "$C/.agent/plugins/oldp"
+  printf '{"mcpServers":{"old-srv":{"type":"stdio","command":"echo","args":["old"]}}}\n' > "$C/.agent/plugins/oldp/mcp.json"
+  printf '{"profile":"lsp","deny_tools":["old_write"]}\n' > "$C/.agent/plugins/oldp/mcp.meta.json"
+  (cd "$C" && .agent/scripts/kit-mcp sync --target claude >/dev/null 2>&1)
+  jq_ok '.permissions.deny | index("mcp__old-srv__old_write") != null' "$C/.claude/settings.local.json" || return 1
+
+  # 1) Prune fails on .mcp.json replacement -> old server AND old deny MUST remain intact
+  (cd "$C" && PATH="$mv_bin:$PATH" .agent/scripts/kit-mcp profile use core --target claude >/dev/null 2>&1) || rc_prune=$?
+  [ "$rc_prune" -ne 0 ] || return 1
+  jq_ok '.mcpServers["old-srv"] != null' "$C/.mcp.json" || return 1
+  jq_ok '.permissions.deny | index("mcp__old-srv__old_write") != null' "$C/.claude/settings.local.json" || return 1
+
+  # 2) Add new server with deny + prune old server while .mcp.json replacement fails -> old deny kept AND new deny rolled back
+  mkdir -p "$C/.agent/plugins/newp"
+  printf '{"mcpServers":{"new-srv":{"type":"stdio","command":"echo","args":["new"]}}}\n' > "$C/.agent/plugins/newp/mcp.json"
+  printf '{"profile":"core","deny_tools":["new_write"]}\n' > "$C/.agent/plugins/newp/mcp.meta.json"
+  (cd "$C" && PATH="$mv_bin:$PATH" .agent/scripts/kit-mcp profile use core --target claude >/dev/null 2>&1) || rc_swap=$?
+  [ "$rc_swap" -ne 0 ] || return 1
+  jq_ok '.mcpServers["old-srv"] != null and .mcpServers["new-srv"] == null' "$C/.mcp.json" || return 1
+  jq_ok '(.permissions.deny | index("mcp__old-srv__old_write") != null) and (.permissions.deny | index("mcp__new-srv__new_write") == null)' "$C/.claude/settings.local.json" || return 1
+
+  # 3) Retry with working mv -> new-srv + new deny applied, old-srv + old deny pruned cleanly
+  (cd "$C" && .agent/scripts/kit-mcp profile use core --target claude >/dev/null 2>&1) \
+    && jq_ok '.mcpServers["new-srv"] != null and .mcpServers["old-srv"] == null' "$C/.mcp.json" \
+    && jq_ok '(.permissions.deny | index("mcp__new-srv__new_write") != null) and (.permissions.deny | index("mcp__old-srv__old_write") == null)' "$C/.claude/settings.local.json"
+}
+check "claude sync defers deny removals until .mcp.json succeeds and rolls back new denies on .mcp.json commit failure" _check_claude_deny_twophase
+
+# 6i. Pre-existing user deny rules matching plugin rules are preserved (never claimed as kit-owned or pruned)
+_check_claude_preserve_user_deny() {
+  local U="$WORK/mcp-user-deny"
+  fresh "$U"
+  (cd "$U" && git init -q -b main && touch app.py)
+  "$KIT" init "$U" --stack python --modules none --harness claude --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
+  mkdir -p "$U/.agent/plugins/sp" "$U/.claude"
+  printf '{"mcpServers":{"serena":{"type":"stdio","command":"echo","args":["s"]}}}\n' > "$U/.agent/plugins/sp/mcp.json"
+  printf '{"profile":"lsp","deny_tools":["create_text_file","replace_symbol_body"]}\n' > "$U/.agent/plugins/sp/mcp.meta.json"
+  # User already added mcp__serena__create_text_file before kit ever synced serena
+  printf '{"permissions":{"deny":["Read(./local.txt)","mcp__serena__create_text_file"]}}\n' > "$U/.claude/settings.local.json"
+
+  (cd "$U" && .agent/scripts/kit-mcp sync --target claude >/dev/null 2>&1)
+  # Kit must record ownership ONLY for replace_symbol_body (which kit inserted), NOT create_text_file (user-owned)
+  jq_ok '(.claude_deny | index("mcp__serena__replace_symbol_body") != null) and (.claude_deny | index("mcp__serena__create_text_file") == null)' "$U/.agent/local/mcp-managed.json" || return 1
+
+  # Later pruning serena removes replace_symbol_body while preserving user's create_text_file and Read(./local.txt)
+  (cd "$U" && .agent/scripts/kit-mcp profile use core --target claude >/dev/null 2>&1)
+  jq_ok '(.permissions.deny | index("Read(./local.txt)") != null and index("mcp__serena__create_text_file") != null and index("mcp__serena__replace_symbol_body") == null)' "$U/.claude/settings.local.json"
+}
+check "claude sync preserves pre-existing user deny rules even when they match plugin deny_tools" _check_claude_preserve_user_deny
+
+# 6j. Codex managed-block parser handles CRLF consistently and rejects reversed or duplicate markers
+_check_codex_crlf_and_markers() {
+  local X="$WORK/mcp-codex-crlf" rc_rev=0 rc_dup=0
+  fresh "$X"
+  (cd "$X" && git init -q -b main && touch app.py)
+  "$KIT" init "$X" --stack python --modules none --harness codex --yes --no-deps --no-setup --no-tools >/dev/null 2>&1
+  mkdir -p "$X/.agent/plugins/cx" "$X/.codex"
+  printf '{"mcpServers":{"srv-x":{"type":"http","url":"https://mcp.example.invalid/mcp"}}}\n' > "$X/.agent/plugins/cx/mcp.json"
+
+  # 1) Existing file with CRLF managed block -> single block replaced cleanly, no duplicate tables
+  printf 'model = "gpt-5"\r\n\r\n# kit:mcp:start\r\n[mcp_servers.srv-x]\r\nurl = "https://old.example.invalid/mcp"\r\n# kit:mcp:end\r\n' > "$X/.codex/config.toml"
+  (cd "$X" && .agent/scripts/kit-mcp sync --target codex >/dev/null 2>&1) || return 1
+  toml_valid "$X/.codex/config.toml" || return 1
+  [ "$(grep -c '^\[mcp_servers\.srv-x\]' "$X/.codex/config.toml")" -eq 1 ] || return 1
+  file_has "$X/.codex/config.toml" 'url = "https://mcp.example.invalid/mcp"' || return 1
+  file_lacks "$X/.codex/config.toml" 'https://old.example.invalid/mcp' || return 1
+
+  # 2) Reversed markers -> sync fails non-zero and leaves file untouched
+  printf '# kit:mcp:end\n[mcp_servers.srv-x]\nurl = "https://old.example.invalid/mcp"\n# kit:mcp:start\n' > "$X/.codex/config.toml"
+  (cd "$X" && .agent/scripts/kit-mcp sync --target codex >/dev/null 2>&1) || rc_rev=$?
+  [ "$rc_rev" -ne 0 ] || return 1
+  file_has "$X/.codex/config.toml" 'https://old.example.invalid/mcp' || return 1
+
+  # 3) Duplicate marker pairs -> sync fails non-zero
+  printf '# kit:mcp:start\n# kit:mcp:end\n# kit:mcp:start\n# kit:mcp:end\n' > "$X/.codex/config.toml"
+  (cd "$X" && .agent/scripts/kit-mcp sync --target codex >/dev/null 2>&1) || rc_dup=$?
+  [ "$rc_dup" -ne 0 ]
+}
+check "codex sync parses CRLF managed blocks consistently (no duplicate tables) and rejects reversed or duplicate markers" _check_codex_crlf_and_markers
+
 printf '\n== 7. kit-db read-only CLI wrapper guardrails ==\n'
 FAKE_PSQL="$WORK/fake-psql"
 PSQL_LOG="$WORK/psql.log"
@@ -758,6 +925,35 @@ _check_db_nonlocal_rejected() {
     (cd "$P" && env -u PGHOST -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE PSQL_LOG_FILE="$PSQL_LOG" KIT_DB_PSQL="$FAKE_PSQL" KIT_DB_URL="$u" .agent/scripts/kit-db schema >/dev/null 2>&1) || rc=$?
     [ "$rc" -ne 0 ] || { printf '    UNEXPECTEDLY ALLOWED URL: %s\n' "$u" >&2; return 1; }
   done
+  # Reject URI with # before ?host=/?hostaddr=, percent-encoded comma smuggling second host, double-quoted conninfo, and empty hostaddr suppressing PGHOST
+  for u in \
+    'postgresql://localhost:5432/app#frag?host=203.0.113.10' \
+    'postgresql://localhost:5432/app#frag?hostaddr=203.0.113.10' \
+    'postgresql://%2Ftmp%2Fpg%2C203.0.113.10:5432/app' \
+    'postgresql://localhost%2C203.0.113.10:5432/app' \
+    'postgresql://[::1%2C203.0.113.10]:5432/app' \
+    'postgresql://%2Ftmp%2F..%2Fetc:5432/app' \
+    'dbname="foo host=203.0.113.10 x=" host=localhost' \
+    'dbname="foo host=203.0.113.10"' \
+    'dbname=my\ db host=203.0.113.10' \
+    "host='localhost"; do
+    rc=0
+    (cd "$P" && env -u PGHOST -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE PSQL_LOG_FILE="$PSQL_LOG" KIT_DB_PSQL="$FAKE_PSQL" KIT_DB_URL="$u" .agent/scripts/kit-db schema >/dev/null 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || { printf '    UNEXPECTEDLY ALLOWED URL/CONNINFO: %s\n' "$u" >&2; return 1; }
+  done
+  # Empty hostaddr in conninfo or URI must NOT suppress inherited PGHOST or PGHOSTADDR
+  for u in \
+    "hostaddr='' dbname=app" \
+    'hostaddr= dbname=app' \
+    'postgresql:///app?hostaddr=' \
+    'hostaddr=127.0.0.1 dbname=app'; do
+    rc=0
+    (cd "$P" && env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE PGHOST=203.0.113.10 PSQL_LOG_FILE="$PSQL_LOG" KIT_DB_PSQL="$FAKE_PSQL" KIT_DB_URL="$u" .agent/scripts/kit-db schema >/dev/null 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || { printf '    UNEXPECTEDLY ALLOWED WITH PGHOST: %s\n' "$u" >&2; return 1; }
+  done
+  rc=0; (cd "$P" && env -u PGHOST -u PGSERVICE -u PGSERVICEFILE PGHOSTADDR=203.0.113.10 PSQL_LOG_FILE="$PSQL_LOG" KIT_DB_PSQL="$FAKE_PSQL" KIT_DB_URL="host=localhost hostaddr='' dbname=app" .agent/scripts/kit-db schema >/dev/null 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || return 1
+
   # Hostless URI with non-local PGHOST, local URI with non-local PGHOSTADDR, PGSERVICE env, and KIT_ENV=prod
   rc=0; (cd "$P" && env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE PGHOST=203.0.113.10 PSQL_LOG_FILE="$PSQL_LOG" KIT_DB_PSQL="$FAKE_PSQL" KIT_DB_URL='postgresql:///app' .agent/scripts/kit-db schema >/dev/null 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || return 1
@@ -768,7 +964,21 @@ _check_db_nonlocal_rejected() {
   rc=0; (cd "$P" && env -u PGHOST -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE PSQL_LOG_FILE="$PSQL_LOG" KIT_DB_PSQL="$FAKE_PSQL" KIT_ENV=prod KIT_DB_URL='postgresql://kit_ai_ro:aaaaaaaaaaaaaaaa@127.0.0.1:5432/app' .agent/scripts/kit-db schema >/dev/null 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || return 1
 }
-check "kit-db refuses non-local hosts (single, multi-host, conninfo, ?hostaddr=, ?service=, PGHOST/PGHOSTADDR/PGSERVICE) and KIT_ENV=prod" _check_db_nonlocal_rejected
+check "kit-db refuses non-local hosts (single, multi-host, #/?host, decoded %2C, double-quote conninfo, empty hostaddr+PGHOST, ?service=, KIT_ENV=prod)" _check_db_nonlocal_rejected
+
+_check_db_local_libpq_accepted() {
+  for u in \
+    'postgresql://localhost:5432/app#frag' \
+    'postgresql://%2Ftmp%2Fpg:5432/app' \
+    "host='localhost' dbname='it\\'s ok'" \
+    'dbname=my\ db host=localhost' \
+    'hostaddr=127.0.0.1 dbname=app'; do
+    (cd "$P" && env -u PGHOST -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE PSQL_LOG_FILE="$PSQL_LOG" KIT_DB_PSQL="$FAKE_PSQL" KIT_DB_URL="$u" .agent/scripts/kit-db schema >/dev/null 2>&1) \
+      || { printf '    UNEXPECTEDLY REJECTED VALID LOCAL URL/CONNINFO: %s\n' "$u" >&2; return 1; }
+  done
+  (cd "$P" && env -u PGSERVICE -u PGSERVICEFILE PGHOST=203.0.113.10 PGHOSTADDR=203.0.113.10 PSQL_LOG_FILE="$PSQL_LOG" KIT_DB_PSQL="$FAKE_PSQL" KIT_DB_URL='host=localhost hostaddr=127.0.0.1 dbname=app' .agent/scripts/kit-db schema >/dev/null 2>&1)
+}
+check "kit-db accepts valid local URIs/conninfo (single encoded socket path, # in dbname, single-quoted/escaped conninfo, explicit local host+hostaddr)" _check_db_local_libpq_accepted
 
 printf '\nregressions-mcp: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -283,7 +283,7 @@ merge_settings() {
   if command -v jq >/dev/null 2>&1; then
     for p in "$TARGET"/.agent/plugins/*/claude-permissions.json; do [ -f "$p" ] && pfiles+=("$p"); done
     if [ ${#pfiles[@]} -gt 0 ]; then
-      jq -s '
+      if ! jq -s '
         def uniq_cat(a;b): ((a // []) + (b // [])) | unique;
         .[0] as $base | (.[1:] | reduce .[] as $x ({allow:[],ask:[],deny:[]}; {
           allow: uniq_cat(.allow; $x.allow), ask: uniq_cat(.ask; $x.ask), deny: uniq_cat(.deny; $x.deny)
@@ -292,7 +292,11 @@ merge_settings() {
           permissions: { allow: uniq_cat($base.permissions.allow; $ext.allow),
                          ask:   uniq_cat($base.permissions.ask;   $ext.ask),
                          deny:  uniq_cat($base.permissions.deny;  $ext.deny) }
-        }' "$ours" "${pfiles[@]}" > "$ours_tmp.m" && mv "$ours_tmp.m" "$ours_tmp"
+        }' "$ours" "${pfiles[@]}" > "$ours_tmp.m"; then
+        rm -f "$ours_tmp.m" "$ours_tmp"
+        die "failed to merge plugin claude-permissions.json files"
+      fi
+      mv "$ours_tmp.m" "$ours_tmp"
     fi
   fi
   if [ -f "$theirs" ] && [ "$(manifest_hash .claude/settings.json)" = "$(sha "$theirs")" ]; then
@@ -312,16 +316,23 @@ merge_settings() {
   fi
   if [ -f "$theirs" ] && [ $FORCE -eq 0 ] && command -v jq >/dev/null 2>&1; then
     cmp -s "$ours_tmp" "$theirs" && { record .claude/settings.json; rm -f "$ours_tmp"; return 0; }
-    jq -s '
+    if ! jq -s '
       def uniq_cat(a;b): ((a // []) + (b // [])) | unique;
-      .[0] as $t | .[1] as $o |
-      $t * {
-        permissions: { allow: uniq_cat($t.permissions.allow; $o.permissions.allow),
-                       ask:   uniq_cat($t.permissions.ask;   $o.permissions.ask),
-                       deny:  uniq_cat($t.permissions.deny;  $o.permissions.deny) },
-        hooks: ( ($t.hooks // {}) as $th | ($o.hooks // {}) as $oh
-                 | reduce (($th + $oh) | keys[]) as $k ({}; .[$k] = (($th[$k] // []) + ($oh[$k] // []) | unique)) )
-      }' "$theirs" "$ours_tmp" > "$theirs.tmp"
+      if length != 2 or (.[0] | type != "object") then
+        "error: .claude/settings.json must contain a single JSON object\n" | halt_error(1)
+      else
+        .[0] as $t | .[1] as $o |
+        $t * {
+          permissions: { allow: uniq_cat($t.permissions.allow; $o.permissions.allow),
+                         ask:   uniq_cat($t.permissions.ask;   $o.permissions.ask),
+                         deny:  uniq_cat($t.permissions.deny;  $o.permissions.deny) },
+          hooks: ( ($t.hooks // {}) as $th | ($o.hooks // {}) as $oh
+                   | reduce (($th + $oh) | keys[]) as $k ({}; .[$k] = (($th[$k] // []) + ($oh[$k] // []) | unique)) )
+        }
+      end' "$theirs" "$ours_tmp" > "$theirs.tmp"; then
+      rm -f "$theirs.tmp" "$ours_tmp"
+      die "failed to merge .claude/settings.json — fix invalid JSON and re-run (existing file left untouched)"
+    fi
     if jq -e --slurpfile a "$theirs" --slurpfile b "$theirs.tmp" -n '$a[0] == $b[0]' >/dev/null 2>&1; then
       rm -f "$theirs.tmp"   # already contains every kit hook and permission: nothing to write, nothing to say
     else
@@ -730,6 +741,24 @@ $(sha "$1")  $rel"; return 0 ;;
   done
   return 1
 }
+find_comp_dockerfiles() { # find_comp_dockerfiles <comp_index> <ctx> — sorted Dockerfile* under component, pruning child components & build dirs
+  local idx="$1" ctx="$2" dest j other_p
+  ctx="${ctx#./}"; ctx="${ctx%/}"; [ -n "$ctx" ] || ctx="."
+  if [ "$ctx" = "." ]; then dest="$TARGET"; else dest="$TARGET/$ctx"; fi
+  [ -d "$dest" ] || return 0
+  local find_args=("$dest" -maxdepth 3 "(" -name .git -o -name .agent -o -name node_modules -o -name .venv -o -name target -o -name dist -o -name build -o -name vendor -o -name dbt_packages)
+  for j in "${!C_PATH[@]}"; do
+    [ "$j" = "$idx" ] && continue
+    other_p="${C_PATH[$j]#./}"; other_p="${other_p%/}"
+    [ -n "$other_p" ] && [ "$other_p" != "." ] && [ "$other_p" != "$ctx" ] || continue
+    if [ "$ctx" = "." ] || [[ "$other_p" == "$ctx"/* ]]; then
+      find_args+=(-o -path "$TARGET/$other_p")
+    fi
+  done
+  find_args+=(")" -prune -o -type f -iname "Dockerfile*" ! -name "*.kit-new" ! -name "*.bak-kit" ! -name "*.md" ! -name "*.example" ! -name "*.sample" -print)
+  find "${find_args[@]}" 2>/dev/null | sort
+}
+
 install_component() { # install_component <idx>
   local i="$1" p="${C_PATH[$1]}" s="${C_STACK[$1]}" f="${C_FW[$1]}" fd="" src rel files dest tmp globs g paths="" note own
   dest="$TARGET"; [ "$p" != "." ] && dest="$TARGET/$p"
@@ -830,8 +859,12 @@ $(sha "$sk")  ${sbd#"$TARGET"/}"; CONFLICTS="$CONFLICTS ${sbd#"$TARGET"/}"   # b
   # 4. Dockerfile
   if has_module devops; then
     src="$(comp_dockerfile "$i")"
-    if [ -n "$src" ] && [ ! -e "$dest/Dockerfile" ] && own="$(find "$dest" -maxdepth 3 -iname 'Dockerfile*' -not -path '*/node_modules/*' -not -path '*/.venv/*' 2>/dev/null | head -n1)" && [ -n "$own" ]; then
-      note "[$p] already has ${own#"$TARGET"/} — the kit's generic Dockerfile is not added"; src=""
+    own=""
+    if [ -n "$src" ] && [ ! -e "$dest/Dockerfile" ]; then
+      IFS= read -r own < <(find_comp_dockerfiles "$i" "$p") || true
+      if [ -n "$own" ]; then
+        note "[$p] already has ${own#"$TARGET"/} — the kit's generic Dockerfile is not added"; src=""
+      fi
     fi
     [ -z "$src" ] || copy_file "$src" "$dest/Dockerfile"
   fi
@@ -1194,8 +1227,8 @@ generate_dependabot() { # .github/dependabot.yml from the components (weekly, mi
 }
 
 generate_gitlab_cd() { # .gitlab/ci/cd.yml for components that have a Dockerfile (module devops, git_provider=gitlab)
-  local out="$TARGET/.gitlab/ci/cd.yml" tmp lines="" scan_imgs="" seen_ids=" " i j p ctx dest base_n n suffix df_rel other_p
-  local find_args=() dfs=() found_rel
+  local out="$TARGET/.gitlab/ci/cd.yml" tmp lines="" scan_imgs="" seen_ids=" " i p ctx dest base_n n suffix df_rel
+  local dfs=() found_rel
   [ -f "$out" ] && [ $FORCE -eq 0 ] && return 0
   [ -f "$MODULES/devops/gitlab-cd.yml.tpl" ] || return 0
   for i in "${!C_PATH[@]}"; do
@@ -1212,19 +1245,10 @@ generate_gitlab_cd() { # .gitlab/ci/cd.yml for components that have a Dockerfile
     if [ -f "$dest/Dockerfile" ]; then
       if [ "$ctx" = "." ]; then df_rel="Dockerfile"; else df_rel="${ctx}/Dockerfile"; fi
     elif [ -d "$dest" ]; then
-      find_args=("$dest" -maxdepth 3 "(" -name .git -o -name .agent -o -name node_modules -o -name .venv -o -name target -o -name dist -o -name build -o -name vendor -o -name dbt_packages)
-      if [ "$ctx" = "." ]; then
-        for j in "${!C_PATH[@]}"; do
-          [ "$j" = "$i" ] && continue
-          other_p="${C_PATH[$j]#./}"; other_p="${other_p%/}"
-          [ -n "$other_p" ] && [ "$other_p" != "." ] && find_args+=(-o -path "$TARGET/$other_p")
-        done
-      fi
-      find_args+=(")" -prune -o -type f -iname "Dockerfile*" ! -name "*.kit-new" ! -name "*.bak-kit" ! -name "*.md" ! -name "*.example" ! -name "*.sample" -print)
       dfs=()
       while IFS= read -r found_rel; do
         [ -n "$found_rel" ] && dfs+=("${found_rel#"$TARGET"/}")
-      done < <(find "${find_args[@]}" 2>/dev/null | sort)
+      done < <(find_comp_dockerfiles "$i" "$ctx")
       if [ "${#dfs[@]}" -eq 1 ]; then
         df_rel="${dfs[0]}"
       elif [ "${#dfs[@]}" -gt 1 ]; then
@@ -1313,19 +1337,23 @@ merge_gemini_settings() { # merge context.fileName and agent-kit hooks into .gem
   if command -v jq >/dev/null 2>&1; then
     if jq -s '
       def is_kit_entry: ((.hooks // []) | length > 0) and ((.hooks // []) | all((.name // "") | startswith("agent-kit-")));
-      .[0] as $t | .[1] as $o |
-      $t
-      | .context = ((.context // {}) | .fileName = ((((.fileName // []) | if type == "string" then [.] else . end) + ($o.context.fileName // ["AGENTS.md","GEMINI.md"])) | unique))
-      | .hooks = (
-          ($t.hooks // {}) as $th | ($o.hooks // {}) as $oh |
-          reduce (($th + $oh) | keys[]) as $k ({};
-            if ($oh | has($k)) then
-              .[$k] = ([($th[$k] // [])[] | select(is_kit_entry | not)] + $oh[$k])
-            else
-              .[$k] = ($th[$k] // [])
-            end
+      if length != 2 or (.[0] | type != "object") then
+        empty | halt_error(1)
+      else
+        .[0] as $t | .[1] as $o |
+        $t
+        | .context = ((.context // {}) | .fileName = ((((.fileName // []) | if type == "string" then [.] else . end) + ($o.context.fileName // ["AGENTS.md","GEMINI.md"])) | unique))
+        | .hooks = (
+            ($t.hooks // {}) as $th | ($o.hooks // {}) as $oh |
+            reduce (($th + $oh) | keys[]) as $k ({};
+              if ($oh | has($k)) then
+                .[$k] = ([($th[$k] // [])[] | select(is_kit_entry | not)] + $oh[$k])
+              else
+                .[$k] = ($th[$k] // [])
+              end
+            )
           )
-        )
+      end
     ' "$theirs" "$ours" > "$theirs.tmp" 2>/dev/null; then
       if jq -e --slurpfile a "$theirs" --slurpfile b "$theirs.tmp" -n '$a[0] == $b[0]' >/dev/null 2>&1; then
         rm -f "$theirs.tmp"
@@ -1340,8 +1368,10 @@ merge_gemini_settings() { # merge context.fileName and agent-kit hooks into .gem
   return 0
 }
 
-wire_harnesses() { # one source of truth (.agent/skills + AGENTS.md + .agent/plugins/) exposed to harnesses
+WIRE_MCP_RC=0
+wire_harnesses() { # one source of truth (.agent/skills + AGENTS.md + .agent/plugins/) exposed to harnesses; records MCP sync status in WIRE_MCP_RC so callers keep errexit active
   local d n
+  WIRE_MCP_RC=0
   # Claude Code reads .claude/skills → symlink each canonical skill from .agent/skills
   if harness_enabled claude; then
     mkdir -p "$TARGET/.claude/skills"
@@ -1403,7 +1433,8 @@ wire_harnesses() { # one source of truth (.agent/skills + AGENTS.md + .agent/plu
     fi
     [ -f "$TARGET/.agent/mcp.json" ] && record .agent/mcp.json
   fi
-  return "$mcp_rc"
+  WIRE_MCP_RC="$mcp_rc"
+  return 0
 }
 
 render_playbooks() { # fill AGENTS.md §1b (active plugins) & §6 (installed skills)
@@ -2156,7 +2187,8 @@ cmd_init() {
     NOTES="$NOTES
    - CI/CD workflows & PR/MR templates off by default (--ci none; git_provider='$PROVIDER' stays active for kit-task) — re-run with --ci auto when ready"
   fi
-  wire_harnesses || note "MCP sync failed for one or more harnesses — fix the reported config and re-run .agent/scripts/kit-mcp sync --target auto --prune"
+  wire_harnesses
+  [ "$WIRE_MCP_RC" -eq 0 ] || note "MCP sync failed for one or more harnesses — fix the reported config and re-run .agent/scripts/kit-mcp sync --target auto --prune"
   render_playbooks
   insert_ci_setup
   chmod +x "$TARGET"/.agent/scripts/* "$TARGET"/.agent/hooks/*.sh "$TARGET"/.agent/githooks/* "$TARGET"/.agent/plugins/*/*.sh "$TARGET"/.githooks/* 2>/dev/null || true
@@ -2269,7 +2301,8 @@ cmd_add() {
   LANG_DOCS="$(yget "$cfg" docs_language)"; render_module_placeholders
   local agents_untouched=0
   [ -f "$TARGET/AGENTS.md" ] && [ "$(manifest_hash AGENTS.md)" = "$(sha "$TARGET/AGENTS.md")" ] && agents_untouched=1
-  wire_harnesses || note "MCP sync failed for one or more harnesses — fix the reported config and re-run .agent/scripts/kit-mcp sync --target auto --prune"
+  wire_harnesses
+  [ "$WIRE_MCP_RC" -eq 0 ] || note "MCP sync failed for one or more harnesses — fix the reported config and re-run .agent/scripts/kit-mcp sync --target auto --prune"
   render_playbooks
   [ $agents_untouched -eq 1 ] && record AGENTS.md
   chmod +x "$TARGET"/.agent/scripts/* "$TARGET"/.agent/hooks/*.sh "$TARGET"/.agent/githooks/* "$TARGET"/.agent/plugins/*/*.sh "$TARGET"/.githooks/* 2>/dev/null || true
@@ -2409,7 +2442,8 @@ cmd_remove() {
   # .agent/kit.lock and re-running `kit remove` cleanly retries pruning the failed harness(es).
   local agents_untouched=0 mcp_rc=0
   [ -f "$TARGET/AGENTS.md" ] && [ "$(manifest_hash AGENTS.md)" = "$(sha "$TARGET/AGENTS.md")" ] && agents_untouched=1
-  wire_harnesses || mcp_rc=$?
+  wire_harnesses
+  mcp_rc="$WIRE_MCP_RC"
   render_playbooks
   [ $agents_untouched -eq 1 ] && record AGENTS.md
 
@@ -2818,7 +2852,8 @@ cmd_upgrade() {
 $gen_f"
     fi
   done
-  wire_harnesses || note "MCP sync failed for one or more harnesses — fix the reported config and re-run .agent/scripts/kit-mcp sync --target auto --prune"
+  wire_harnesses
+  [ "$WIRE_MCP_RC" -eq 0 ] || note "MCP sync failed for one or more harnesses — fix the reported config and re-run .agent/scripts/kit-mcp sync --target auto --prune"
   render_playbooks; insert_ci_setup
   chmod +x "$TARGET"/.agent/scripts/* "$TARGET"/.agent/hooks/*.sh "$TARGET"/.agent/githooks/* "$TARGET"/.agent/plugins/*/*.sh "$TARGET"/.githooks/* 2>/dev/null || true
   write_manifest

@@ -8,5 +8,11 @@
   ],
   "env_optional": [
     "CONTEXT7_API_KEY"
-  ]
+  ],
+  "variables": {
+    "CONTEXT7_API_KEY": {
+      "title": "Context7 API Key",
+      "description": "Optional Context7 API key for higher rate limits (leave unset for anonymous free tier; configure in Antigravity's Plugins UI for agent-kit-mcp)"
+    }
+  }
 }

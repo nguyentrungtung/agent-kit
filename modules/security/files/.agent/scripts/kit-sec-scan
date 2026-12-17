@@ -9,6 +9,12 @@ ZAP_IMG=ghcr.io/zaproxy/zaproxy:stable
 out="$KIT_DIR/local"; mkdir -p "$out"
 have_docker() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
 in_gitlab_dind() { [ "${GITLAB_CI:-}" = true ] && [[ "${DOCKER_HOST:-}" == tcp://* ]]; }
+in_zap_container() {
+  local zb; zb="$(command -v zap-baseline.py 2>/dev/null || true)"
+  [ -n "${KIT_ZAP_WRK:-}" ] && return 0
+  case "$zb" in /zap/*) return 0 ;; esac
+  [ -d /zap ] && { [ -f /.dockerenv ] || [ -f /run/.containerenv ] || [ "${IS_CONTAINERIZED:-}" = true ]; }
+}
 
 case "${1:-}" in
   sbom)
@@ -27,12 +33,16 @@ case "${1:-}" in
     url="${2:-}"; [ -n "$url" ] || die "usage: kit-sec-scan dast <url of a running local/staging app>"
     case "$url" in *localhost*|*127.0.0.1*|*host.docker.internal*|*staging*|*.local*) ;; *) die "refusing DAST against '$url' — only local or staging targets (ask a human for anything else)";; esac
     if command -v zap-baseline.py >/dev/null 2>&1; then
-      zap_wrk="${KIT_ZAP_WRK:-/zap/wrk}"
-      mkdir -p "$zap_wrk" 2>/dev/null || true
-      [ -d "$zap_wrk" ] && [ -w "$zap_wrk" ] || die "DAST needs a writable $zap_wrk directory (mount or create /zap/wrk before running zap-baseline.py)"
-      zap-baseline.py -t "$url" -r zap-baseline.html -I || exit $?
-      if [ -f "$zap_wrk/zap-baseline.html" ] && ! [ "$zap_wrk/zap-baseline.html" -ef "$out/zap-baseline.html" ]; then
-        cp "$zap_wrk/zap-baseline.html" "$out/zap-baseline.html"
+      if in_zap_container; then
+        zap_wrk="${KIT_ZAP_WRK:-/zap/wrk}"
+        mkdir -p "$zap_wrk" 2>/dev/null || true
+        [ -d "$zap_wrk" ] && [ -w "$zap_wrk" ] || die "DAST needs a writable $zap_wrk directory (mount or create /zap/wrk before running zap-baseline.py)"
+        zap-baseline.py -t "$url" -r zap-baseline.html -I || exit $?
+        if [ -f "$zap_wrk/zap-baseline.html" ] && ! [ "$zap_wrk/zap-baseline.html" -ef "$out/zap-baseline.html" ]; then
+          cp "$zap_wrk/zap-baseline.html" "$out/zap-baseline.html"
+        fi
+      else
+        zap-baseline.py -t "$url" -r "$out/zap-baseline.html" -I || exit $?
       fi
       info "ZAP baseline report: .agent/local/zap-baseline.html"
     elif in_gitlab_dind; then
