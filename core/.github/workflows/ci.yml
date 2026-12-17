@@ -19,8 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
+      # NOTE: GitHub loads pull_request workflows from the PR merge commit, so an inline step alone cannot prevent a PR
+      # from editing this workflow file. Independently enforce workflow authority via a GitHub branch ruleset / CODEOWNERS
+      # rule requiring maintainer approval on .github/workflows/ (or an org/base-branch required workflow).
       - name: Guardrail integrity (inline — runs BEFORE PR branch scripts)
         if: github.event_name == 'pull_request'
+        shell: bash
         env:
           BASE_REF: ${{ github.base_ref }}
           ALLOW_GUARDRAIL_EDIT: ${{ vars.KIT_ALLOW_GUARDRAIL_EDIT || '0' }}
@@ -31,16 +35,15 @@ jobs:
             exit 0
           fi
           git fetch -q origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
-          changed="$(git -c core.quotePath=false diff --name-only --no-renames "origin/${BASE_REF}...HEAD")"
           guard_re='^(\.agent/(hooks|githooks|scripts|plugins)/|\.agent/project\.yaml$|\.githooks/|\.claude/settings(\.local)?\.json$|\.agents/hooks\.json$|\.codex/hooks\.json$|\.gemini/settings\.json$|\.mcp\.json$|\.agent/mcp\.json$|\.codex/config\.toml$|\.agents/plugins/[^/]+/mcp_config\.json$|\.github/workflows/|\.gitlab-ci(\.kit)?\.ya?ml$|\.gitlab/ci/)'
           bad=0
-          while IFS= read -r f; do
+          while IFS= read -r -d '' f; do
             [ -n "$f" ] || continue
             if [[ $f =~ $guard_re ]]; then
               echo "::error::PR modifies guardrail/CI file before scripts run: $f (set repo var KIT_ALLOW_GUARDRAIL_EDIT=true after human review)"
               bad=1
             fi
-          done <<< "$changed"
+          done < <(git -c core.quotePath=false diff -z --name-only --no-renames "origin/${BASE_REF}...HEAD")
           exit "$bad"
       - name: Install gitleaks
         run: |

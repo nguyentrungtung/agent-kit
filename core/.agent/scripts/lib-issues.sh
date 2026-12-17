@@ -11,13 +11,13 @@
 # ---- GitLab connection: sets GL_BASE, GL_PROJ (URL-encoded path) and GL_TOKEN once per process
 gl_conn() {
   [ -z "${GL_BASE:-}" ] || return 0
-  local base proj tok u scheme rest host path
+  local base proj tok u scheme rest auth host path
   base="$(cfg gitlab_url)"; proj="$(cfg gitlab_project)"
   if [ -z "$base" ] || [ -z "$proj" ]; then
     u="$(git remote get-url "$(remote)" 2>/dev/null || true)"
     case "$u" in
-      http://*|https://*) scheme="${u%%://*}"; rest="${u#*://}"; rest="${rest#*@}"; host="${rest%%/*}"; path="${rest#*/}" ;;
-      ssh://*) scheme=https; rest="${u#ssh://}"; rest="${rest#*@}"; host="${rest%%/*}"; host="${host%%:*}"; path="${rest#*/}" ;;
+      http://*|https://*) scheme="${u%%://*}"; rest="${u#*://}"; auth="${rest%%/*}"; host="${auth##*@}"; path="${rest#*/}" ;;
+      ssh://*) scheme=https; rest="${u#ssh://}"; auth="${rest%%/*}"; host="${auth##*@}"; host="${host%%:*}"; path="${rest#*/}" ;;
       *@*:*) scheme=https; rest="${u#*@}"; host="${rest%%:*}"; path="${rest#*:}" ;;
       *) die "cannot read a GitLab project from the remote '${u:-<none>}' — set gitlab_url and gitlab_project in .agent/project.yaml" ;;
     esac
@@ -29,11 +29,34 @@ gl_conn() {
   [ -n "$tok" ] || die "set GITLAB_TOKEN to an access token with the 'api' scope (the kit never stores it)"
   command -v curl >/dev/null 2>&1 || die "curl is needed for GitLab issue sync"
   command -v jq >/dev/null 2>&1 || die "jq is needed for GitLab issue sync"
-  # the token never travels in clear text: http only to this machine, or when the human says so for this shell
+  # the token never travels in clear text: http only to exact loopback hosts, or when the human says so for this shell
   case "$base" in
     https://*) ;;
-    http://127.0.0.1*|http://localhost*|http://\[::1\]*) ;;
-    http://*) [ "${KIT_GITLAB_ALLOW_HTTP:-}" = 1 ] || die "refusing to send GITLAB_TOKEN over plain http to ${base} — use https (gitlab_url), or export KIT_GITLAB_ALLOW_HTTP=1 if you accept that" ;;
+    http://*)
+      local _rest _auth _hp _host _port="" _has_port=0 _loopback=0
+      _rest="${base#http://}"
+      _auth="${_rest%%[/?#]*}"
+      _hp="${_auth##*@}"
+      if [[ "$_hp" == \[*\] ]]; then
+        _host="$_hp"
+      elif [[ "$_hp" == \[*\]:* ]]; then
+        _host="${_hp%%]:*}]"
+        _port="${_hp#*\]:}"; _has_port=1
+      elif [[ "$_hp" == *:* ]]; then
+        _host="${_hp%%:*}"
+        _port="${_hp#*:}"; _has_port=1
+      else
+        _host="$_hp"
+      fi
+      _host="$(printf '%s' "$_host" | tr '[:upper:]' '[:lower:]')"
+      if [ "$_has_port" -eq 0 ] || [[ "$_port" =~ ^[0-9]+$ ]]; then
+        case "$_host" in
+          127.0.0.1|localhost|'[::1]') _loopback=1 ;;
+        esac
+      fi
+      if [ "$_loopback" -ne 1 ] && [ "${KIT_GITLAB_ALLOW_HTTP:-}" != 1 ]; then
+        die "refusing to send GITLAB_TOKEN over plain http to ${base} — use https (gitlab_url), or export KIT_GITLAB_ALLOW_HTTP=1 if you accept that"
+      fi ;;
     *) die "gitlab_url must start with https:// (got '${base}')" ;;
   esac
   GL_BASE="${base%/}"; GL_PROJ="$(printf '%s' "$proj" | jq -sRr '@uri')"; GL_TOKEN="$tok"

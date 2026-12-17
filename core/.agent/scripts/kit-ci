@@ -77,12 +77,15 @@ cmd_guard_integrity() {
   [ -n "$BASE_COMMIT_REF" ] && git rev-parse -q --verify "${BASE_COMMIT_REF}^{commit}" >/dev/null 2>&1 \
     || die "kit-ci guard-integrity: cannot resolve base commit ($BASE_COMMIT_REF)"
   ci_section_start kit_guard_integrity "Guardrail & task-gate integrity"
-  local files bad=0 guard_re lint_re f
-  files="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_COMMIT_REF...HEAD" 2>/dev/null || true)"
+  local -a changed_files=()
+  local bad=0 guard_re lint_re f
+  while IFS= read -r -d '' f; do
+    [ -n "$f" ] && changed_files+=("$f")
+  done < <(git -c core.quotePath=false diff -z --name-only --no-renames "$BASE_COMMIT_REF...HEAD" 2>/dev/null || true)
   guard_re='^(\.agent/(hooks|githooks|scripts|plugins)/|\.agent/project\.yaml$|\.githooks/|\.claude/settings(\.local)?\.json$|\.agents/hooks\.json$|\.codex/hooks\.json$|\.gemini/settings\.json$|\.mcp\.json$|\.agent/mcp\.json$|\.codex/config\.toml$|\.agents/plugins/[^/]+/mcp_config\.json$|\.github/workflows/|\.gitlab-ci(\.kit)?\.ya?ml$|\.gitlab/ci/)'
   lint_re='(^|/)(checkstyle[^/]*\.xml|pmd[^/]*\.xml|spotbugs[^/]*\.xml|eslint\.config\.[cm]?[jt]s|\.eslintrc[^/]*|\.prettierrc[^/]*|\.dependency-cruiser\.[cm]?js|ruff\.toml|mypy\.ini|\.importlinter|\.golangci\.ya?ml|rustfmt\.toml|clippy\.toml|deny\.toml|phpstan\.neon(\.dist)?|deptrac\.ya?ml|\.php-cs-fixer(\.dist)?\.php|Directory\.Build\.props)$|^\.agent/config/(jscpd\.json|spectral\.yaml|hadolint\.yaml)$'
   if [ "${KIT_ALLOW_GUARDRAIL_EDIT:-0}" != 1 ]; then
-    while IFS= read -r f; do
+    for f in ${changed_files[@]+"${changed_files[@]}"}; do
       [ -n "$f" ] || continue
       if [[ $f =~ $guard_re ]]; then
         ci_error "guardrail/CI file modified in PR/MR: $f (set KIT_ALLOW_GUARDRAIL_EDIT=1 after human review)"
@@ -91,31 +94,71 @@ cmd_guard_integrity() {
         ci_error "quality/linter config modified in PR/MR: $f (set KIT_ALLOW_GUARDRAIL_EDIT=1 after human review)"
         bad=1
       fi
-    done <<< "$files"
+    done
   else
     info "KIT_ALLOW_GUARDRAIL_EDIT=1 — skipping guardrail/linter file modification block"
   fi
 
   # Task front-matter downgrade check (size / template / type) vs base branch — always enforced unless explicitly allowed
   if [ "${KIT_ALLOW_GUARDRAIL_EDIT:-0}" != 1 ]; then
-    local tf old_doc new_doc dg kit_ver
+    local tf tid old_tf cand old_doc new_doc dg kit_ver
     kit_ver="$(cfg kit_version '')"
-    for tf in $(printf '%s\n' "$files" | grep -E '^\.agent/tasks/TASK-[0-9]+[^/]*\.md$' || true); do
+    for tf in ${changed_files[@]+"${changed_files[@]}"}; do
+      [[ "$tf" =~ ^\.agent/tasks/(archive/[^/]+/)?TASK-[0-9]+(-[^/]*)?\.md$ ]] || continue
       [ -f "$tf" ] || continue
       old_doc="$(git show "$BASE_COMMIT_REF:$tf" 2>/dev/null || true)"
+      if [ -z "$old_doc" ]; then
+        tid="$(printf '%s' "${tf##*/}" | grep -oE '^TASK-[0-9]+' || true)"
+        if [ -n "$tid" ]; then
+          old_tf=""
+          while IFS= read -r -d '' cand; do
+            if [[ "$cand" =~ ^\.agent/tasks/(archive/[^/]+/)?${tid}(-[^/]*)?\.md$ ]]; then
+              old_tf="$cand"
+              [[ "$cand" != .agent/tasks/archive/* ]] && break
+            fi
+          done < <(git -c core.quotePath=false ls-tree -r -z --name-only "$BASE_COMMIT_REF" -- .agent/tasks 2>/dev/null || true)
+          [ -n "$old_tf" ] && old_doc="$(git show "$BASE_COMMIT_REF:$old_tf" 2>/dev/null || true)"
+        fi
+      fi
       new_doc="$(cat "$tf")"
       dg="$(OLD_DOC="$old_doc" NEW_DOC="$new_doc" KIT_VER="$kit_ver" perl -e '
         my ($old, $new, $kv) = @ENV{qw(OLD_DOC NEW_DOC KIT_VER)};
         my %rank = (S => 1, M => 2, L => 3);
         my $fl = qr/^(?:feature|feat|bugfix|fix|hotfix|refactor)$/i;
+        my $fm = sub {
+          return $_[0] =~ /\A---\r?\n(.*?)(?:\r?\n---(?:\r?\n|\z)|\z)/s ? $1 : $_[0];
+        };
+        my $norm = sub {
+          my ($doc, $key) = @_;
+          my $head = $fm->($doc);
+          my ($v) = $head =~ /^\Q$key\E:[ \t]*([^\n]*)$/mi;
+          return undef unless defined $v;
+          $v =~ s/\r$//;
+          $v =~ s/(?:^|[ \t]+)#.*$//;
+          $v =~ s/^[ \t]+|[ \t]+$//g;
+          if ($v =~ /^"(.*)"$/ || $v =~ /^\x27(.*)\x27$/) { $v = $1; }
+          $v =~ s/^[ \t]+|[ \t]+$//g;
+          return length($v) ? $v : undef;
+        };
+        my $sz = sub {
+          my $v = $norm->($_[0], "size");
+          return undef unless defined $v;
+          $v = uc $v;
+          return ($v =~ /^[SML]$/) ? $v : undef;
+        };
+        my $tpl = sub {
+          my $v = $norm->($_[0], "template");
+          return undef unless defined $v;
+          return ($v =~ /^([0-9]+)$/) ? $1 : undef;
+        };
         my $ty = sub {
-          my ($v) = $_[0] =~ /^type:[ \t]*([^\n]*)$/m; return undef unless defined $v;
-          $v =~ s/\s+#.*$//; $v =~ s/^["\x27]//; $v =~ s/["\x27]\s*$//; $v =~ s/\s+$//; return lc $v;
+          my $v = $norm->($_[0], "type");
+          return defined $v ? lc $v : undef;
         };
         if ($old ne "") {
-          my ($os) = $old =~ /^size:[ \t]*([SML])\b/mi; my ($ns) = $new =~ /^size:[ \t]*([SML])\b/mi;
-          print "size downgraded ($os -> " . ($ns // "removed") . ")\n" if defined $os && (!defined $ns || $rank{uc $ns} < $rank{uc $os});
-          my ($ot) = $old =~ /^template:[ \t]*([0-9]+)/m; my ($nt) = $new =~ /^template:[ \t]*([0-9]+)/m;
+          my ($os, $ns) = ($sz->($old), $sz->($new));
+          print "size downgraded ($os -> " . ($ns // "removed") . ")\n" if defined $os && (!defined $ns || $rank{$ns} < $rank{$os});
+          my ($ot, $nt) = ($tpl->($old), $tpl->($new));
           print "template downgraded ($ot -> " . ($nt // "removed") . ")\n" if defined $ot && (!defined $nt || $nt < $ot);
           my ($oy, $ny) = ($ty->($old), $ty->($new));
           print "type downgraded ($oy -> " . ($ny // "removed") . ")\n" if defined $oy && $oy =~ $fl && !(defined $ny && $ny =~ $fl);
@@ -123,7 +166,7 @@ cmd_guard_integrity() {
           my ($maj, $min) = ($kv // "") =~ /^(\d+)\.(\d+)/;
           my $strict_new = (!defined $maj || $maj > 0 || $min >= 27) ? 1 : 0;
           if ($strict_new) {
-            my ($nt) = $new =~ /^template:[ \t]*([0-9]+)/m;
+            my $nt = $tpl->($new);
             if (defined $nt && $nt < 4) {
               print "new task uses downgraded template ($nt < 4)\n";
             } elsif (!defined $nt) {
@@ -175,6 +218,11 @@ check_migration_order() {
         }
         return 0;
       }
+      sub ver_key {
+        my @c = @_;
+        pop @c while @c > 1 && $c[-1] == 0;
+        return join(".", @c);
+      }
       my (@max_v, $max_f);
       for my $f (split /\n/, $ENV{BASE_LIST}) {
         next unless length $f;
@@ -185,14 +233,14 @@ check_migration_order() {
       for my $f (split /\n/, $ENV{ADDED_LIST}) {
         next unless length $f;
         my @v = ver_parts($f); next unless @v;
-        my $k = join(".", @v);
+        my $k = ver_key(@v);
         if (exists $seen{$k}) {
           print "duplicate Flyway migration version V$k: $f conflicts with $seen{$k}\n";
         } else {
           $seen{$k} = $f;
         }
         if (@max_v && ver_cmp(\@v, \@max_v) <= 0) {
-          print "out-of-order Flyway migration: $f (V$k) is <= highest base migration $max_f (V" . join(".", @max_v) . ")\n";
+          print "out-of-order Flyway migration: $f (V$k) is <= highest base migration $max_f (V" . ver_key(@max_v) . ")\n";
         }
       }
     ')"

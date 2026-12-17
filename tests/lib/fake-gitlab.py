@@ -19,8 +19,10 @@ issues = {
 }
 mrs = {}
 pipelines = {}
+pipelines_list = []
 nxt_issue = [41]
 nxt_mr = [101]
+nxt_pipe = [600]
 
 
 class H(BaseHTTPRequestHandler):
@@ -121,6 +123,11 @@ class H(BaseHTTPRequestHandler):
                     and (not tgt or m["target_branch"] == tgt)
                 ]
                 return send(200, out)
+            if method == "GET" and len(parts) == 7:
+                mr = mrs.get(int(parts[6]))
+                if mr is None:
+                    return send(404, {"message": "404 Not found"})
+                return send(200, mr)
             if method == "POST" and len(parts) == 6:
                 i = nxt_mr[0]
                 nxt_mr[0] += 1
@@ -130,6 +137,7 @@ class H(BaseHTTPRequestHandler):
                     "description": form.get("description", ""),
                     "source_branch": form.get("source_branch", ""),
                     "target_branch": form.get("target_branch", ""),
+                    "sha": form.get("sha", ""),
                     "state": "opened",
                     "remove_source_branch": form.get("remove_source_branch", "false"),
                     "web_url": "http://127.0.0.1:%d/acme/app/-/merge_requests/%d"
@@ -137,25 +145,57 @@ class H(BaseHTTPRequestHandler):
                 }
                 mrs[i] = mr
                 return send(201, mr)
+            if method == "PUT" and len(parts) == 7:
+                mr = mrs.get(int(parts[6]))
+                if mr is None:
+                    return send(404, {"message": "404 Not found"})
+                for k in ("sha", "target_branch", "title", "description", "squash", "state"):
+                    if k in form:
+                        mr[k] = form[k]
+                return send(200, mr)
             if method == "PUT" and len(parts) > 7 and parts[7] == "merge":
                 iid = int(parts[6])
                 mr = mrs.get(iid)
                 if mr is None:
                     return send(404, {"message": "404 Not found"})
+                expected = mr.get("sha", "")
+                provided = form.get("sha", "")
+                if expected and provided != expected:
+                    return send(409, {"message": "SHA does not match HEAD of source branch"})
                 mr["state"] = "merged"
                 mr["squash"] = form.get("squash", "false")
+                mr["merged_sha"] = provided
                 return send(200, mr)
 
         if kind == "pipelines":
+            if method == "POST" and len(parts) == 6:
+                pid = nxt_pipe[0]
+                nxt_pipe[0] += 1
+                rec = {
+                    "id": pid,
+                    "ref": form.get("ref", ""),
+                    "sha": form.get("sha", ""),
+                    "status": form.get("status", "success"),
+                }
+                pipelines[pid] = rec
+                pipelines_list.insert(0, rec)
+                return send(201, rec)
             if method == "GET" and len(parts) == 6:
                 ref = query.get("ref", "")
+                sha = query.get("sha", "")
+                seeded = [p for p in pipelines_list if (not ref or p["ref"] == ref)]
+                if seeded:
+                    out = [p for p in seeded if (not sha or p["sha"] == sha)]
+                    return send(200, out)
                 if ref == "fail-branch":
-                    return send(200, [{"id": 502, "ref": ref, "status": "failed"}])
-                return send(200, [{"id": 501, "ref": ref, "status": "success"}])
+                    return send(200, [{"id": 502, "ref": ref, "sha": sha or ("0" * 40), "status": "failed"}])
+                return send(200, [{"id": 501, "ref": ref, "sha": sha or ("0" * 40), "status": "success"}])
             if method == "GET" and len(parts) > 6:
                 pid = int(parts[6])
+                if pid in pipelines:
+                    return send(200, pipelines[pid])
                 st = "failed" if pid == 502 else "success"
-                return send(200, {"id": pid, "status": st})
+                return send(200, {"id": pid, "status": st, "sha": "0" * 40})
 
         if kind == "ci" and len(parts) > 6 and parts[6] == "lint" and method == "POST":
             content = form.get("content", "") if isinstance(form, dict) else ""

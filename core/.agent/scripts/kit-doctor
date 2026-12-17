@@ -96,13 +96,21 @@ if [ "$prov" = gitlab ]; then
     fi
   fi
   gl_host="$(cfg gitlab_url)"
-  gl_host="${gl_host#*://}"; gl_host="${gl_host%%/*}"
-  if command -v glab >/dev/null 2>&1 && { [ -n "$gl_host" ] && GITLAB_HOST="$gl_host" glab auth status >/dev/null 2>&1 || glab auth status >/dev/null 2>&1; }; then
-    ok "GitLab auth ready (glab)"
+  gl_host="${gl_host#*://}"; gl_host="${gl_host%%/*}"; gl_host="${gl_host##*@}"
+  glab_ok=0
+  if command -v glab >/dev/null 2>&1; then
+    if [ -n "$gl_host" ]; then
+      GITLAB_HOST="$gl_host" glab auth status >/dev/null 2>&1 && glab_ok=1 || true
+    else
+      glab auth status >/dev/null 2>&1 && glab_ok=1 || true
+    fi
+  fi
+  if [ "$glab_ok" -eq 1 ]; then
+    ok "GitLab auth ready (glab${gl_host:+ — $gl_host})"
   elif [ -n "${GITLAB_TOKEN:-${GITLAB_PRIVATE_TOKEN:-}}" ]; then
     ok "GitLab auth ready (GITLAB_TOKEN — REST API v4)"
   else
-    meh "GitLab not authenticated — run 'glab auth login' or export GITLAB_TOKEN (api scope) for kit-task finish/sync"
+    meh "GitLab not authenticated — run 'glab auth login${gl_host:+ --hostname $gl_host}' or export GITLAB_TOKEN (api scope) for kit-task finish/sync"
   fi
 fi
 # Harness hook protection status matrix (informational — shows which installed harnesses have active PreToolUse guards)
