@@ -12,7 +12,8 @@ CORE_REGISTRY='git|git --version|git|||core|1
 jq|jq --version|jq|||core (hooks, settings merge)|1
 gitleaks|gitleaks version|gitleaks|||core (secret scan)|0
 semgrep|semgrep --version|semgrep||pipx install semgrep|core (SAST, also in CI)|0
-gh|gh --version|gh|||core (PRs, sync-gh)|0
+gh|gh --version|gh|||core-github (PRs, sync)|0
+glab|glab --version|glab|||core-gitlab (MRs, CI lint)|0
 gum|gum --version|gum|||kit init menus|0
 npx|npx --version|node|||core (jscpd duplicate check)|0
 node|node --version|node|||stack node|0
@@ -37,12 +38,15 @@ expand_registry() {
 }
 
 needed_by_project() { # print registry lines relevant to this project
-  local stacks line need pf raw
+  local stacks prov line need pf raw
   stacks=" $(cfg components | tr ' ' '\n' | sed 's/^[^=]*=//; s/+.*//' | tr '\n' ' ') $(cfg stack) "
+  prov="$(git_provider)"
   {
     printf '%s\n' "$CORE_REGISTRY" | while IFS= read -r line; do
       need="$(printf '%s' "$line" | cut -d'|' -f6)"
       case "$need" in
+        core-github*) [ "$prov" = github ] && printf '%s\n' "$line" ;;
+        core-gitlab*) [ "$prov" = gitlab ] && printf '%s\n' "$line" ;;
         core*|kit\ init*) printf '%s\n' "$line" ;;
         stack\ *) local s="${need#stack }"; s="${s%% *}"; case "$stacks" in *" $s "*) printf '%s\n' "$line" ;; esac ;;
       esac

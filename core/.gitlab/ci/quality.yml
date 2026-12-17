@@ -1,0 +1,118 @@
+# agent-kit modular GitLab CI quality templates — per-component jobs with native caching, TZ=UTC, and Free MR widgets.
+# Extend these templates in your root .gitlab-ci.yml for multi-component repos (e.g. backend=java-maven + frontend=node).
+
+.kit-quality-base:
+  extends: .kit-rules
+  stage: quality
+  needs:
+    - job: kit-guard
+      artifacts: true
+  variables:
+    TZ: "UTC"
+
+# Generic per-component template using `kit-run --component <KIT_COMPONENT>`
+.kit-quality-component:
+  extends: .kit-quality-base
+  script:
+    - '[ "${KIT_CODE:-true}" = "false" ] && exit 0'
+    - .agent/scripts/kit-run --component "$KIT_COMPONENT" install format_check lint typecheck arch testcov build
+
+# Java (Maven) component with Maven cache, optional Testcontainers DinD (extend .kit-dind or .kit-ci-services), JUnit & JaCoCo widgets
+.kit-quality-java-maven:
+  extends:
+    - .kit-quality-base
+    - .kit-dind
+  image: maven:3.9.9-eclipse-temurin-21
+  variables:
+    KIT_COMPONENT: backend
+    KIT_COMPONENT_DIR: backend
+  cache:
+    key:
+      files:
+        - backend/pom.xml
+    paths:
+      - .m2/repository
+    policy: pull-push
+  script:
+    - '[ "${KIT_CODE:-true}" = "false" ] && exit 0'
+    - .agent/scripts/kit-run --component "$KIT_COMPONENT" install format_check lint typecheck arch testcov build
+    - |
+      if [ -f "${KIT_COMPONENT_DIR}/target/site/jacoco/jacoco.csv" ]; then
+        awk -F',' 'NR>1{missed+=$8; covered+=$9} END{if(missed+covered>0) printf "Line Coverage: %.2f%%\n", 100*covered/(missed+covered)}' "${KIT_COMPONENT_DIR}/target/site/jacoco/jacoco.csv"
+      fi
+  coverage: '/Line Coverage:\s*(\d+\.\d+)%/'
+  artifacts:
+    when: always
+    expire_in: 7 days
+    reports:
+      junit:
+        - backend/target/surefire-reports/TEST-*.xml
+        - backend/target/failsafe-reports/TEST-*.xml
+      coverage_report:
+        coverage_format: jacoco
+        path: backend/target/site/jacoco/jacoco.xml
+
+# Node.js / TypeScript component with npm cache, JUnit & Cobertura MR coverage widgets (no DinD needed)
+.kit-quality-node:
+  extends: .kit-quality-base
+  image: node:22-bookworm-slim
+  variables:
+    KIT_COMPONENT: frontend
+    KIT_COMPONENT_DIR: frontend
+  cache:
+    key:
+      files:
+        - frontend/package-lock.json
+    paths:
+      - .npm
+    policy: pull-push
+  script:
+    - '[ "${KIT_CODE:-true}" = "false" ] && exit 0'
+    - .agent/scripts/kit-run --component "$KIT_COMPONENT" install format_check lint typecheck arch testcov build
+  coverage: '/All files[^|]*\|[^|]*\s+([\d\.]+)/'
+  artifacts:
+    when: always
+    expire_in: 7 days
+    reports:
+      junit:
+        - frontend/junit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: frontend/coverage/cobertura-coverage.xml
+
+# Task gates, OpenSpec validation and duplicate-code check (lightweight Node image)
+.kit-quality-task-gates:
+  extends: .kit-quality-base
+  image: node:22-bookworm-slim
+  before_script:
+    - .agent/scripts/kit-ci prepare
+  script:
+    - .agent/scripts/kit-run specs
+    - .agent/scripts/kit-ci task-gates
+    - '[ "${KIT_CODE:-true}" = "false" ] || .agent/scripts/kit-run dup'
+
+# API contract gate (Spectral + apigen + native oasdiff binary — avoids DinD docker run -v empty-mount trap)
+.kit-quality-api:
+  extends: .kit-quality-base
+  image: node:22-bookworm-slim
+  before_script:
+    - .agent/scripts/kit-ci prepare
+    - |
+      if ! command -v oasdiff >/dev/null 2>&1; then
+        v=1.11.7; arch="$(uname -m)"
+        case "$arch" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; esac
+        curl -fsSL "https://github.com/tufin/oasdiff/releases/download/v${v}/oasdiff_${v}_linux_${arch}.tar.gz" | tar -xz -C /usr/local/bin oasdiff
+      fi
+  script:
+    - '[ "${KIT_CODE:-true}" = "false" ] && exit 0'
+    - .agent/scripts/kit-ci api
+
+# Ops lint (native hadolint + shellcheck + GitLab CI YAML syntax — avoids DinD docker run -v empty-mount trap)
+.kit-quality-ops:
+  extends: .kit-quality-base
+  image: hadolint/hadolint:v2.12.0-debian
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends bash git shellcheck python3 python3-yaml >/dev/null
+  script:
+    - '[ "${KIT_CODE:-true}" = "false" ] && exit 0'
+    - .agent/scripts/kit-run ops

@@ -1,0 +1,71 @@
+# agent-kit modular GitLab CI base — include from root .gitlab-ci.yml alongside guard.yml, quality.yml, security.yml.
+# Works on GitLab.com Free (400 min/month — attach a free self-hosted runner for multi-agent repos) & Self-Managed Free/CE.
+
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+  rules:
+    # Manual deploy / rollback from GitLab UI (Build -> Pipelines -> Run pipeline)
+    - if: $CI_PIPELINE_SOURCE == "web" && $DEPLOY_ENV != ""
+    # Release tag vX.Y.Z -> build & scan images + manual production deploy
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+    # Merge Request pipeline (primary gate for all kit checks)
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # Avoid duplicate branch pipeline while an MR is open
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    # Post-merge / direct protected branch verification
+    - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "master" || $CI_COMMIT_BRANCH == "main"
+
+default:
+  interruptible: true
+
+stages:
+  - guard
+  - quality
+  - security
+  - build
+  - scan-images
+  - deploy-staging
+  - deploy-prod
+
+variables:
+  GIT_DEPTH: "0"
+  TZ: "UTC"
+  MAVEN_OPTS: "-Dmaven.repo.local=$CI_PROJECT_DIR/.m2/repository"
+  npm_config_cache: "$CI_PROJECT_DIR/.npm"
+
+.kit-rules:
+  interruptible: true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "master" || $CI_COMMIT_BRANCH == "main"
+
+# Opt-in DinD mixin for integration tests using Testcontainers (PostgreSQL, Redis, etc.).
+# Works out-of-the-box on GitLab.com shared runners and privileged self-hosted Docker runners.
+# Never run nested `docker run -v $PWD:/...` inside DinD jobs — sibling DinD containers do not share /builds or /tmp.
+.kit-dind:
+  services:
+    - name: docker:27-dind
+      command: ["--tls=false"]
+  variables:
+    DOCKER_HOST: "tcp://docker:2375"
+    DOCKER_TLS_CERTDIR: ""
+    DOCKER_DRIVER: overlay2
+    TESTCONTAINERS_RYUK_DISABLED: "true"
+
+# Alternative non-privileged service mixin for self-hosted runners that forbid privileged=true (no DinD).
+# Point your test profile (e.g. SPRING_PROFILES_ACTIVE=ci-services) at postgres:5432 and redis:6379.
+.kit-ci-services:
+  services:
+    - name: postgres:16-alpine
+      alias: postgres
+    - name: redis:7-alpine
+      alias: redis
+  variables:
+    POSTGRES_DB: app_test
+    POSTGRES_USER: app
+    POSTGRES_PASSWORD: app-ci-only
+    SPRING_PROFILES_ACTIVE: ci-services

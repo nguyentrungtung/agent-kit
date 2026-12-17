@@ -27,7 +27,7 @@ A production bug is a **hotfix** (from main); a bug found while testing develop/
   code branches (feature/bugfix/fix/hotfix/refactor — the CI task gates read it; an external issue key goes in the task file, not the
   name); it may end in a version (`chore/back-merge-v1.2.0`); release/hotfix/support may be just a version. At most `branch_max_len` (60).
 - Branches made by tools are not checked: `branch_exempt_regex` (Dependabot, Renovate, Snyk, GitHub's revert button `revert-123-…`,
-  merge queues).
+  GitLab's revert button `revert-<hex-sha>`, merge queues).
 - `gitflow_enforce: block` (new projects) fails CI on a wrong name or merge direction; `warn` (projects upgraded from < 0.14) only warns —
   switch to `block` once the open branches follow the convention (renaming a pushed branch closes its open PR: rename before opening one).
 - `kit-task start` creates the right name and base for the task's type (`--type feature|bugfix|hotfix|refactor|chore|docs|test|ci|perf`).
