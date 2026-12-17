@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Phase 2 integration regression tests (offline):
-#   1. kit remove <module> (unmodified removal, modified preservation & --force, AGENTS.md, manifest, settings, dangling symlinks, MCP prune)
-#   2. wire_harnesses across claude,antigravity,gemini,codex (native hooks, gemini merge preservation, auto MCP sync incl. .mcp.json, upgrade --harness none)
-#   3. kit init --forge gitlab multi-component CI + CD (.gitlab/ci/cd.yml) + renovate.json + clean upgrade stability
-#   4. auto .gitattributes linguist-generated=true for api module + cmd_apigen
+#   1. kit remove <module> (unmodified removal, modified preservation & --force, edited MCP outside discovery, failed-prune retry, AGENTS.md, manifest, settings, dangling symlinks, MCP prune)
+#   2. wire_harnesses across claude,antigravity,gemini,codex (native hooks, gemini merge preservation, auto MCP sync incl. .mcp.json, --local tracked skip, upgrade --harness none)
+#   3. kit init --forge gitlab multi-component CI + CD (.gitlab/ci/cd.yml actual Dockerfile, unique IDs, reserved quality job names) + renovate.json + clean upgrade stability
+#   4. auto .gitattributes linguist-generated=true for api module + cmd_apigen + opt-in upgrade defaults for 0.29 gates
 #   5. kit-task finish <-> lib-forge.sh end-to-end against fake-gitlab.py (idempotent MR creation, zero-entropy token)
 set -euo pipefail
 
@@ -69,8 +69,8 @@ check "kit remove openspec removes unmodified files, updates lock/project/AGENTS
 check "kit remove openspec clears unmodified default cmd_specs in project.yaml" \
   "grep -qE '^cmd_specs:[[:space:]]*$' \"\$R1/.agent/project.yaml\""
 
-# Re-add openspec, modify config.yaml again, and remove with --force
-"$KIT" add openspec --dir "$R1" --yes >"$R1.readd.log" 2>&1
+# Re-add openspec (offline: no --yes, stdin </dev/null skips network module setup), modify config.yaml again, and remove with --force
+"$KIT" add openspec --dir "$R1" </dev/null >"$R1.readd.log" 2>&1
 printf '\n# force-removable custom edit\n' >> "$R1/openspec/config.yaml"
 "$KIT" remove openspec --dir "$R1" --force >"$R1.rem2.log" 2>&1
 check "kit remove openspec --force deletes modified module file too" \
@@ -90,6 +90,55 @@ check "kit remove serena prunes serena from all MCP configs while keeping codegr
 
 bad_rem_rc=0; "$KIT" remove nonexistent-mod --dir "$R1" >/dev/null 2>&1 || bad_rem_rc=$?
 check "kit remove rejects unknown module cleanly" "[ $bad_rem_rc -ne 0 ]"
+
+# 1b. kit:2287 — Edited plugin MCP definition is preserved outside active plugin discovery and survives kit upgrade
+R2="$WORK/rem-mcp-edit"; fresh "$R2"
+(cd "$R2" && git init -q -b main && printf '{"name":"r2","version":"1.0.0"}\n' > package.json)
+"$KIT" init "$R2" --stack node --modules codegraph,context7 --harness claude,antigravity,gemini,codex --yes --no-deps --no-setup --no-tools >"$R2.init.log" 2>&1
+jq '.mcpServers.context7.url = "https://mcp.context7.com/mcp?custom=1"' "$R2/.agent/plugins/context7/mcp.json" > "$R2/.agent/plugins/context7/mcp.json.tmp" \
+  && mv "$R2/.agent/plugins/context7/mcp.json.tmp" "$R2/.agent/plugins/context7/mcp.json"
+"$KIT" remove context7 --dir "$R2" >"$R2.rem.log" 2>&1
+check "kit remove context7 moves edited mcp.json out of .agent/plugins/, reports location, and prunes context7 across all harnesses" \
+  "[ ! -e \"\$R2/.agent/plugins/context7\" ] \
+   && [ -f \"\$R2/.agent/removed-plugins/context7/mcp.json\" ] \
+   && jq -e '.mcpServers.context7.url == \"https://mcp.context7.com/mcp?custom=1\"' \"\$R2/.agent/removed-plugins/context7/mcp.json\" >/dev/null \
+   && grep -q '\.agent/removed-plugins/context7/mcp\.json' \"\$R2.rem.log\" \
+   && jq -e '(.mcpServers.context7 == null) and (.mcpServers.codegraph != null)' \"\$R2/.agent/mcp.json\" >/dev/null \
+   && jq -e '(.mcpServers.context7 == null) and (.mcpServers.codegraph != null)' \"\$R2/.mcp.json\" >/dev/null \
+   && jq -e '(.mcpServers.context7 == null) and (.mcpServers.codegraph != null)' \"\$R2/.gemini/settings.json\" >/dev/null \
+   && ! grep -q '\[mcp_servers\.context7\]' \"\$R2/.codex/config.toml\" \
+   && jq -e '(.mcpServers.context7 == null) and (.mcpServers.codegraph != null)' \"\$R2/.agents/plugins/agent-kit-mcp/mcp_config.json\" >/dev/null"
+commit_all "$R2"
+"$KIT" upgrade "$R2" >"$R2.up.log" 2>&1
+check "kit upgrade keeps preserved .agent/removed-plugins/context7/mcp.json and does not re-enable context7" \
+  "[ -f \"\$R2/.agent/removed-plugins/context7/mcp.json\" ] \
+   && jq -e '.mcpServers.context7.url == \"https://mcp.context7.com/mcp?custom=1\"' \"\$R2/.agent/removed-plugins/context7/mcp.json\" >/dev/null \
+   && jq -e '(.mcpServers.context7 == null) and (.mcpServers.codegraph != null)' \"\$R2/.agent/mcp.json\" >/dev/null \
+   && jq -e '(.mcpServers.context7 == null) and (.mcpServers.codegraph != null)' \"\$R2/.mcp.json\" >/dev/null"
+
+# 1c. Arch #3 — Failed MCP prune keeps removed module in kit.lock/project.yaml and returns non-zero; retry completes cleanly
+R3="$WORK/rem-retry"; fresh "$R3"
+(cd "$R3" && git init -q -b main && printf '{"name":"r3","version":"1.0.0"}\n' > package.json)
+"$KIT" init "$R3" --stack node --modules codegraph,serena --harness claude,antigravity,gemini,codex --yes --no-deps --no-setup --no-tools >"$R3.init.log" 2>&1
+cp "$R3/.gemini/settings.json" "$R3.gemini.valid.json"
+printf '{ invalid json\n' > "$R3/.gemini/settings.json"
+rem_fail_rc=0
+"$KIT" remove serena --dir "$R3" >"$R3.remfail.log" 2>&1 || rem_fail_rc=$?
+check "kit remove fails non-zero on broken harness MCP prune and keeps serena in kit.lock + gemini ownership for retry" \
+  "[ $rem_fail_rc -ne 0 ] \
+   && grep -qE '^modules:.*serena' \"\$R3/.agent/kit.lock\" \
+   && grep -qE '^modules:.*serena' \"\$R3/.agent/project.yaml\" \
+   && jq -e '(.mcpServers.serena == null) and (.mcpServers.codegraph != null)' \"\$R3/.mcp.json\" >/dev/null \
+   && jq -e '(.targets.gemini | index(\"serena\")) != null' \"\$R3/.agent/local/mcp-managed.json\" >/dev/null"
+cp "$R3.gemini.valid.json" "$R3/.gemini/settings.json"
+rem_retry_rc=0
+"$KIT" remove serena --dir "$R3" >"$R3.remretry.log" 2>&1 || rem_retry_rc=$?
+check "re-running kit remove after fixing harness config prunes serena everywhere and commits kit.lock + project.yaml" \
+  "[ $rem_retry_rc -eq 0 ] \
+   && ! grep -q 'serena' \"\$R3/.agent/kit.lock\" \
+   && ! grep -q 'serena' \"\$R3/.agent/project.yaml\" \
+   && jq -e '(.mcpServers.serena == null) and (.mcpServers.codegraph != null)' \"\$R3/.gemini/settings.json\" >/dev/null \
+   && jq -e '(.targets.gemini | index(\"serena\")) == null' \"\$R3/.agent/local/mcp-managed.json\" >/dev/null"
 
 # ---------------------------------------------------------------- 2. wire_harnesses across all 4 harnesses
 printf '\n== 2. wire_harnesses across claude,antigravity,gemini,codex (hooks + MCP + merge + cleanup)\n'
@@ -163,6 +212,41 @@ commit_all "$H2"
 check "kit upgrade --harness none cleans .claude, .agents, .codex, .gemini, and .mcp.json" \
   "[ ! -e \"\$H2/.claude\" ] && [ ! -e \"\$H2/.agents\" ] && [ ! -e \"\$H2/.codex\" ] && [ ! -e \"\$H2/.gemini\" ] && [ ! -e \"\$H2/.mcp.json\" ] && grep -q '^harnesses: none$' \"\$H2/.agent/kit.lock\""
 
+# 2b. kit:1344 — --local skips every tracked MCP destination (claude/gemini/codex/antigravity) while syncing canonical & untracked targets
+H3="$WORK/har-local-all-tracked"; fresh "$H3"
+(cd "$H3" && git init -q -b main && printf '{"name":"h3","version":"1.0.0"}\n' > package.json \
+  && mkdir -p .gemini .codex .agents/plugins/agent-kit-mcp \
+  && printf '{"mcpServers":{"team-srv":{"command":"echo"}}}\n' > .mcp.json \
+  && printf '{"theme":"Team","mcpServers":{"team-gem":{"command":"echo"}}}\n' > .gemini/settings.json \
+  && printf '[mcp_servers.team_codex]\ncommand = "echo"\n' > .codex/config.toml \
+  && printf '{"mcpServers":{"team-agy":{"command":"echo"}}}\n' > .agents/plugins/agent-kit-mcp/mcp_config.json \
+  && git add -A && git -c core.hooksPath=/dev/null commit -qm "chore: team tracked configs" --no-verify)
+"$KIT" init "$H3" --local --stack node --modules codegraph,context7 --harness claude,gemini,codex,antigravity --yes --no-deps --no-setup --no-tools >"$H3.init.log" 2>&1
+check "--local preserves all 4 tracked MCP configs untouched while syncing canonical .agent/mcp.json (clean git status)" \
+  "[ -z \"\$(git -C \"\$H3\" status --porcelain)\" ] \
+   && jq -e '(.mcpServers.codegraph != null) and (.mcpServers.context7 != null)' \"\$H3/.agent/mcp.json\" >/dev/null \
+   && jq -e '(.mcpServers.codegraph == null) and (.mcpServers[\"team-srv\"] != null)' \"\$H3/.mcp.json\" >/dev/null \
+   && jq -e '(.mcpServers.codegraph == null) and (.mcpServers[\"team-gem\"] != null)' \"\$H3/.gemini/settings.json\" >/dev/null \
+   && ! grep -q 'mcp_servers\.codegraph' \"\$H3/.codex/config.toml\" \
+   && jq -e '(.mcpServers.codegraph == null) and (.mcpServers[\"team-agy\"] != null)' \"\$H3/.agents/plugins/agent-kit-mcp/mcp_config.json\" >/dev/null"
+(cd "$H3" && .agent/scripts/kit-mcp sync >/dev/null 2>&1)
+check "subsequent kit-mcp sync in --local repo also leaves all tracked MCP destinations unchanged" \
+  "[ -z \"\$(git -C \"\$H3\" status --porcelain)\" ]"
+
+H4="$WORK/har-local-mixed"; fresh "$H4"
+(cd "$H4" && git init -q -b main && printf '{"name":"h4","version":"1.0.0"}\n' > package.json \
+  && mkdir -p .gemini \
+  && printf '{"mcpServers":{"team-srv":{"command":"echo"}}}\n' > .mcp.json \
+  && printf '{"theme":"Team"}\n' > .gemini/settings.json \
+  && git add -A && git -c core.hooksPath=/dev/null commit -qm "chore: partial tracked" --no-verify)
+"$KIT" init "$H4" --local --stack node --modules codegraph,context7 --harness claude,gemini,codex,antigravity --yes --no-deps --no-setup --no-tools >"$H4.init.log" 2>&1
+check "--local mixed mode skips tracked .mcp.json/.gemini/settings.json while syncing untracked codex/antigravity & keeping git status clean" \
+  "[ -z \"\$(git -C \"\$H4\" status --porcelain)\" ] \
+   && jq -e '(.mcpServers.codegraph == null) and (.mcpServers[\"team-srv\"] != null)' \"\$H4/.mcp.json\" >/dev/null \
+   && jq -e '.mcpServers == null' \"\$H4/.gemini/settings.json\" >/dev/null \
+   && grep -q '\[mcp_servers\.codegraph\]' \"\$H4/.codex/config.toml\" \
+   && jq -e '(.mcpServers.codegraph != null) and (.mcpServers.context7 != null)' \"\$H4/.agents/plugins/agent-kit-mcp/mcp_config.json\" >/dev/null"
+
 # ---------------------------------------------------------------- 3. kit init --forge gitlab multi-component CI + CD + renovate.json
 printf '\n== 3. kit init --forge gitlab multi-component CI + CD + renovate.json\n'
 GL1="$WORK/gl-multi"; fresh "$GL1"
@@ -203,6 +287,77 @@ commit_all "$GL1"
 check "kit upgrade keeps multi-component GitLab CI/CD and renovate.json stable (clean git status, no .kit-new)" \
   "[ -z \"\$(git -C \"\$GL1\" status --porcelain)\" ] && [ ! -e \"\$GL1/.gitlab-ci.yml.kit-new\" ] && [ ! -e \"\$GL1/.gitlab/ci/cd.yml.kit-new\" ]"
 
+# 3b. kit:1201 — GitLab CD uses actual Dockerfile path (or skips ambiguous/missing with guidance)
+GL2="$WORK/gl-actual-df"; fresh "$GL2"
+(cd "$GL2" && git init -q -b main && mkdir -p ingestion/docker ambig/docker \
+  && printf '[project]\nname="ing"\n' > ingestion/pyproject.toml \
+  && printf 'FROM python:3.12-slim\n' > ingestion/docker/Dockerfile \
+  && printf '[project]\nname="ambig"\n' > ambig/pyproject.toml \
+  && printf 'FROM python:3.12-slim\n' > ambig/docker/Dockerfile.dev \
+  && printf 'FROM python:3.12-slim\n' > ambig/docker/Dockerfile.prod)
+"$KIT" init "$GL2" --stack python:ingestion,python:ambig --modules devops --forge gitlab --ci auto --harness none --yes --no-deps --no-setup --no-tools >"$GL2.init.log" 2>&1
+check "kit:1201 GitLab CD uses actual ingestion/docker/Dockerfile, skips ambiguous ambig component, and guides user" \
+  "[ ! -e \"\$GL2/ingestion/Dockerfile\" ] \
+   && yaml_ok \"\$GL2/.gitlab/ci/cd.yml\" \
+   && ruby -ryaml -e '
+     d = YAML.load_file(ARGV[0])
+     ing = d[\"build-ingestion\"] or exit(1)
+     ok = ing[\"variables\"][\"COMP_CONTEXT\"] == \"ingestion\" &&
+          ing[\"variables\"][\"COMP_DOCKERFILE\"] == \"ingestion/docker/Dockerfile\" &&
+          !d.key?(\"build-ambig\") &&
+          d[\"scan-images\"][\"variables\"][\"CD_SCAN_IMAGES\"] == \"ingestion\" &&
+          d[\".build-image\"][\"script\"].join(\" \").include?(\"--file\")
+     exit(ok ? 0 : 1)
+   ' \"\$GL2/.gitlab/ci/cd.yml\" \
+   && grep -q 'found multiple Dockerfiles.*skipped GitLab CD build job.*COMP_DOCKERFILE' \"\$GL2.init.log\""
+
+# 3c. kit:1203 — GitLab CD allocates unique component IDs from full path (services/api vs tools/api)
+GL3="$WORK/gl-nested-cd"; fresh "$GL3"
+(cd "$GL3" && git init -q -b main && mkdir -p services/api tools/api \
+  && printf '[project]\nname="svc-api"\n' > services/api/pyproject.toml \
+  && printf '[project]\nname="tools-api"\n' > tools/api/pyproject.toml)
+"$KIT" init "$GL3" --stack python:services/api,python:tools/api --modules devops --forge gitlab --ci auto --harness none --yes --no-deps --no-setup --no-tools >"$GL3.init.log" 2>&1
+check "kit:1203 GitLab CD emits distinct build jobs, COMP_IMAGE, COMP_DOCKERFILE, and CD_SCAN_IMAGES for services/api and tools/api" \
+  "yaml_ok \"\$GL3/.gitlab/ci/cd.yml\" \
+   && [ \"\$(grep -c '^build-' \"\$GL3/.gitlab/ci/cd.yml\")\" = 2 ] \
+   && ruby -ryaml -e '
+     d = YAML.load_file(ARGV[0])
+     s = d[\"build-services-api\"] or exit(1)
+     t = d[\"build-tools-api\"] or exit(1)
+     ok = s[\"variables\"][\"COMP_IMAGE\"] == \"services-api\" &&
+          s[\"variables\"][\"COMP_CONTEXT\"] == \"services/api\" &&
+          s[\"variables\"][\"COMP_DOCKERFILE\"] == \"services/api/Dockerfile\" &&
+          t[\"variables\"][\"COMP_IMAGE\"] == \"tools-api\" &&
+          t[\"variables\"][\"COMP_CONTEXT\"] == \"tools/api\" &&
+          t[\"variables\"][\"COMP_DOCKERFILE\"] == \"tools/api/Dockerfile\" &&
+          d[\"scan-images\"][\"variables\"][\"CD_SCAN_IMAGES\"] == \"services-api tools-api\"
+     exit(ok ? 0 : 1)
+   ' \"\$GL3/.gitlab/ci/cd.yml\""
+
+# 3d. kit:1548 — GitLab quality jobs reserve kit-quality-gates and deduplicate all component job names
+GL4="$WORK/gl-quality-uniq"; fresh "$GL4"
+(cd "$GL4" && git init -q -b main && mkdir -p gates gates-2 web \
+  && printf '[project]\nname="g1"\n' > gates/pyproject.toml \
+  && printf 'module g2\ngo 1.22\n' > gates-2/go.mod \
+  && printf '{"name":"web","version":"1.0.0"}\n' > web/package.json)
+"$KIT" init "$GL4" --stack python:gates,go:gates-2,node:web --modules none --forge gitlab --ci auto --harness none --yes --no-deps --no-setup --no-tools >"$GL4.init.log" 2>&1
+check "kit:1548 GitLab quality jobs reserve kit-quality-gates and allocate unique names for gates, gates-2, web" \
+  "yaml_ok \"\$GL4/.gitlab-ci.yml\" \
+   && [ \"\$(grep -c '^kit-quality-' \"\$GL4/.gitlab-ci.yml\")\" = 4 ] \
+   && [ \"\$(grep '^kit-quality-' \"\$GL4/.gitlab-ci.yml\" | sort -u | wc -l | tr -d ' ')\" = 4 ] \
+   && ruby -ryaml -e '
+     d = YAML.load_file(ARGV[0])
+     repo = d[\"kit-quality-gates\"] or exit(1)
+     g1   = d[\"kit-quality-gates-2\"] or exit(1)
+     g2   = d[\"kit-quality-gates-2-2\"] or exit(1)
+     web  = d[\"kit-quality-web\"] or exit(1)
+     ok = repo[\"script\"].join(\" \").include?(\"kit-ci task-gates\") &&
+          g1[\"script\"].join(\" \").include?(\"kit-run --component gates \") &&
+          g2[\"script\"].join(\" \").include?(\"kit-run --component gates-2 \") &&
+          web[\"script\"].join(\" \").include?(\"kit-run --component web \")
+     exit(ok ? 0 : 1)
+   ' \"\$GL4/.gitlab-ci.yml\""
+
 # ---------------------------------------------------------------- 4. Auto .gitattributes for API apigen
 printf '\n== 4. Auto .gitattributes linguist-generated=true for api module + cmd_apigen\n'
 check "api module init adds commented linguist-generated=true line to .gitattributes" \
@@ -216,6 +371,23 @@ commit_all "$GL1"
 "$KIT" upgrade "$GL1" >"$GL1.apigen2.log" 2>&1
 check "repeated kit upgrade does not duplicate .gitattributes linguist-generated line" \
   "[ \"\$(grep -cx 'frontend/src/shared/api/schema.d.ts linguist-generated=true' \"\$GL1/.gitattributes\")\" = 1 ]"
+
+# 4b. Phase 2 opt-in upgrade keys: upgraded repos get disabled 0.29 gate defaults while new repos keep strict defaults
+UPG="$WORK/upg-optin"; fresh "$UPG"
+(cd "$UPG" && git init -q -b main && printf '{"name":"upg","version":"1.0.0"}\n' > package.json)
+"$KIT" init "$UPG" --stack node --modules none --harness none --yes --no-deps --no-setup --no-tools >"$UPG.init.log" 2>&1
+check "new kit init writes strict 0.29 gate defaults (size_files_m: 60, require_independent_review: true, max_manual_test_pct: 20)" \
+  "grep -qE '^size_files_m:[[:space:]]*60\b' \"\$UPG/.agent/project.yaml\" \
+   && grep -qE '^require_independent_review:[[:space:]]*true\b' \"\$UPG/.agent/project.yaml\" \
+   && grep -qE '^max_manual_test_pct:[[:space:]]*20\b' \"\$UPG/.agent/project.yaml\""
+perl -pi -e 's/^kit_version:.*/kit_version: 0.28.0/; s/^(size_files_m|require_independent_review|max_manual_test_pct):.*\n//' "$UPG/.agent/project.yaml"
+perl -pi -e 's/^kit_version:.*/kit_version: 0.28.0/' "$UPG/.agent/kit.lock"
+commit_all "$UPG"
+"$KIT" upgrade "$UPG" >"$UPG.up.log" 2>&1
+check "kit upgrade appends opt-in disabled 0.29 gate defaults (size_files_m: 0, require_independent_review: false, max_manual_test_pct: 0)" \
+  "grep -qE '^size_files_m:[[:space:]]*0\b' \"\$UPG/.agent/project.yaml\" \
+   && grep -qE '^require_independent_review:[[:space:]]*false\b' \"\$UPG/.agent/project.yaml\" \
+   && grep -qE '^max_manual_test_pct:[[:space:]]*0\b' \"\$UPG/.agent/project.yaml\""
 
 # ---------------------------------------------------------------- 5. kit-task finish <-> lib-forge.sh end-to-end (GitLab REST API v4)
 printf '\n== 5. kit-task finish <-> lib-forge.sh end-to-end (fake-gitlab.py)\n'

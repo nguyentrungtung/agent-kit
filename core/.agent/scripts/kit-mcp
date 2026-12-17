@@ -878,6 +878,15 @@ harness_in_lock() { # harness_in_lock <har_str> <name>
   [ "$har" = all ] || [[ ",$har," == *",$name,"* ]]
 }
 
+is_local_only() {
+  [ "${KIT_LOCAL_ONLY:-0}" = "1" ] && return 0
+  [ -f "$KIT_DIR/kit.lock" ] && grep -qE '^local_only:[[:space:]]*true([[:space:]]|$)' "$KIT_DIR/kit.lock"
+}
+
+is_git_tracked() { # is_git_tracked <rel_path>
+  git -C "$KIT_ROOT" ls-files --error-unmatch -- "$1" >/dev/null 2>&1
+}
+
 check_env_vars_set() { # check_env_vars_set <json_array_of_names> → prints missing names space-separated
   local req_json="$1" v miss=""
   while IFS= read -r v; do
@@ -1138,6 +1147,24 @@ cmd_sync() {
       harness_in_lock "$har" gemini      && do_gemini=1 || true
       harness_in_lock "$har" codex       && do_codex=1 || true
       harness_in_lock "$har" antigravity && do_agy=1 || true
+      if is_local_only; then
+        if [ "$do_claude" -eq 1 ] && { is_git_tracked ".mcp.json" || is_git_tracked ".claude/settings.local.json"; }; then
+          info "local-only mode: .mcp.json is tracked by git — skipped Claude MCP sync (canonical registry synced to .agent/mcp.json)"
+          do_claude=0
+        fi
+        if [ "$do_gemini" -eq 1 ] && is_git_tracked ".gemini/settings.json"; then
+          info "local-only mode: .gemini/settings.json is tracked by git — skipped Gemini MCP sync (canonical registry synced to .agent/mcp.json)"
+          do_gemini=0
+        fi
+        if [ "$do_codex" -eq 1 ] && is_git_tracked ".codex/config.toml"; then
+          info "local-only mode: .codex/config.toml is tracked by git — skipped Codex MCP sync (canonical registry synced to .agent/mcp.json)"
+          do_codex=0
+        fi
+        if [ "$do_agy" -eq 1 ] && { is_git_tracked ".agents/plugins/agent-kit-mcp/mcp_config.json" || is_git_tracked ".agents/plugins/agent-kit-mcp/plugin.json"; }; then
+          info "local-only mode: .agents/plugins/agent-kit-mcp/mcp_config.json is tracked by git — skipped Antigravity MCP sync (canonical registry synced to .agent/mcp.json)"
+          do_agy=0
+        fi
+      fi
       ;;
   esac
 

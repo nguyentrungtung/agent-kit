@@ -165,7 +165,7 @@ Preset chọn sẵn bộ module: **`app`** (mặc định), **`data`**, **`platf
 | `api` | `app` | `kit-api`: OpenAPI 3.1 contract-first, Spectral (`kit-run api`), `cmd_apigen` + auto `.gitattributes` `linguist-generated=true`, oasdiff chặn breaking change |
 | `perf` | `app` | Test tải k6 (`perf/smoke.js`, `kit-run perf`) theo ngưỡng SLO |
 | `data` | `data` (gọn cho DE) | `kit-data`, `kit-da`, `kit-catalog`, `kit-analysis`: schema `data-flow`, Kimball, data contract, SQL DQ check (`kit-dq`), phân tích mà mọi con số trích query đã chạy (`kit-dq query`/`cite`), đo độ phủ docs dbt (`kit-doc-coverage`) |
-| `serena` | Tuỳ chọn | Đăng ký Serena LSP qua MCP ở chế độ `--mode read-only` (`profile: lsp`) |
+| `serena` | Tuỳ chọn | Đăng ký Serena LSP qua MCP ở chế độ chỉ đọc (`--context ide --mode planning`, `profile: lsp`) |
 | `obsidian` | Tuỳ chọn | Kho tri thức **xuyên dự án** trong Obsidian vault (ngoài repo): `kit-kb search` khi bắt đầu task, thu bài học hằng đêm, chắt lọc có người duyệt (`/kit-kb`) |
 
 #### Kho tri thức xuyên dự án (module `obsidian`)
@@ -211,7 +211,7 @@ Cài một lần trên máy: `kit add obsidian` → `.agent/scripts/kit-kb init 
 - **Git Host, CI/CD & Hook Manager có sẵn:**
   - Tự nhận **GitHub** hoặc **GitLab** cho `git_provider` (chỉ định bằng `--provider` hoặc alias `--forge`, dùng chung qua `lib-forge.sh` / `kit-forge` cho `kit-task sync/pull/finish`). **Mặc định `--ci none` (tắt sinh file CI/CD)** để không đụng pipeline sẵn có; truyền `--ci auto` để sinh đầy đủ pipeline GitHub Actions hoặc **GitLab Free/CE** (job riêng `kit-quality-<comp>` theo từng component với image/cache/DinD + MR widgets, bộ template `.gitlab/ci/{base,guard,quality,security,cd}.yml`, `renovate.json`, và cổng `guard-integrity` chạy inline trước script trên PR/MR).
   - Giữ **Husky / lefthook / pre-commit framework** sẵn có qua `--hooks auto|keep`, chỉ gọi nối `.agent/scripts/kit-hook`.
-  - **Bắt buộc trên server:** Bật **Branch Protection** (`main`, `develop`, yêu cầu PR + status checks `guard`, `quality`, `security`, cấm force push) và **Secret scanning + Push protection**, vì git hook cục bộ luôn có thể bị người dùng vượt qua bằng `--no-verify`.
+  - **Bắt buộc trên server:** Bật **Branch Protection / Ruleset** (`main`, `develop`, yêu cầu PR/MR + required status checks `guard`, `quality`, `security`, cấm force push) và **Secret scanning + Push protection**, vì git hook cục bộ luôn có thể bị vượt qua bằng `--no-verify`. **Lưu ý về cổng `guard-integrity` inline trên CI:** với `pull_request` (GitHub) hoặc MR pipeline (GitLab), file workflow được nạp từ nhánh PR/MR nên bước inline giúp kiểm sớm khi workflow còn nguyên vẹn, nhưng **chỉ** required status check theo tên không chặn được một PR/MR tự sửa `.github/workflows/` hoặc `.gitlab-ci*.yml` để xoá bước đó — hãy bổ sung **branch ruleset / org required workflow được quản trị độc lập** hoặc quy tắc **CODEOWNERS** bắt buộc Maintainer duyệt mọi thay đổi trên `.github/workflows/`, `.gitlab-ci*.yml`, `.gitlab/ci/` và `.agent/`.
 - **Tuỳ biến nhanh:** Chỉnh lệnh, `protected_regex`, `prepush_checks`, `stop_checks`, `coverage_min` trong `.agent/project.yaml`; thêm luật riêng dự án ở `AGENTS.md` §7 hoặc `.agent/context/CONVENTIONS.md`.
 
 ---

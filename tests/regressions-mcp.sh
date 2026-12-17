@@ -76,11 +76,13 @@ check "serena mcp.meta.json sets profile=lsp, read_only=true, and complete mutat
   jq_ok '.profile == "lsp" and .read_only == true and (.deny_tools | index("replace_symbol_body") != null and index("create_text_file") != null and index("replace_in_files") != null and index("safe_delete_symbol") != null and index("execute_shell_command") != null and index("write_memory") != null)' \
   "$P/.agent/plugins/serena/mcp.meta.json"
 _check_serena_summary() {
-  file_has "$P/.agent/plugins/serena/agent-summary.md" 'read-only' \
+  file_has_e "$P/.agent/plugins/serena/agent-summary.md" '[Rr]ead-only' \
+    && file_has "$P/.agent/plugins/serena/agent-summary.md" '--context ide --mode planning' \
+    && file_lacks "$P/.agent/plugins/serena/agent-summary.md" '--mode read-only' \
     && file_has "$P/.agent/plugins/serena/agent-summary.md" 'typescript-lsp' \
     && file_has "$P/.agent/plugins/serena/agent-summary.md" 'jdtls-lsp'
 }
-check "serena agent-summary mentions read-only and Claude native LSP" _check_serena_summary
+check "serena agent-summary mentions read-only (--context ide --mode planning) and Claude native LSP" _check_serena_summary
 
 check "codegraph mcp.meta.json sets profile=core and read_only=true" \
   jq_ok '.profile == "core" and .read_only == true and (.allow_tools | index("codegraph_explore") != null)' \

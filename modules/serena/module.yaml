@@ -1,4 +1,4 @@
-title: Serena — read-only LSP semantic code navigation MCP server (profile lsp, --mode read-only) via uvx
+title: Serena — read-only LSP semantic code navigation MCP server (profile lsp, --context ide --mode planning) via uvx
 default: false
 tools_optional: uvx
 setup_desc: register "serena" (read-only, profile lsp) in .agent/mcp.json and sync active harness MCP configs via kit-mcp
