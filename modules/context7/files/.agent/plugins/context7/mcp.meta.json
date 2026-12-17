@@ -1,0 +1,12 @@
+{
+  "profile": "core",
+  "transport": "http",
+  "read_only": true,
+  "allow_tools": [
+    "resolve-library-id",
+    "query-docs"
+  ],
+  "env_optional": [
+    "CONTEXT7_API_KEY"
+  ]
+}

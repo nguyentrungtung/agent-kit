@@ -1,0 +1,8 @@
+{
+  "profile": "core",
+  "transport": "stdio",
+  "read_only": true,
+  "allow_tools": [
+    "codegraph_explore"
+  ]
+}

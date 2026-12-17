@@ -1,0 +1,5 @@
+title: PostgreSQL Diagnostics — crystaldba/postgres-mcp (--access-mode=restricted, profile db) for read-only EXPLAIN & index health on local dev DB
+default: false
+tools_optional: uvx
+setup_desc: register "postgres-mcp" (restricted read-only, profile db) via kit-mcp
+install_hint: brew install uv   (provides uvx for crystaldba/postgres-mcp)
