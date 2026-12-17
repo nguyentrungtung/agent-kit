@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": ".agent/hooks/harness-adapter.sh --harness codex --event PreToolUse",
+            "command": "\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agent/hooks/harness-adapter.sh\" --harness codex --event PreToolUse",
             "timeout": 30
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": ".agent/hooks/harness-adapter.sh --harness codex --event PreToolUse",
+            "command": "\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agent/hooks/harness-adapter.sh\" --harness codex --event PreToolUse",
             "timeout": 30
           }
         ]
@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": ".agent/hooks/harness-adapter.sh --harness codex --event PreToolUse",
+            "command": "\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agent/hooks/harness-adapter.sh\" --harness codex --event PreToolUse",
             "timeout": 30
           }
         ]
