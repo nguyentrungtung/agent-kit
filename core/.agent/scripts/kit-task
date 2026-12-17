@@ -628,7 +628,7 @@ task_predates_upgrade() { # task_predates_upgrade <task file> — first commit o
   [ "$added" != "$up" ] && git merge-base --is-ancestor "$added" "$up" 2>/dev/null
 }
 
-code_fingerprint() { # code_fingerprint [id] [type] — hash of feature code diff (merge-base..working tree + untracked; clean back-merges keep same hash)
+code_fingerprint() { # code_fingerprint [id] [type] — hash of feature code diff (merge-base..working tree + untracked; CI uses committed HEAD only)
   local id="${1:-$(task_from_branch)}" type="${2:-}" base="" list="" tf
   if [ -z "$type" ] && [ -n "$id" ]; then
     tf="$(task_file "$id")"
@@ -636,14 +636,30 @@ code_fingerprint() { # code_fingerprint [id] [type] — hash of feature code dif
   fi
   if [ -n "$id" ]; then base="$(task_base_commit "$id" "${type:-feature}")"; fi
   if [ -n "$base" ]; then
-    list="$( { git -c core.quotePath=false diff --name-only --no-renames "$base" -- 2>/dev/null || true
-               git -c core.quotePath=false ls-files -o --exclude-standard 2>/dev/null || true; } \
-               | grep -vE "$PLANNING_RE"'|\.md$' | LC_ALL=C sort -u || true)"
+    if [ -n "${KIT_BASE_REF:-}" ]; then
+      # On CI (kit-ci task-gates), hash committed PR/MR code only — ignore untracked runner/test artifacts (.run-log, junit.xml, scope.env)
+      list="$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD -- 2>/dev/null \
+                | grep -vE "$PLANNING_RE"'|\.md$' | LC_ALL=C sort -u || true)"
+    else
+      list="$( { git -c core.quotePath=false diff --name-only --no-renames "$base" -- 2>/dev/null || true
+                 git -c core.quotePath=false ls-files -o --exclude-standard 2>/dev/null || true; } \
+                 | grep -vE "$PLANNING_RE"'|\.md$' | LC_ALL=C sort -u || true)"
+    fi
   else
     list="$(git -c core.quotePath=false ls-files -co --exclude-standard | grep -vE "$PLANNING_RE"'|\.md$' | LC_ALL=C sort -u || true)"
   fi
   [ -n "$list" ] || { echo none; return 0; }
-  local existing="" deleted="" p
+  local existing="" deleted="" p bsha
+  if [ -n "${KIT_BASE_REF:-}" ] && [ -n "$base" ]; then
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      bsha="$(git rev-parse -q --verify "HEAD:$p" 2>/dev/null || true)"
+      if [ -n "$bsha" ]; then existing="${existing}${bsha} ${p}"$'\n'
+      else deleted="${deleted}DELETED ${p}"$'\n'; fi
+    done <<< "$list"
+    printf '%s%s' "$existing" "$deleted" | git hash-object --stdin | cut -c1-12
+    return 0
+  fi
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     if [ -f "$p" ] || [ -L "$p" ]; then existing="${existing}${p}"$'\n'

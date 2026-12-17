@@ -156,9 +156,9 @@ case "$tool" in
           my ($oy, $ny) = ($ty->($old), $ty->($new));
           print "lower type\n" if defined $oy && $oy =~ $fl && !(defined $ny && $ny =~ $fl);
         } elsif ($ENV{REL} =~ m{(^|/)\.agent/tasks/TASK-[0-9]+[^/]*\.md$}i) {
-          # a brand-new task file written directly (bypassing kit-new / kit-task new) with missing or downgraded template (< 4) drops gates
+          # a brand-new task file written directly (bypassing kit-new / kit-task new) with downgraded template (< 4) or frontmatter omitting template: drops gates
           my ($nt) = $new =~ /^template:[ \t]*([0-9]+)/m;
-          print "lower template\n" if !defined $nt || $nt < 4;
+          print "lower template\n" if (defined $nt && $nt < 4) || (!defined $nt && $new =~ /^(?:id|size|type|status):[ \t]*\S/mi);
         }
       }
       my $dec = qr/^status:[ \t]*["\x27]?(accepted|rejected)\b/mi;
@@ -167,9 +167,6 @@ case "$tool" in
     case "$human" in
       *confirm*) ask "writing 'CONFIRMED:' in '$rel' — only a human confirms an assumption. Approve only if the human gave this answer (write who + date in it)" ;;
     esac
-    case "$human" in
-      *"lower size"*|*"lower template"*|*"lower type"*) ask "making task '$rel' smaller (size:), older (template:) or a non-feature type (type:) drops gates — plan approval, test plan, §3 sub-sections. Approve only if the human chose it" ;;
-    esac
     # a second task file for an id that already has one: task_file reads only the first, so a new copy could replace the plan
     tid="$(printf '%s' "${rel##*/}" | sed -nE 's/^(TASK-[0-9]+)-.*\.md$/\1/p')"
     if [ -n "$tid" ] && [ "$tool" = Write ] && [ ! -e "$PROJECT_DIR/$rel" ] && case "$rel" in .agent/tasks/*) true ;; *) false ;; esac; then
@@ -177,6 +174,9 @@ case "$tool" in
         [ -f "$other" ] && { ask "'$rel' would be a second file for $tid (it has ${other#"$PROJECT_DIR"/}) — kit-task reads only one; create tasks with .agent/scripts/kit-new task" ; break; }
       done
     fi
+    case "$human" in
+      *"lower size"*|*"lower template"*|*"lower type"*) ask "making task '$rel' smaller (size:), older (template:) or a non-feature type (type:) drops gates — plan approval, test plan, §3 sub-sections. Approve only if the human chose it" ;;
+    esac
     case "$human" in
       *plan*) ask "writing 'plan_approved:' in '$rel' — only a human approves the plan: once they say yes, run .agent/scripts/kit-task plan-ok <TASK-ID> --by \"<name>\" (records who and when)" ;;
     esac

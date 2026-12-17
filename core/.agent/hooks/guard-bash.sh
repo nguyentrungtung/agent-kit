@@ -19,7 +19,11 @@ hd_view() {
   MODE="$1" C="$cmd" perl -e '
     my ($mode, $c) = @ENV{qw(MODE C)};
     my @l = split /\n/, $c, -1; pop @l while @l && $l[-1] =~ /^\s*$/;
-    my $strict = sub { print $mode eq "cmd" ? join(" ", split /\n/, $c) : ""; exit 0 };
+    my $strict = sub {
+      if ($mode eq "cmd_nl") { print $c }
+      elsif ($mode eq "cmd") { print join(" ", split /\n/, $c) }
+      exit 0;
+    };
     $strict->() unless @l >= 2;
     my $p = qr{[^\s;&|<>`\$()\x27"\\\\]+};                    # a plain path: no quoting, no expansion, no operator
     my $cd = qr{(?:cd\s+$p\s*&&\s*)?};
@@ -31,10 +35,10 @@ hd_view() {
     else  { $strict->() }
     my @body = @l[1 .. $#l - 1];
     $strict->() unless $l[-1] =~ /^\s*\Q$d\E\s*$/ && !grep { /^\s*\Q$d\E\s*$/ } @body;
-    print $mode eq "cmd" ? $l[0] : $kind eq "code" ? join(" ", @body) : "";
+    print(($mode eq "cmd" || $mode eq "cmd_nl") ? $l[0] : $kind eq "code" ? join(" ", @body) : "");
   '
 }
-c_cmd="$(hd_view cmd)"; c_code="$(hd_view code)"
+c_cmd="$(hd_view cmd)"; c_cmd_nl="$(hd_view cmd_nl)"; c_code="$(hd_view code)"
 
 # Commands routed through this repo's kit scripts are trusted (only single commands with no unquoted metacharacters/redirections).
 is_trusted_kit_cmd() {
@@ -209,7 +213,7 @@ re '--no-verify\b' "$c_cmd" && deny "--no-verify bypasses quality/secret hooks" 
 re 'core\.hooksPath' "$c_cmd" && deny "changing core.hooksPath disables git hooks"
 re '\b(HUSKY|KIT_SKIP[A-Z_]*|KIT_ALLOW[A-Z_]*|KIT_RELEASE_PREP|SKIP)=' "$c_cmd" && deny "skipping hooks via env vars is not allowed"
 has_guard_mut() {
-  C="$c_cmd" CODE="$c_code" perl -e '
+  C="$c_cmd_nl" CODE="$c_code" perl -e '
     my $guard = qr{(?i)(\.agent/hooks|\.agent/githooks|\.agent/scripts|\.githooks|\.claude/settings[^ \x27"\n]*\.json|\.agents/hooks\.json|\.codex/hooks\.json|\.gemini/settings\.json)};
     my $mut = qr{(?:^|[\s;&|()])(?:rm|mv|cp|chmod|truncate|ln|tee|install|sponge|dd|shred|unlink)\b|(?:^|[\s;&|()])g?(?:sed|perl)\s+(?:-\S+\s+)*(?:-[A-Za-z]*i|--in-place\b)|(?:^|[\s;&|()])[gm]?awk\s+(?:-\S+\s+)*-i\s*inplace\b};
     if ($ENV{CODE} =~ $guard && $ENV{CODE} =~ /\b(open|write|unlink|remove|rename|chmod|rmtree|replace|write_text|write_bytes|copy|move|Path)\b/i) {
@@ -248,8 +252,8 @@ if has_guard_redir || has_guard_mut; then
   deny "guardrail files can only be changed by a human"
 fi
 
-# 2) Protected branches: no push, no force, no history rewrite (wrapper/subshell/cd/global-flag aware git parser; heredoc data excluded)
-git_info="$(CMD="$c_cmd" perl -e '
+# 2) Protected branches: no push, no force, no history rewrite (wrapper/subshell/cd/global-flag aware git parser; heredoc data excluded, newlines preserved)
+git_info="$(CMD="$c_cmd_nl" perl -e '
   my %needs_arg = map { $_ => 1 } qw(-c -C --git-dir --work-tree --namespace --super-prefix --config-env --exec-path);
   sub join_dir {
     my ($base, $add) = @_;
@@ -510,7 +514,7 @@ envfile='(^|[\s/"'"'"'=])\.env(\.(?!([A-Za-z0-9_-]+\.)?(example|sample|template|
 keyfile='\.(pem|key|p12|pfx|jks|keystore)\b|\bid_(rsa|ed25519|ecdsa|dsa)\b|\.aws/credentials|\.ssh/|\.kube/config|\.npmrc|\.pypirc|\.netrc|\.docker/config\.json'
 # Filter out non-file prose in quoted commit/tag messages (-m "...") and pure echo/printf literals (without redirects/pipes to shells),
 # while keeping actual file arguments (cat ".env", cp ".env" x, python open(".env")) and env-var prints ($SECRET) strictly blocked.
-c_sec="$(C="$c_cmd" perl -e '
+c_sec="$(C="$c_cmd_nl" perl -e '
   my $s = $ENV{C};
   # split on unquoted command separators so each segment is evaluated on its own
   my ($seg, $q, $n) = ("", "", length($s));
@@ -520,6 +524,7 @@ c_sec="$(C="$c_cmd" perl -e '
     if ($q eq "") {
       if ($ch eq "\\") { $seg .= substr($s, $i, 2); $i++ if $i + 1 < $n; next }
       if ($ch eq "\x27" || $ch eq "\"") { $q = $ch; $seg .= $ch; next }
+      if ($ch eq "#" && ($seg eq "" || $seg =~ /\s$/)) { $i++ while $i + 1 < $n && substr($s, $i + 1, 1) ne "\n"; next }
       if ($ch =~ /[;&|\n()]/) { push @segs, $seg; $seg = ""; next }
       $seg .= $ch; next;
     }
@@ -554,9 +559,9 @@ re '\bgit\s+add\s+(-\S*f\b|--force)' "$c_cmd" && deny "git add --force can stage
 re '\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b' "$c_cmd" && deny "piping downloads into a shell is not allowed"
 re '\brm\s+(-\S*\s+)*-\S*[rR]\S*\s+(-\S+\s+)*("|'"'"')?(/|~|\$HOME|\.|\.\.|\*|\.git|\.agent)("|'"'"')?(\s|/?$|/\*)' "$c_cmd" \
   && deny "recursive delete of a critical path" "delete specific files/dirs by name"
-# sudo as a command: command position in $c_cmd (also inside $(...) / `...` / bash -c) or in $c_code — not inside quoted echo/commit prose
+# sudo as a command: command position in $c_cmd_nl (also inside $(...) / `...` / bash -c) or in $c_code — not inside quoted echo/commit prose
 has_sudo_cmd() {
-  C="$c_cmd" perl -e '
+  C="$c_cmd_nl" perl -e '
     sub check_s {
       my ($s, $d) = @_; return 0 if $d > 4;
       my ($seg, $q, $n) = ("", "", length($s));
@@ -584,6 +589,7 @@ has_sudo_cmd() {
         if ($q eq "") {
           if ($ch eq "\\") { $seg .= substr($s, $i, 2); $i++ if $i + 1 < $n; next }
           if ($ch eq "\x27" || $ch eq "\"") { $q = $ch; $seg .= $ch; next }
+          if ($ch eq "#" && ($seg eq "" || $seg =~ /\s$/)) { $i++ while $i + 1 < $n && substr($s, $i + 1, 1) ne "\n"; next }
           if ($ch =~ /[;&|\n()]/) { push @segs, $seg; $seg = ""; next }
           $seg .= $ch; next;
         }
