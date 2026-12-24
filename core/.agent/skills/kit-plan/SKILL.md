@@ -43,6 +43,7 @@ spends more on that overhead than on the feature, and the human ends up merging 
   the human (the Stop hook says the same) — they raise the budget or move the slices left into a new task.
 
 Create tasks: `.agent/scripts/kit-task new "<group title>" --type feature --priority P1|P2|P3 --size S|M` (with `--change <name>` when using a spec plugin), set `depends_on`, and copy clear Given/When/Then ACs into each task.
+Failure-path scenarios listed in the architecture docs (timeout, retry, circuit open, …) become ACs of the task that owns the call.
 The size is enforced: `kit-task start` refuses `size: L`, and the Claude Code Stop hook stops a task once it passes its budget
 (`size_loc_s` / `size_loc_m` changed lines in `.agent/project.yaml`: per file the larger of added / removed; test files count
 `size_test_pct` percent; lock files, data files, docs and files marked `linguist-generated` in `.gitattributes` are not counted).
