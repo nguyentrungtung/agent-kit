@@ -167,6 +167,7 @@ Preset chọn sẵn bộ module: **`app`** (mặc định), **`data`**, **`platf
 | `data` | `data` (gọn cho DE) | `kit-data`, `kit-da`, `kit-catalog`, `kit-analysis`: schema `data-flow`, Kimball, data contract, SQL DQ check (`kit-dq`), phân tích mà mọi con số trích query đã chạy (`kit-dq query`/`cite`), đo độ phủ docs dbt (`kit-doc-coverage`) |
 | `serena` | Tuỳ chọn | Đăng ký Serena LSP qua MCP ở chế độ chỉ đọc (`--context ide --mode planning`, `profile: lsp`) |
 | `obsidian` | Tuỳ chọn | Kho tri thức **xuyên dự án** trong Obsidian vault (ngoài repo): `kit-kb search` khi bắt đầu task, thu bài học hằng đêm, chắt lọc có người duyệt (`/kit-kb`) |
+| `ui-design` | Tuỳ chọn | Skill `apple-design`: rà soát và dựng giao diện theo hướng dẫn của Apple, gồm Liquid Glass (từ dickwu/apple-design-skill, MIT) |
 
 #### Kho tri thức xuyên dự án (module `obsidian`)
 Tài liệu dự án **vẫn ở trong dự án** (`.agent/memory/`, `docs/adr/`, `docs/`). Vault Obsidian cá nhân chỉ giữ tri thức dùng được ở
