@@ -5,9 +5,9 @@ Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit u
 ## 0.30.1 — Quy tắc chịu lỗi khi gọi dịch vụ bên ngoài
 
 - **Checklist review code:** không gọi mạng khi đang mở giao dịch DB; chỉ thử lại lỗi tạm thời trên thao tác idempotent, có giãn cách và giới hạn số lần, không thử lại chồng nhau ở nhiều lớp.
-- **`kit-sa`:** kiến trúc microservices, hướng sự kiện hoặc có tích hợp ngoài quan trọng phải có ADR về timeout, thử lại, ngắt mạch và nhất quán dữ liệu; kịch bản lỗi ghi ở `SOLUTION.md` §7 để viết test.
+- **`kit-sa`:** kiến trúc microservices, hướng sự kiện hoặc có luồng quan trọng phụ thuộc hệ thống ngoài phải có ADR về timeout, thử lại, ngắt mạch và nhất quán dữ liệu; kịch bản lỗi ghi ở `SOLUTION.md` §7, `kit-plan` đưa vào tiêu chí chấp nhận của task.
 - **Spring:** không gọi HTTP trong `@Transactional`; client HTTP cấu hình tập trung, có timeout; tách liveness và readiness, liveness không kiểm tra dịch vụ phụ thuộc.
-- **Nâng cấp:** chỉ đổi tài liệu quy tắc, không thêm gate; task đang làm dở không bị ảnh hưởng.
+- **Nâng cấp:** chỉ đổi tài liệu quy tắc, không thêm gate tự động. Lần review tiếp theo của task đang dở sẽ theo checklist mới. File đã sửa tay được giữ, bản mới ghi ra `.kit-new`.
 
 ## 0.30.0 — Module tuỳ chọn `ui-design`
 
