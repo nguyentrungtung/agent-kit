@@ -2,6 +2,11 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.30.0 — Module tuỳ chọn `ui-design`
+
+- **Module mới `ui-design`** (không nằm trong preset nào, thêm bằng `kit add ui-design`): skill `apple-design` để rà soát và dựng màn hình theo hướng dẫn thiết kế của Apple, gồm Liquid Glass. Lấy từ `dickwu/apple-design-skill` (MIT), ghim commit trong `VENDORED.md`.
+- **Không kèm các trang hướng dẫn của Apple**, vì giấy phép MIT không bao trùm phần đó; trong skill chỉ còn trích dẫn ngắn. Ai cần bản đầy đủ thì tự cài cho máy mình: `npx skills add dickwu/apple-design-skill -g`.
+
 ## 0.29.1 — Vá lỗi bảo mật & ổn định sau review đợt 2 (PR #25)
 
 - **Guardrails & Multi-Harness Hooks:**

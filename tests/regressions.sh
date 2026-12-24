@@ -652,6 +652,14 @@ if command -v sqlite3 >/dev/null 2>&1; then
   check "one check by path (the last file not matching is fine)" "[ $rc -eq 0 ] && printf '%s\n' \"\$out\" | grep -q '1 check(s): 0 failed'"
 else printf '  skip kit-dq (sqlite3 not installed)\n'; fi
 
+# ---------------------------------------------------------------- ui-design: vendored skill, optional module
+printf '\n== ui-design: optional module, licence kept, no Apple guideline pages\n'
+A="$WORK/ui-design"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --modules ui-design --harness claude
+check "ui-design: skill, licence and source are installed and linked" "[ -L \"\$A/.claude/skills/apple-design\" ] && grep -q '^name: apple-design' \"\$A/.claude/skills/apple-design/SKILL.md\" && grep -q 'MIT License' \"\$A/.agent/skills/apple-design/LICENSE\" && grep -q 'commit [0-9a-f]\{7\}' \"\$A/.agent/skills/apple-design/VENDORED.md\""
+check "ui-design: AGENTS.md of the project names the module" "grep -q 'UI/UX design (\`ui-design\`)' \"\$A/AGENTS.md\""
+check "ui-design: ships only the curated guide, not Apple's own pages" "[ \"\$(cd \"\$ROOT/modules/ui-design/files/.agent/skills/apple-design\" && find . -type f | LC_ALL=C sort | tr '\\n' ' ')\" = './LICENSE ./SKILL.md ./VENDORED.md ./references/code-audit.md ./references/cross-platform.md ./references/heritage.md ./references/hig/liquid-glass.md ./references/pt-br-copy.md ./references/tokens.md ./references/web-build.md ' ]"
+check "ui-design: not in any preset" "grep -q '^default: false' \"\$ROOT/modules/ui-design/module.yaml\" && ! grep -E '^ +(app|data|platform|minimal)\\)' \"\$ROOT/kit\" | grep -q ui-design"
+
 # ---------------------------------------------------------------- kit-catalog + kit-doc-coverage (module data)
 printf '\n== kit-catalog / kit-doc-coverage: which data to use, and how much of it is documented\n'
 A="$WORK/catalog"; ad "$A" 'printf "{\"name\":\"x\",\"version\":\"1\"}\n" > package.json' --stack node --modules data --harness claude
