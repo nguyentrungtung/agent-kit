@@ -3,7 +3,8 @@
 ## Correctness
 - [ ] Logic matches acceptance criteria; edge cases (null/empty/large/concurrent/timezone/unicode) handled
 - [ ] Error handling: no swallowed errors, meaningful messages, correct status codes
-- [ ] Resource handling: connections/files/streams closed; timeouts on network calls; retries are idempotent
+- [ ] Resource handling: connections/files/streams closed; timeouts on outbound/network calls; no blocking network I/O inside a DB transaction
+- [ ] Resilience (when calling external services/APIs): retries only for transient failures on idempotent operations (backoff, jitter, limit — never retrying non-transient 4xx except 408/429 with `Retry-After`/backoff, and never compounding retries across layers)
 
 ## Design
 - [ ] Respects module boundaries in ARCHITECTURE.md (no forbidden dependencies)

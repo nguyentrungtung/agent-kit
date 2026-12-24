@@ -61,6 +61,12 @@ first; domain terms → **mp-domain-modeling**.
 ## 5. Design → `docs/architecture/SOLUTION.md` (arc42-lite)
 - C4 **Context** + **Container**; module/bounded-context map with allowed dependencies → `.agent/rules/project/modules.md` + the stack's arch test.
 - **Integration**: API style, contracts (OpenAPI/AsyncAPI under docs/api/), sync vs async, idempotency, retries, timeouts.
+  When the style is **Microservices / Event-driven** (or key external integrations exist):
+  - write an ADR for the **resilience & consistency policy**: where timeouts, retries, circuit breaking and bulkheads live
+    (app library vs service mesh); idempotency, outbox/DLQ, CQRS if needed;
+  - record the project-level rules in `.agent/rules/project/` (and the stack's arch test where applicable);
+  - list the failure-path scenarios (timeout, transient retry, circuit open, idempotency/outbox) in SOLUTION.md §7, so
+    `kit-plan` / `kit-testcases` turn them into automated tests.
 - **Logical data model**: entities and ownership per module, consistency (transaction vs eventual + outbox), ID strategy (ADR) —
   detailed with the **kit-datamodel** playbook into `docs/architecture/data-model.md` (relationships, keys, constraints, migrations).
 - **API contracts**: with module api, the **kit-api** playbook (contract-first `docs/api/openapi.yaml`).
@@ -98,5 +104,6 @@ Each specialist writes its own living doc (`docs/platform/`, `docs/security/`, `
 ## 7. Close
 Update `.agent/context/ARCHITECTURE.md` (summary), ADRs, `modules.md` + arch test config; validate: `kit-run docs arch trace`.
 Quality gate: interview answered (or assumptions listed) · style chosen by scored options + ADR · modules.md filled and enforced ·
-project-structure.md filled · every hotspot has an algorithm + test approach · UI design system filled (if UI).
+project-structure.md filled · every hotspot has an algorithm + test approach · UI design system filled (if UI) ·
+resilience & consistency ADR + `.agent/rules/project/` rules written (if Microservices/Event-driven or key integrations).
 Summarise: decision, why, cost envelope, top risks, hand-offs created, ADRs needing approval. Next: kit-plan.

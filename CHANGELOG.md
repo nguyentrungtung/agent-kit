@@ -2,6 +2,13 @@
 
 Lịch sử các thay đổi quan trọng và lưu ý khi nâng cấp qua `kit upgrade <dir>`.
 
+## 0.30.1 — Quy tắc chịu lỗi khi gọi dịch vụ bên ngoài
+
+- **Checklist review code:** không gọi mạng khi đang mở giao dịch DB; chỉ thử lại lỗi tạm thời trên thao tác idempotent, có giãn cách và giới hạn số lần, không thử lại chồng nhau ở nhiều lớp.
+- **`kit-sa`:** kiến trúc microservices, hướng sự kiện hoặc có tích hợp ngoài quan trọng phải có ADR về timeout, thử lại, ngắt mạch và nhất quán dữ liệu; kịch bản lỗi ghi ở `SOLUTION.md` §7 để viết test.
+- **Spring:** không gọi HTTP trong `@Transactional`; client HTTP cấu hình tập trung, có timeout; tách liveness và readiness, liveness không kiểm tra dịch vụ phụ thuộc.
+- **Nâng cấp:** chỉ đổi tài liệu quy tắc, không thêm gate; task đang làm dở không bị ảnh hưởng.
+
 ## 0.30.0 — Module tuỳ chọn `ui-design`
 
 - **Module mới `ui-design`** (không nằm trong preset nào, thêm bằng `kit add ui-design`): skill `apple-design` để rà soát và dựng màn hình theo hướng dẫn thiết kế của Apple, gồm Liquid Glass. Lấy từ `dickwu/apple-design-skill` (MIT), ghim commit trong `VENDORED.md`.
